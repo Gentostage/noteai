@@ -95,7 +95,10 @@ export const homeScenarios = examples.map<DialogueScenario>(([dialogue, name, ph
     const gymHidden = dialogue === 'home-hide'
     const gymSection = storedSections.find(({ id }) => id === gym)
     ok(gymSection && !gymSection.archived && gymSection.hiddenOnHome === gymHidden, 'Изменена не видимость зала на Главной')
-    ok(storedSections.length === 2 && isDeepStrictEqual(home.catalog.sections.map(({ id }) => id), [finance, gym]),
+    const builtins = storedSections.filter(section => section.builtin)
+    ok(builtins.length === 1 && builtins[0]?.builtin === 'planner' && builtins[0].id === home.catalog.planner?.id,
+      'В меню должен остаться один встроенный ежедневник')
+    ok(storedSections.length === builtins.length + 2 && isDeepStrictEqual(home.catalog.sections.map(({ id }) => id), [finance, gym]),
       'Изменился состав или порядок разделов меню')
     ok(isDeepStrictEqual(home.sections.map(({ id }) => id), gymHidden ? [finance] : [finance, gym]),
       'На Главной отображаются не те разделы')

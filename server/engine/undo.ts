@@ -5,6 +5,7 @@ import type { Change } from '../db/schema'
 import { changeCatalog } from './catalog'
 import { restoreInput } from './convert-to-computed'
 import { EngineError } from './errors'
+import { checkEntryTree, restoreEntry } from './entry-write'
 import { validateComputedField } from './query'
 import { writeEdge, writeRecord } from './records'
 import { restoreRule } from './rules'
@@ -13,6 +14,7 @@ import { restoreWidget } from './widgets'
 
 async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change> {
   const { kind, parentId, before, after } = change
+  if (kind === 'entry') return restoreEntry(tx, change, expectedVersion, access, now)
   if (kind === 'rule') return restoreRule(tx, change, expectedVersion, access)
   if (kind === 'record' && 'values' in after) {
     const original = before && 'values' in before ? before : null
@@ -143,5 +145,6 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
     }
     batches.push({ changes, undoOf: id })
   }
+  await checkEntryTree(tx, batches.flatMap(batch => batch.changes))
   return batches
 }

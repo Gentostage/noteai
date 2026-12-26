@@ -9,6 +9,7 @@ const props = defineProps<{
   collapsed: boolean
   canCollapse: boolean
   home?: boolean
+  planner?: boolean
   sectionName?: string
   sections: SectionMeta[]
   example?: string
@@ -38,8 +39,10 @@ const lastReply = computed(() => props.state?.items.findLast(item => item.role =
 const sectionNames = computed(() => new Map(props.sections.map(section => [section.id, section.name])))
 const replyNotice = ref('')
 const anchors = new Map<string, { id: string, offset: number }>()
-const title = computed(() => props.state?.details?.title ?? (props.home ? 'Чат Главной' : props.sectionName ? 'Чат · ' + props.sectionName : 'Чат'))
-const placeholder = computed(() => props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
+const title = computed(() => props.state?.details?.title ?? (props.planner ? 'Чат ежедневника'
+  : props.home ? 'Чат Главной' : props.sectionName ? 'Чат · ' + props.sectionName : 'Чат'))
+const placeholder = computed(() => props.planner ? 'Запишите в ежедневник…'
+  : props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
 const compactHome = computed(() => props.home && props.collapsed)
 const homeNotice = computed(() => {
   if (props.state?.sendError) return 'Не удалось отправить'

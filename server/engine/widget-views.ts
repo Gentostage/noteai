@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
@@ -46,7 +46,7 @@ export async function sectionOverview(
   tx: Tx, id: string, calendar: WidgetCalendar, access?: ChatAccess, stored?: Widget[],
 ) {
   access?.section(id)
-  await getSection(tx, id)
+  if ((await getSection(tx, id)).builtin) return []
   const rows = stored ?? await sectionWidgets(tx, id)
   const visible = await visibleWidgets(rows, access)
   // Удалённый по просьбе пользователя последний виджет не должен тут же
@@ -67,7 +67,7 @@ export async function listWidgetTemplates({ pool, sectionId, scope }: Section) {
   return withTransaction(pool, async tx => {
     const access = await chatAccess(tx, scope)
     access?.section(id)
-    await getSection(tx, id)
+    if ((await getSection(tx, id)).builtin) return []
     return tx.select().from(widgetTemplates).where(and(eq(widgetTemplates.sectionId, id),
       eq(widgetTemplates.archived, false))).orderBy(widgetTemplates.name)
   }, 'read')
@@ -83,7 +83,8 @@ export async function readOverview({
     const calendar = queryCalendar(timeZone, now)
     const items = id ? await sectionOverview(tx, id, calendar, access)
       : (await tx.select({ widget: widgets }).from(widgets).innerJoin(sections, eq(sections.id, widgets.sectionId))
-          .where(and(eq(widgets.archived, false), eq(widgets.pinned, true), eq(sections.archived, false), eq(sections.hiddenOnHome, false)))
+          .where(and(eq(widgets.archived, false), eq(widgets.pinned, true), eq(sections.archived, false),
+            eq(sections.hiddenOnHome, false), isNull(sections.builtin)))
           .orderBy(sections.position, sql`coalesce(${widgets.homePosition}, ${widgets.position})`, widgets.id)).map(row => publicWidget(row.widget))
     return { items: await resolveWidgetData(tx, items, calendar, access), ...await refreshBoundary(tx, calendar) }
   }, 'read')

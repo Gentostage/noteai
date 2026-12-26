@@ -4,6 +4,7 @@ import { createChat } from './assistant/chat'
 import { openAIProvider } from './assistant/openai'
 import { assertLocalAccessHost } from './auth/local-access'
 import { createApi } from './http/api'
+import { clearExpiredEntries } from './engine/entry-life'
 
 function createRuntime() {
   assertLocalAccessHost()
@@ -24,12 +25,27 @@ function createRuntime() {
   const shutdown = new AbortController()
   let startup: Promise<void> | undefined
   let closing: Promise<void> | undefined
+  let cleanup: ReturnType<typeof setInterval> | undefined
+
+  async function expireQuickNotes() {
+    try {
+      if (await clearExpiredEntries({ pool, timeZone })) chat.notifyChange()
+    }
+    catch {
+      if (!shutdown.signal.aborted) console.error('NoteAI: очистку архива быстрых заметок повторим позже.')
+    }
+  }
 
   async function startQueue() {
     let logged = false
     while (!shutdown.signal.aborted) {
       try {
         await chat.start()
+        if (!shutdown.signal.aborted) {
+          void expireQuickNotes()
+          cleanup = setInterval(expireQuickNotes, 60 * 60 * 1000)
+          cleanup.unref()
+        }
         return
       }
       catch {
@@ -47,6 +63,7 @@ function createRuntime() {
   function beginShutdown() {
     if (shutdown.signal.aborted) return
     shutdown.abort()
+    clearInterval(cleanup)
     api.close()
     chat.stop()
   }

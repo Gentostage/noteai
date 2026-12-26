@@ -6,7 +6,7 @@ import { allocate } from './allocate'
 import { fulfill } from './fulfill'
 import { asTransfer } from './as-transfer'
 import { markValue, trackValue } from './track-value'
-import { changeCatalog, checkVersion, getCollection, getField, getSection, moveSection } from './catalog'
+import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, moveSection } from './catalog'
 import { convertToComputed } from './convert-to-computed'
 import { addColumn, createRelationTable, createTable } from './ddl'
 import { EngineError } from './errors'
@@ -140,7 +140,7 @@ const registry: Registry = {
   archiveSection: ({ tx, resolve, access }, cmd) =>
     changeCatalog(tx, 'section', resolve(cmd.sectionId), { archived: true }, undefined, access),
   async setSectionHome({ tx, resolve }, cmd) {
-    const section = await getSection(tx, resolve(cmd.sectionId))
+    const section = await getCustomSection(tx, resolve(cmd.sectionId))
     checkVersion(section, cmd.expectedVersion)
     if (section.hiddenOnHome === cmd.hidden) return []
     return changeCatalog(tx, 'section', section.id, { hiddenOnHome: cmd.hidden })
@@ -149,7 +149,7 @@ const registry: Registry = {
     moveSection(tx, resolve(cmd.sectionId), cmd.beforeId && resolve(cmd.beforeId), cmd.expectedVersion),
 
   async createCollection({ tx, resolve }, cmd) {
-    const section = await getSection(tx, resolve(cmd.sectionId))
+    const section = await getCustomSection(tx, resolve(cmd.sectionId))
     const [collection] = await tx.insert(collections).values({ sectionId: section.id, name: cmd.name }).returning()
     await createTable(tx, collection!.id)
     return { kind: 'collection', parentId: null, before: null, after: collection! }

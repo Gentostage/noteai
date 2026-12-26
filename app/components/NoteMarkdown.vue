@@ -5,9 +5,10 @@ import { renderNoteMarkdown } from '../utils/noteMarkdown'
 export default defineComponent({
   props: {
     text: { type: String, required: true },
+    phones: Boolean,
   },
   setup(props) {
-    return () => renderNoteMarkdown(props.text)
+    return () => renderNoteMarkdown(props.text, props.phones)
   },
 })
 </script>

@@ -1,11 +1,11 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
 import type { ChartWrite } from '../../shared/charts'
 import type { ChartMeta } from '../../shared/model'
 import { withTransaction, type Tx } from '../db'
 import { sections, widgets, type Change, type Widget } from '../db/schema'
-import { checkVersion, getSection } from './catalog'
+import { checkVersion, getCustomSection } from './catalog'
 import { EngineError } from './errors'
 import { executeQuery } from './query'
 import { queryCalendar } from './query/filters'
@@ -28,7 +28,7 @@ export function asWidget({ type, query, ...meta }: ChartMeta): Widget {
 
 export async function validateChart(tx: Tx, { sectionId, query }: Pick<ChartMeta, 'sectionId' | 'query'>, timeZone: string, access?: ChatAccess) {
   const local = access?.publishedIn(sectionId)
-  await getSection(tx, sectionId)
+  await getCustomSection(tx, sectionId)
   await executeQuery(tx, query, queryCalendar(timeZone, new Date()), local)
 }
 
@@ -36,7 +36,7 @@ export function listCharts({ pool, scope }: { pool: Pool, scope?: ChatScope }) {
   return withTransaction(pool, async tx => {
     const access = await chatAccess(tx, scope)
     const rows = await tx.select({ widget: widgets }).from(widgets).innerJoin(sections, eq(sections.id, widgets.sectionId))
-      .where(and(eq(widgets.archived, false), eq(sections.archived, false),
+      .where(and(eq(widgets.archived, false), eq(sections.archived, false), isNull(sections.builtin),
         sql`${widgets.root}->>'kind' = 'chart'`,
         access?.sectionId ? eq(widgets.sectionId, access.sectionId) : undefined)).orderBy(widgets.position)
     const visible: ChartMeta[] = []
@@ -67,6 +67,7 @@ export async function writeChart(tx: Tx, input: ChartWrite, timeZone: string, ac
       throw new EngineError('NOT_FOUND', 'График не найден.', { chartId })
     }
     await access?.query(chart.query)
+    await getCustomSection(tx, existing.sectionId, true)
     checkVersion(existing, expectedVersion)
     before = existing
   }

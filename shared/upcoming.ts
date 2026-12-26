@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Money } from './fields'
+import type { EntryPreview } from './planner'
 
 export const upcomingSchema = z.strictObject({
   sectionId: z.uuid().toLowerCase().optional(),
@@ -24,3 +25,9 @@ export type UpcomingItem = {
 }
 
 export type UpcomingResult = { items: UpcomingItem[] }
+
+export type PlannerUpcomingItem = Omit<UpcomingItem, 'collectionId'> & {
+  collectionId: null
+  entry: EntryPreview
+  contextLabel: string | null
+}

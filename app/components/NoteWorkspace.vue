@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import { today } from '@internationalized/date'
 import type { ChatItem, ChatTransition } from '#shared/chat'
 import type { HomePage as HomeSnapshot } from '#shared/home'
 import type { Catalog, Session } from '#shared/model'
 import type { UpcomingItem } from '#shared/upcoming'
 import type { Overview, WidgetCommand, WidgetSource, WidgetView } from '#shared/widgets'
 import type { ChatView } from '~/composables/useNoteChat'
+import type { EntryTarget } from '~/composables/usePlannerPages'
 
-defineProps<{ session: Session }>()
+const props = defineProps<{ session: Session }>()
 const api = useNoteApi()
 const chat = useTemplateRef('chat')
 const mobileTabs = useTemplateRef('mobileTabs')
@@ -23,6 +25,10 @@ const profileButton = useTemplateRef('profileButton')
 const notesPane = useTemplateRef('notesPane')
 const notesRevision = ref(0)
 const noteDrafts = useNoteDrafts()
+const entryDrafts = useEntryDrafts()
+const plannerPane = useTemplateRef('plannerPane')
+const plannerTab = ref('calendar')
+const plannerDay = ref(today(props.session.timeZone).toString())
 const historyOpen = ref(false)
 const historyOpener = shallowRef<HTMLElement>()
 const catalog = shallowRef<Catalog>()
@@ -34,15 +40,30 @@ const revision = ref(0)
 const failure = ref(false)
 const sectionId = ref<string | null>(null)
 const isHome = computed(() => sectionId.value === null)
+const isPlanner = computed(() => !!catalog.value?.planner && sectionId.value === catalog.value.planner.id)
+const compactChat = computed(() => isHome.value || isPlanner.value)
+function focusMenu() {
+  if (plannerPane.value && wide.value) plannerPane.value.focusMenu()
+  else (sectionControls.value ?? mobileControls.value)?.focusMenu()
+}
+const pages = usePlannerPages(sectionId, focusMenu)
+const plannerPage = pages.page
+const plannerRevision = computed(() => notesRevision.value + entryDrafts.revision.value)
+const calendarRecord = shallowRef<{ id: string, opener: Element | null }>()
 const transitionName = ref<string>()
 const overviewTab = 'overview'
 const tabId = ref(overviewTab)
 const widgetSource = shallowRef<{ title: string, query: WidgetSource }>()
 const requestedRecordId = ref<string>()
-const sections = computed(() => catalog.value?.sections ?? [])
+const sections = computed(() => catalog.value?.planner
+  ? [catalog.value.planner, ...catalog.value.sections] : catalog.value?.sections ?? [])
+const navigation = computed(() => sections.value.map(item => ({
+  ...item, name: !item.builtin && item.name.toLocaleLowerCase() === catalog.value?.planner?.name.toLocaleLowerCase()
+    ? item.name + ' · раздел' : item.name,
+})))
 const section = computed(() => sections.value.find(s => s.id === sectionId.value))
 const sectionName = computed(() => section.value?.name ?? transitionName.value)
-const example = computed(() => isHome.value ? undefined : 'Добавь запись за сегодня')
+const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Добавь дело на завтра' : 'Добавь запись за сегодня')
 const overview = computed(() => sectionId.value === null ? undefined : overviewCache.value.get(sectionId.value))
 const collections = computed(() => catalog.value?.collections.filter(c => c.sectionId === sectionId.value) ?? [])
 const tabs = computed(() => [
@@ -65,10 +86,10 @@ type MemoryPage = {
 }
 const memory = shallowRef<MemoryPage>()
 const profileOpen = computed(() => memory.value?.view === 'profile')
-const wide = computed(() => isHome.value || profileOpen.value ? homeWide.value : sectionWide.value)
+const wide = computed(() => compactChat.value || profileOpen.value ? homeWide.value : sectionWide.value)
 const viewport = window.visualViewport
 const size = ref<{ height: string, top: string }>()
-const collapsed = computed(() => (isHome.value || !wide.value) && !chatOpen.value)
+const collapsed = computed(() => (compactChat.value || !wide.value) && !chatOpen.value)
 const homeChatHistoryKey = 'noteaiHomeChat'
 const memoryHistoryKey = 'noteaiMemory'
 let closingHomeHistory = false
@@ -99,7 +120,7 @@ function backFromMemory() {
 }
 
 function showHomeHistory() {
-  if (!isHome.value || wide.value || window.history.state?.[homeChatHistoryKey] || closingHomeHistory) return
+  if (!compactChat.value || memory.value || wide.value || window.history.state?.[homeChatHistoryKey] || closingHomeHistory) return
   window.history.pushState({ ...window.history.state, [homeChatHistoryKey]: true }, '')
 }
 
@@ -120,14 +141,25 @@ function onPopState(event: PopStateEvent) {
     void nextTick(() => {
       if (!page) {
         if (previous?.view === 'profile' && profileButton.value) profileButton.value.$el.focus({ preventScroll: true })
-        else (sectionControls.value ?? mobileControls.value)?.focusMenu()
+        else focusMenu()
       }
       else if (previous?.chat && !page.chat) chat.value?.focusOpen()
       else if (page.view !== previous?.view && !page.entry) notesPane.value?.focusHeading()
     })
     return
   }
-  if (!isHome.value || wide.value) return
+  if (calendarRecord.value && event.state?.noteaiCalendarRecord !== calendarRecord.value.id) {
+    const { opener } = calendarRecord.value
+    calendarRecord.value = undefined
+    if (catalog.value?.planner) openArea(catalog.value.planner.id)
+    void nextTick(() => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+      else document.querySelector<HTMLElement>('[data-testid="planner-calendar-date"][data-selected="true"]')?.focus()
+    })
+    return
+  }
+  if (pages.pop(event.state)) return
+  if (!compactChat.value || wide.value) return
   const before = chatOpen.value
   chatOpen.value = Boolean(event.state?.[homeChatHistoryKey])
   if (before && !chatOpen.value) void nextTick(() => chat.value?.focusOpen())
@@ -135,7 +167,7 @@ function onPopState(event: PopStateEvent) {
 }
 
 watch(wide, (value) => {
-  if (!value && isHome.value && chatOpen.value) showHomeHistory()
+  if (!value && compactChat.value && chatOpen.value) showHomeHistory()
 })
 
 function resize() {
@@ -174,6 +206,7 @@ const scheduleOverview = useTimeBoundary(() => { void refreshOverview() })
 async function refreshOverview() {
   const id = sectionId.value
   overviewRequest?.abort()
+  if (isPlanner.value) return
   const controller = new AbortController()
   overviewRequest = controller
   overviewError.value = false
@@ -237,8 +270,21 @@ const draft = computed({
 watch(area, chatStore.activate, { immediate: true, flush: 'sync' })
 const { connected } = chatStore
 
+function plannerChanged() {
+  notesRevision.value++
+  if (isHome.value) void refreshOverview()
+}
+watch(entryDrafts.revision, () => { if (isHome.value) void refreshOverview() })
+
+function openEntry(target: EntryTarget) {
+  const back = isHome.value ? 'Главная' : plannerTab.value === 'calendar' ? 'Календарь' : 'Заметки'
+  pages.show(back, target)
+}
+
+function openArchive() { pages.show('Ежедневник') }
+
 // Вкладка может быть за краем экрана при переходе из ответа помощника.
-watch([sectionId, () => section.value?.id, mobileTabs, () => isHome.value && chatOpen.value], () => {
+watch([sectionId, () => section.value?.id, mobileTabs, () => compactChat.value && chatOpen.value], () => {
   mobileTabs.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }, { flush: 'post' })
 
@@ -256,12 +302,17 @@ function configureOverview(editing: boolean) {
 }
 
 function openArea(id: string | null, name?: string) {
-  if (isHome.value && chatOpen.value) closeHomeHistory()
-  if (memory.value) {
-    window.history.go(-memory.value.depth)
+  if (compactChat.value && chatOpen.value) closeHomeHistory()
+  if (memory.value || plannerPage.value) {
+    window.history.go(-((memory.value?.depth ?? 0) + pages.reset()))
     memory.value = undefined
     chatOpen.value = false
     if (id === sectionId.value) return
+  }
+  if (calendarRecord.value) {
+    const { noteaiCalendarRecord: _record, ...rest } = window.history.state
+    window.history.replaceState(rest, '')
+    calendarRecord.value = undefined
   }
   transitionName.value = name
   sectionId.value = id
@@ -310,6 +361,16 @@ function openUpcoming(item: UpcomingItem) {
   requestedRecordId.value = item.id
 }
 
+function openCalendarRecord(item: UpcomingItem) {
+  const opener = document.activeElement
+  openUpcoming(item)
+  calendarRecord.value = { id: item.id, opener }
+  window.history.pushState({ ...window.history.state, noteaiCalendarRecord: item.id }, '')
+}
+function closeCalendarRecord() {
+  if (calendarRecord.value) window.history.back()
+}
+
 async function suggestOverview(text: string) {
   await reveal()
   await chat.value?.suggest(text)
@@ -326,7 +387,7 @@ async function reveal(focus = false) {
 }
 
 async function collapse() {
-  if (isHome.value) closeHomeHistory()
+  if (compactChat.value) closeHomeHistory()
   if (memory.value?.chat) return backFromMemory()
   chatOpen.value = false
   await nextTick()
@@ -380,7 +441,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
 <template>
   <div
     class="workspace fixed inset-x-0 top-0 grid h-dvh bg-muted"
-    :class="{ 'workspace-main': isHome || profileOpen, 'workspace-wide': wide, 'home-chat-open': isHome && chatOpen && !profileOpen }" :style="size"
+    :class="{ 'workspace-main': compactChat || profileOpen, 'workspace-wide': wide, 'home-chat-open': compactChat && chatOpen && !profileOpen }" :style="size"
   >
     <template v-if="wide">
       <aside class="flex min-h-0 flex-col border-e border-default bg-default">
@@ -400,7 +461,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
             class="w-full justify-start rounded-lg px-3 py-2 text-start text-[15px] font-medium" @click="openArea(null)"
           >Главная</UButton>
           <UButton
-            v-for="item in sections" :key="item.id"
+            v-for="item in navigation" :key="item.id" :class="{ 'planner-link': item.builtin }"
             :color="!profileOpen && sectionId === item.id ? 'primary' : 'neutral'"
             :variant="!profileOpen && sectionId === item.id ? 'soft' : 'ghost'"
             :aria-current="!profileOpen && sectionId === item.id ? 'page' : undefined"
@@ -423,7 +484,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
         </div>
       </aside>
     </template>
-    <div v-else v-show="profileOpen || !isHome || !chatOpen" class="mobile-navigation min-w-0 border-b border-default bg-default ps-3 pe-2">
+    <div v-else v-show="profileOpen || (!plannerPage && (!compactChat || !chatOpen))" class="mobile-navigation min-w-0 border-b border-default bg-default ps-3 pe-2">
       <div class="flex min-w-0 items-center">
         <nav ref="mobileTabs" aria-label="Разделы" class="flex min-w-0 flex-1 gap-1 overflow-x-auto overscroll-x-contain">
           <UButton
@@ -432,9 +493,9 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
             :aria-current="isHome && !profileOpen ? 'page' : undefined" @click="openArea(null)"
           />
           <UButton
-            v-for="item in sections" :key="item.id" :aria-current="!profileOpen && sectionId === item.id ? 'page' : undefined"
+            v-for="item in navigation" :key="item.id" :aria-current="!profileOpen && sectionId === item.id ? 'page' : undefined"
             color="neutral" variant="ghost" class="min-h-11 min-w-11 max-w-52 shrink-0 rounded-none px-2 text-[15px]"
-            :class="!profileOpen && sectionId === item.id ? 'font-semibold text-highlighted' : 'font-normal text-muted'"
+            :class="[!profileOpen && sectionId === item.id ? 'font-semibold text-highlighted' : 'font-normal text-muted', { 'planner-link': item.builtin }]"
             @click="openArea(item.id)"
           >
             <span class="truncate">{{ item.name }}</span>
@@ -446,7 +507,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
           :sort-fields="fields" :overview-editing="overviewEditing"
           @sort="(key, direction) => records?.changeSort(key, direction)"
           @create="startSection()" @changed="refresh" @journal="openJournal" @profile="openMemory('profile')"
-          @memory="openMemory('section')" @configure-overview="configureOverview"
+          @memory="openMemory('section')" @quick-archive="openArchive" @configure-overview="configureOverview"
         />
       </div>
       <UAlert
@@ -456,7 +517,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
     </div>
 
     <main
-      v-if="!isHome" v-show="!memory" ref="sectionBody"
+      v-if="!compactChat" v-show="!memory" ref="sectionBody"
       class="section-data min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 scroll-pt-16 lg:px-6 lg:scroll-pt-[76px] xl:px-8"
       data-testid="section-data" :inert="!wide && chatOpen"
     >
@@ -501,6 +562,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
                 :collection="collection" :catalog="catalog!" :revision="revision"
                 :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
                 :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="refresh"
+                @requested-closed="closeCalendarRecord"
               />
             </template>
           </UTabs>
@@ -511,6 +573,13 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
         </div>
       </div>
     </main>
+    <PlannerPane
+      v-if="(isPlanner || calendarRecord) && catalog?.planner" v-show="isPlanner && !memory && !plannerPage" ref="plannerPane"
+      v-model:tab="plannerTab" v-model:day="plannerDay" class="home-data" :inert="!wide && chatOpen"
+      :planner="catalog.planner" :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
+      :drafts="entryDrafts.drafts.value" :revision="plannerRevision" @changed="plannerChanged" @open="openEntry"
+      @open-event="openCalendarRecord" @memory="openMemory('section')" @archive="openArchive"
+    />
     <main
       v-if="memory" class="min-h-0 min-w-0" :class="profileOpen ? 'home-data' : 'section-data'"
       :aria-label="profileOpen ? 'Профиль' : 'Память'" :inert="!wide && chatOpen"
@@ -523,13 +592,26 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
       />
     </main>
     <HomePage
-      v-else-if="isHome" class="home-data" :inert="!wide && chatOpen"
+      v-else-if="isHome" v-show="!plannerPage" class="home-data" :inert="!wide && chatOpen"
       :snapshot="home" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
+      @open-entry="openEntry({ id: $event })" @changed="plannerChanged"
       @retry="refreshOverview" @open-section="openArea" @open-record="openUpcoming" @open-source="showSource" @suggest="suggestOverview"
     />
+    <template v-if="plannerPage && !memory && catalog">
+      <PlannerEditor
+        v-if="plannerPage.target" :key="plannerPage.key" class="home-data" :target="plannerPage.target" :back="plannerPage.back"
+        :sections="catalog.sections" :store="entryDrafts" :revision="plannerRevision" :time-zone="session.timeZone"
+        @identify="pages.identify" @back="pages.back" @changed="plannerChanged"
+        @open="(target, name) => pages.show(name, target)"
+      />
+      <PlannerArchive
+        v-else class="home-data" :revision="plannerRevision" @back="pages.back" @changed="plannerChanged"
+        @open="pages.show('Архив', { id: $event })"
+      />
+    </template>
     <ChatPane
-      v-show="!profileOpen" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex" :class="{ 'chat-collapsed': collapsed }"
-      :state="area.selected" :connected="connected" :collapsed="collapsed" :can-collapse="!wide && !isHome" :home="isHome"
+      v-show="!profileOpen && (!plannerPage || chatOpen)" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex" :class="{ 'chat-collapsed': collapsed }"
+      :state="area.selected" :connected="connected" :collapsed="collapsed" :can-collapse="!wide && !compactChat" :home="compactChat" :planner="isPlanner"
       :section-name="sectionName" :sections="sections" :example="example"
       :area-error="area.error" :refresh-area="reloadChats"
       :refresh="chatStore.refresh" :load-more="chatStore.loadMore" :send="chatStore.send"
@@ -554,6 +636,20 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
 }
 .mobile-navigation {
   grid-area: 1 / 1;
+}
+.planner-link:not(:last-of-type) { position: relative; }
+aside .planner-link:not(:last-of-type) { margin-bottom: 1rem; }
+.planner-link:not(:last-of-type)::after {
+  content: '';
+  position: absolute;
+  inset: auto .75rem -.5rem;
+  height: 1px;
+  background: var(--ui-border);
+}
+.mobile-navigation .planner-link:not(:last-of-type)::after {
+  inset: .875rem -.125rem .875rem auto;
+  height: auto;
+  width: 1px;
 }
 .section-data, .home-data {
   grid-area: 2 / 1;

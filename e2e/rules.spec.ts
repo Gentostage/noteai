@@ -14,7 +14,6 @@ function controls(page: Page, mobile: boolean, project: string) {
   const pane = page.getByTestId('notes-pane')
   const tab = (name: string) => page.getByRole('tab', { name, exact: true })
   const row = (title: string) => button(title, pane)
-  const group = (name: 'Всегда учитывать' | 'По запросу') => pane.getByRole('region', { name, exact: true })
   const heading = (name: 'Память' | 'Профиль') => pane.getByRole('heading', { name, level: 1, exact: true })
   const menuItem = (name: string) => page.getByRole('menuitem', { name, exact: true })
   const settings = button('Настройки')
@@ -99,7 +98,7 @@ function controls(page: Page, mobile: boolean, project: string) {
   }
 
   return {
-    activate, profile, section, openSectionMenu, selectMemory, openMemory, pane, button, tab, row, group, heading,
+    activate, profile, section, openSectionMenu, selectMemory, openMemory, pane, button, tab, row, heading,
     sectionMenu, add, action, title, text, edit, preview, status, ai, changeTheme, screenshot, settings, menuItem,
   }
 }
@@ -157,8 +156,9 @@ test('Профиль и память раздела сохраняют поис�
   await expect(ui.row(profileTitle)).toBeVisible()
   await expect(search).toHaveCount(0)
   await expect(ui.row(profileTitle)).toContainText('План · Согласовать дату встречи · Ссылка на материалы')
-  await expect(ui.group('Всегда учитывать').getByTestId('note-row')).toHaveCount(2)
-  await expect(ui.group('По запросу').getByTestId('note-row')).toHaveCount(1)
+  await expect(ui.pane.getByRole('list').getByTestId('note-row')).toHaveCount(3)
+  await expect(ui.row(profileTitle)).toHaveAccessibleDescription('Правило выключено')
+  await expect(ui.row('Как отвечать')).toHaveAccessibleDescription('')
   await ui.screenshot('light', 'profile')
   await ui.changeTheme('dark')
   await ui.screenshot('dark', 'profile')
@@ -219,7 +219,10 @@ test('Профиль и память раздела сохраняют поис�
   await expect(search).toHaveCount(0)
   await ui.activate(ui.add)
   await expect(ui.title).toBeFocused()
+  await expect(ui.ai).toBeChecked()
   await ui.title.fill('Длинное описание проекта')
+  await ui.activate(ui.ai, 'Space')
+  await expect(ui.ai).not.toBeChecked()
   const long = '  Вводная строка.\n\n' + 'Описание этапа. '.repeat(3250) + '\n  '
   expect(long.length).toBeGreaterThan(50_000)
   await ui.edit(long)
@@ -262,7 +265,7 @@ test('Профиль и память раздела сохраняют поис�
   await expect(ui.row(created.title)).toBeHidden()
 })
 
-test('Память сохраняет вкладку и фокус при возврате, группирует записи и изолирует разделы', async ({ app, page, isMobile }, testInfo) => {
+test('Память сохраняет вкладку и фокус при возврате, показывает правила одним списком и изолирует разделы', async ({ app, page, isMobile }, testInfo) => {
   const { refs } = await applyPlan([
     { op: 'createSection', name: 'Финансы', ref: 'finance' },
     { op: 'createCollection', sectionId: '$finance', name: 'Счета', ref: 'accounts' },
@@ -277,7 +280,7 @@ test('Память сохраняет вкладку и фокус при воз
   const shortAmounts = 'Короткие суммы'
   const shortAmountsText = '37 означает 37 тысяч.'
   const bankQuestions = 'Вопросы к банку'
-  const switchDescription = 'Иначе ИИ заглянет, только если спросить'
+  const switchDescription = 'Выключенное правило остаётся в памяти'
   await createNote(page, app.origin, 'Погашение кредитов', 'Перевод на счёт кредитов ещё не платёж. Долг меняется в день списания.', refs.finance, true)
   await createNote(page, app.origin, shortAmounts, shortAmountsText, refs.finance, true)
   const movable = await createNote(page, app.origin, bankQuestions, bankQuestions, refs.finance)
@@ -286,8 +289,7 @@ test('Память сохраняет вкладку и фокус при воз
 
   const tabs = page.getByTestId('section-data').getByRole('tablist')
   const records = page.getByTestId('records')
-  const always = ui.group('Всегда учитывать')
-  const byRequest = ui.group('По запросу')
+  const list = ui.pane.getByRole('list')
   const shortAmountsRow = ui.row(shortAmounts)
   const bankQuestionsRow = ui.row(bankQuestions)
   await expect(tabs.getByRole('tab')).toHaveText(['Обзор', 'Счета', 'Операции'])
@@ -298,12 +300,13 @@ test('Память сохраняет вкладку и фокус при воз
     await expect(ui.add).toHaveText('Добавить')
     await expect(tabs).toBeHidden()
     await expect(records).toBeHidden()
-    await expect(always.getByRole('heading', { name: 'Всегда учитывать', exact: true })).toBeVisible()
-    await expect(byRequest.getByRole('heading', { name: 'По запросу', exact: true })).toBeVisible()
-    await expect(always.getByTestId('note-row')).toHaveCount(2)
-    await expect(byRequest.getByTestId('note-row')).toHaveCount(1)
-    await expect(always.getByRole('button', { name: shortAmounts, exact: true })).toContainText(shortAmountsText)
-    await expect(byRequest.getByRole('button', { name: bankQuestions, exact: true })).toHaveText(bankQuestions)
+    await expect(list.getByTestId('note-row')).toHaveCount(3)
+    await expect(ui.pane.getByRole('heading', { level: 2 })).toHaveCount(0)
+    await expect(shortAmountsRow).toContainText(shortAmountsText)
+    await expect(shortAmountsRow).toHaveAccessibleDescription('')
+    await expect(bankQuestionsRow).toHaveText(bankQuestions)
+    await expect(bankQuestionsRow).toHaveAccessibleDescription('Правило выключено')
+    await expect(bankQuestionsRow.getByText(bankQuestions, { exact: true })).toHaveClass(/\btext-muted\b/)
     await expect(ui.pane.getByText('ИИ учитывает', { exact: true })).toHaveCount(0)
   }
 
@@ -329,7 +332,7 @@ test('Память сохраняет вкладку и фокус при воз
       if (!isMobile) {
         await expect(ui.heading('Память')).toBeFocused()
         await page.keyboard.press('Tab')
-        await expect(shortAmountsRow).toBeFocused()
+        await expect(list.getByRole('button').first()).toBeFocused()
       }
       await expectContrast(ui.heading('Память'))
       await expectContrast(shortAmountsRow.getByText(shortAmountsText, { exact: true }))
@@ -365,7 +368,7 @@ test('Память сохраняет вкладку и фокус при воз
     }
   })
 
-  await test.step('Переключатель переносит запись, пустые группы скрываются', async () => {
+  await test.step('Переключатель меняет правило в общем списке', async () => {
     await ui.openMemory()
     await ui.activate(bankQuestionsRow)
     await ui.activate(ui.ai, 'Space')
@@ -376,21 +379,20 @@ test('Память сохраняет вкладку и фокус при воз
     expect(stored).toEqual([{ enabled: true, sectionId: refs.finance, text: bankQuestions }])
     await ui.activate(ui.button('Память', ui.pane))
     await expect(bankQuestionsRow).toBeFocused()
-    await expect(always.getByRole('button', { name: bankQuestions, exact: true })).toBeVisible()
-    await expect(always.getByTestId('note-row')).toHaveCount(3)
-    await expect(byRequest).toBeHidden()
+    await expect(bankQuestionsRow).toHaveAccessibleDescription('')
+    await expect(list.getByTestId('note-row')).toHaveCount(3)
     await ui.activate(bankQuestionsRow)
     await ui.activate(ui.ai, 'Space')
     await expect(ui.status).toHaveText('Сохранено')
     await page.goBack()
-    await expect(byRequest.getByRole('button', { name: bankQuestions, exact: true })).toBeFocused()
+    await expect(bankQuestionsRow).toBeFocused()
+    await expect(bankQuestionsRow).toHaveAccessibleDescription('Правило выключено')
     await ui.activate(ui.button('Финансы', page.getByRole('navigation', { name: 'Разделы', exact: true })))
     await expect(ui.tab('Операции')).toHaveAttribute('aria-selected', 'true')
     await ui.section('Зал')
     await ui.openMemory()
-    await expect(byRequest.getByRole('button', { name: 'Восстановление', exact: true })).toBeVisible()
-    await expect(ui.pane.getByTestId('note-row')).toHaveCount(1)
-    await expect(always).toBeHidden()
+    await expect(ui.row('Восстановление')).toBeVisible()
+    await expect(list.getByTestId('note-row')).toHaveCount(1)
     await expect(shortAmountsRow).toBeHidden()
     await expect(bankQuestionsRow).toBeHidden()
   })
@@ -445,10 +447,28 @@ test('При ошибке сохранения памяти повтор и ме
 
   await updateNote(page, app.origin, existing.id, existing.version, 'Закрывать окна в конце дня.')
   await expect(retry).toBeVisible()
+  const isWrite = (request: Request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/notes'
+  const lostResponse = Promise.withResolvers<Request>()
+  await page.route('**/api/notes', async (route) => {
+    if (!isWrite(route.request())) return route.fallback()
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    lostResponse.resolve(route.request())
+    await route.abort('failed')
+  })
   await ui.activate(retry)
+  const committed = await lostResponse.promise
+  await expect(ui.status).toContainText('Черновик остался на этом устройстве')
+  expect((await readNote(page, app.origin, draft.id)).version).toBe(draft.version + 1)
+
+  await page.unroute('**/api/notes')
+  const repeatedWrite = page.waitForRequest(isWrite)
+  await ui.activate(retry)
+  expect((await repeatedWrite).postDataJSON()).toEqual(committed.postDataJSON())
   await expect(ui.status).toHaveText('Сохранено')
+  if (!isMobile) await expect(ui.status).toBeFocused()
   await expect(ui.ai).toBeChecked()
-  expect((await readNote(page, app.origin, draft.id)).enabled).toBe(true)
+  expect(await readNote(page, app.origin, draft.id)).toMatchObject({ enabled: true, version: draft.version + 1 })
 })
 
 test('Журнал объединяет автосохранения и возвращает запись в памяти к тексту до открытия', async ({ app, page, isMobile }, testInfo) => {
@@ -553,6 +573,7 @@ test('Черновик переживает перезагрузку, конфл
   expect((await resolution).postDataJSON().editId).not.toBe(firstEditId)
   await expect(conflict).toBeHidden()
   await expect(ui.status).toHaveText('Сохранено')
+  await expect(ui.button('Память', ui.pane)).toBeFocused()
   expect((await readNote(page, app.origin, note.id)).text).toBe(browserText)
   await expect.poll(async () => (await draftKeys()).length).toBe(0)
 })
@@ -631,7 +652,8 @@ test('Предложения из раздела можно принять в п
   if (isMobile) await ui.activate(ui.button('К данным раздела', chat))
   await expect(ui.heading('Память')).toBeVisible()
   await ui.profile()
-  await expect(ui.group('Всегда учитывать').getByRole('button', { name: acceptedRule.title, exact: true })).toBeVisible()
+  await expect(ui.row(acceptedRule.title)).toBeVisible()
+  await expect(ui.row(acceptedRule.title)).toHaveAccessibleDescription('')
   await expect(ui.row(declinedRule.title)).toBeHidden()
   await ui.activate(ui.settings)
   await ui.activate(ui.menuItem('Журнал'))

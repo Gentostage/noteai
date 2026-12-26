@@ -120,9 +120,9 @@ it('публична только проверка живости и вход, �
   const health = await fetch(base + '/api/health')
   expect(await health.json()).toEqual({ ok: true })
   for (const [method, routes] of Object.entries({
-    GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes'],
+    GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes', '/api/planner/entries', '/api/planner/calendar'],
     PATCH: ['/api/chats'],
-    POST: ['/api/messages', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion'],
+    POST: ['/api/messages', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion', '/api/planner/entries'],
     DELETE: ['/api/charts'],
   })) {
     for (const path of routes) {
@@ -420,4 +420,46 @@ it('решение по подсказке нельзя подменить, по
     expect(spy).not.toHaveBeenCalled()
   }
   finally { spy.mockRestore() }
+})
+
+it('ежедневник через HTTP сохраняет длинный Markdown и открывает дерево, поиск, календарь и одну отмену', async () => {
+  const calls = vi.spyOn(provider, 'start')
+  try {
+    const body = 'Щ'.repeat(100000)
+    const add = { clientId: randomUUID(), commands: [
+      { op: 'create', title: 'Пробный проект', ref: 'a', body },
+      { op: 'create', title: 'Черновой рисунок', ref: 'b', parentId: '$a', startDate: '2034-05-04' },
+    ] }
+    const result = await request('planner/entries', add)
+    expect(await request('planner/entries', add)).toEqual(result)
+    expect((await request('planner/entries?id=' + result.refs.a)).entry.body).toBe(body)
+    const roots = await request('planner/entries?list=tree&parentId=root&limit=1')
+    expect(roots.items[0]).not.toHaveProperty('body')
+    expect(roots.items[0]).toMatchObject({ childCount: 1, id: result.refs.a })
+    const found = await request('planner/entries?query=' + encodeURIComponent('рисунок'))
+    expect(found.items).toMatchObject([{ id: result.refs.b }])
+    const calendar = await request('planner/calendar?from=2034-05-01&to=2034-05-31')
+    expect(calendar.days).toContainEqual(expect.objectContaining({ date: '2034-05-04', items: expect.arrayContaining([
+      expect.objectContaining({ kind: 'entry', entry: expect.objectContaining({ id: result.refs.b }) }),
+    ]) }))
+    await request('planner/calendar?from=2034-05-01&to=2020-05-31', undefined, 400)
+    await request('planner/entries', { clientId: randomUUID(), commands: [{ op: 'update', id: result.refs.a, expectedVersion: 2, title: 'Смена' }] }, 409)
+    await request('undo', { clientId: randomUUID(), groupId: result.groupId })
+    await request('planner/entries?id=' + result.refs.b, undefined, 404)
+    expect(calls).not.toHaveBeenCalled()
+  }
+  finally { calls.mockRestore() }
+})
+
+it('ежедневник в каталоге не допускает перестройки через HTTP даже при совпадении имени', async () => {
+  const { planner } = await request('catalog')
+  expect(planner).toMatchObject({ builtin: 'planner', name: 'Ежедневник' })
+  for (const cmd of [
+    { op: 'createCollection', sectionId: planner.id, name: 'Строки' },
+    { op: 'renameSection', sectionId: planner.id, name: 'Новый раздел' },
+    { op: 'archiveSection', sectionId: planner.id },
+  ]) {
+    const result = await request('plan', { clientId: randomUUID(), commands: [cmd] }, 400)
+    expect(result.error.message).toMatch(/Ежедневник/)
+  }
 })

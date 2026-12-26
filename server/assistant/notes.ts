@@ -45,7 +45,7 @@ export async function saveNote(args: z.infer<typeof saveNoteSchema>, ctx: Contex
   }
   if (!input.id) {
     if (input.sectionId === undefined) input.sectionId = ctx.scope.sectionId
-    input.enabled ??= false
+    input.enabled ??= true
   }
   const saved = await changeNote(input, ctx)
   return { saved: true, ...saved }

@@ -1,9 +1,10 @@
 import type { Entry } from './change-history'
 
 type Kind = Entry['kind']
-type Action = 'add' | 'edit' | 'delete' | 'archive' | 'restore'
+type Action = 'add' | 'edit' | 'delete' | 'archive' | 'restore' | 'mark' | 'unmark' | 'move' | 'keep'
 const forms: Record<Kind, [string, string, string, 'm' | 'f' | 'n']> = {
   record: ['запись', 'записи', 'записей', 'f'],
+  entry: ['запись в ежедневнике', 'записи в ежедневнике', 'записей в ежедневнике', 'f'],
   section: ['раздел', 'раздела', 'разделов', 'm'],
   collection: ['таблица', 'таблицы', 'таблиц', 'f'],
   field: ['столбец', 'столбца', 'столбцов', 'm'],
@@ -21,6 +22,10 @@ const verbs = {
   delete: { m: 'Удалён', f: 'Удалена', n: 'Удалено', plural: 'Удалены' },
   archive: { m: 'В архив перенесён', f: 'В архив перенесена', n: 'В архив перенесено', plural: 'В архив перенесены' },
   restore: { m: 'Восстановлен', f: 'Восстановлена', n: 'Восстановлено', plural: 'Восстановлены' },
+  mark: { m: 'Отмечен', f: 'Отмечена', n: 'Отмечено', plural: 'Отмечены' },
+  unmark: { m: 'Возвращён в работу', f: 'Возвращена в работу', n: 'Возвращено в работу', plural: 'Возвращены в работу' },
+  move: { m: 'Перемещён', f: 'Перемещена', n: 'Перемещено', plural: 'Перемещены' },
+  keep: { m: 'Оставлен без срока хранения', f: 'Оставлена без срока хранения', n: 'Оставлено без срока хранения', plural: 'Оставлены без срока хранения' },
 }
 const plural = new Intl.PluralRules('ru')
 
@@ -30,6 +35,22 @@ function hidden(value: Entry['after']) {
 
 export function changeAction({ kind, before, after }: Entry): Action {
   if (!before) return 'add'
+  if ('expiresAt' in before && 'expiresAt' in after) {
+    if (after.archived && !before.archived) return 'delete'
+    if (before.archived && !after.archived) return 'restore'
+    // Истечение определяется на момент изменения. Старые действия не меняют подпись со временем.
+    if (!after.archived && before.expiresAt && after.updatedAt && before.expiresAt !== after.expiresAt) {
+      const updated = Date.parse(after.updatedAt)
+      if (Date.parse(before.expiresAt) <= updated && (!after.expiresAt || Date.parse(after.expiresAt) > updated)) return 'restore'
+    }
+    if (before.parentId !== after.parentId || before.position !== after.position) return 'move'
+    if (before.done !== true && after.done === true) return 'mark'
+    if (before.done === true && after.done === false) return 'unmark'
+    if (before.expiresAt && !after.expiresAt) return 'keep'
+    const marks = (after.checkedLines?.length ?? 0) - (before.checkedLines?.length ?? 0)
+    if (before.body === after.body && marks) return marks > 0 ? 'mark' : 'unmark'
+    return 'edit'
+  }
   if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule'].includes(kind) ? 'delete' : 'archive'
   return hidden(before) ? 'restore' : 'edit'
 }

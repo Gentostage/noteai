@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
-  boolean, check, index, integer, jsonb, numeric, pgSchema, primaryKey, text, timestamp, uniqueIndex, uuid,
+  boolean, check, date, index, integer, jsonb, numeric, pgSchema, primaryKey, text, timestamp, uniqueIndex, uuid,
 } from 'drizzle-orm/pg-core'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { aggregateNames, fieldTypeNames } from '../../shared/fields'
@@ -17,7 +17,7 @@ export const app = pgSchema('app')
 export const data = pgSchema('data')
 export const fieldType = app.enum('field_type', fieldTypeNames)
 export const aggregate = app.enum('aggregate', aggregateNames)
-export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template'])
+export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry'])
 
 export const catalogState = app.table('catalog_state', {
   id: integer().primaryKey().default(1),
@@ -38,8 +38,45 @@ export const sections = app.table('sections', {
   ...namedObject(),
   position: integer().generatedByDefaultAsIdentity(),
   hiddenOnHome: boolean('hidden_on_home').notNull().default(false),
+  builtin: text({ enum: ['planner'] }).unique(),
 }, t => [
-  uniqueIndex('active_section_name').on(sql`lower(${t.name})`).where(sql`not ${t.archived}`),
+  uniqueIndex('active_section_name').on(sql`lower(${t.name})`).where(sql`not ${t.archived} and ${t.builtin} is null`),
+])
+
+const instant = (name: string) => timestamp(name, { withTimezone: true, mode: 'string' })
+export const entries = app.table('entries', {
+  id: uuid().primaryKey().defaultRandom(),
+  parentId: uuid('parent_id').references((): AnyPgColumn => entries.id),
+  position: integer().generatedByDefaultAsIdentity(),
+  title: text().notNull().default(''),
+  body: text().notNull().default(''),
+  labelSectionId: uuid('label_section_id').references(() => sections.id),
+  done: boolean(),
+  doneAt: instant('done_at'),
+  startDate: date('start_date'),
+  endDate: date('end_date'),
+  startAt: instant('start_at'),
+  endAt: instant('end_at'),
+  expiresAt: instant('expires_at'),
+  checkedLines: integer('checked_lines').array(),
+  clearedAt: instant('cleared_at'),
+  version: integer().notNull().default(1),
+  archived: boolean().notNull().default(false),
+  createdBy: text('created_by', { enum: ['user', 'ai'] }).notNull().default('user'),
+  createdAt: instant('created_at').notNull().defaultNow(),
+  updatedAt: instant('updated_at').notNull().defaultNow(),
+}, t => [
+  check('entry_period', sql`(${t.startDate} is null or ${t.startAt} is null)
+    and (${t.endDate} is null or (${t.startDate} is not null and ${t.endDate} >= ${t.startDate}))
+    and (${t.endAt} is null or (${t.startAt} is not null and ${t.endAt} >= ${t.startAt}))`),
+  check('entry_done', sql`(${t.done} is true) = (${t.doneAt} is not null)`),
+  check('entry_length', sql`char_length(${t.body}) <= 100000 and char_length(${t.title}) <= 300`),
+  check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
+  index('entry_children').on(t.parentId, t.position).where(sql`not ${t.archived}`),
+  index('entry_dates').on(t.startDate).where(sql`not ${t.archived} and ${t.startDate} is not null`),
+  index('entry_times').on(t.startAt).where(sql`not ${t.archived} and ${t.startAt} is not null`),
+  index('entry_expiry').on(t.expiresAt).where(sql`${t.expiresAt} is not null and ${t.clearedAt} is null`),
+  index('entry_search').using('gin', sql`to_tsvector('russian'::regconfig, ${t.title} || ' ' || ${t.body})`).where(sql`not ${t.archived}`),
 ])
 
 export const collections = app.table('collections', {
@@ -254,7 +291,8 @@ export type Rule = typeof rules.$inferSelect
 export type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
-export type Snapshot = CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot
+export type PlannerEntry = typeof entries.$inferSelect
+export type Snapshot = CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry
 
 export const journal = app.table('journal', {
   groupId: uuid('group_id').notNull().references(() => changeGroups.id),

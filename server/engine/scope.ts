@@ -4,7 +4,7 @@ import type { Command, ComputedField } from '../../shared/commands'
 import type { QueryField } from '../../shared/query'
 import type { WidgetMeta } from '../../shared/widgets'
 import type { Tx } from '../db'
-import { chats, collections, fields, messages, options, relations, rules, sections, widgets, widgetTemplates } from '../db/schema'
+import { chats, collections, entries, fields, messages, options, relations, rules, sections, widgets, widgetTemplates } from '../db/schema'
 import type { Change } from '../db/schema'
 import type { CatalogKind } from './catalog'
 import { EngineError } from './errors'
@@ -27,9 +27,10 @@ export async function chatAccess(tx: Tx, scope?: ChatScope) {
     .where(and(eq(chats.id, scope.chatId), eq(chats.archived, false))).for('share')
   if (!chat || chat.sectionId !== scope.sectionId) scopeViolation()
   if (chat.sectionId) {
-    const [section] = await tx.select({ archived: sections.archived }).from(sections)
+    const [section] = await tx.select({ archived: sections.archived, builtin: sections.builtin }).from(sections)
       .where(eq(sections.id, chat.sectionId))
     if (!section || section.archived) scopeViolation()
+    if (section.builtin === 'planner') return new ChatAccess(tx, chat.id, chat.sectionId, true)
   }
   return new ChatAccess(tx, chat.id, chat.sectionId)
 }
@@ -68,7 +69,22 @@ export class ChatAccess {
   private readonly checking = new Set<string>()
   private readonly checked = new Set<string>()
 
-  constructor(private readonly tx: Tx, readonly chatId: string, readonly sectionId: string | null) {}
+  constructor(private readonly tx: Tx, readonly chatId: string, readonly sectionId: string | null, readonly planner = false) {}
+
+  get entrySection() {
+    return this.planner ? null : this.sectionId
+  }
+
+  entryLabel(label: string | null) {
+    if (this.entrySection && label !== this.entrySection) scopeViolation()
+  }
+
+  async entry(id: string, argument = 'id') {
+    if (!this.entrySection) return
+    const [row] = await this.tx.select({ id: entries.id }).from(entries)
+      .where(and(eq(entries.id, id), eq(entries.labelSectionId, this.entrySection)))
+    if (!row) this.reject(id, argument)
+  }
 
   reject(id: string, argument: string): never {
     throw new RejectedId(id, this.sectionId, argument)
@@ -268,6 +284,12 @@ export class ChatAccess {
   }
 
   async changeOwner({ kind, parentId, before, after }: Change, setupRules?: ReadonlyMap<string, string>) {
+    if (kind === 'entry') {
+      if (!('labelSectionId' in after) || (before && !('labelSectionId' in before))) scopeViolation()
+      this.entryLabel(after.labelSectionId)
+      if (before) this.entryLabel(before.labelSectionId)
+      return this.entry(after.id)
+    }
     if ((kind === 'widget' && 'homeOrder' in after) || (kind === 'section' && before && 'position' in before && 'position' in after
       && (before.position !== after.position
         || ('hiddenOnHome' in before && 'hiddenOnHome' in after && before.hiddenOnHome !== after.hiddenOnHome)))) {

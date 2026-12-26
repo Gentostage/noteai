@@ -154,6 +154,19 @@ function confirmProposalSession(items: ResponseInput): ReturnType<ModelProvider[
 }
 
 function startSession(phrase: string, items: ResponseInput) {
+  if (phrase === 'Создай заметку о выставке и дело внутри') {
+    const commands = [
+      { op: 'create', title: 'Выставка миниатюр', ref: 'show' },
+      { op: 'create', title: 'Сверить афиши', parentId: '$show', done: false },
+    ]
+    return {
+      async step({ results }) {
+        return results.length
+          ? { calls: [], reply: { kind: 'saved', text: 'Добавил выставку и дело внутри.' } }
+          : { calls: [{ id: randomUUID(), name: 'changeEntries', arguments: JSON.stringify({ commands }) }] }
+      },
+    } satisfies ReturnType<ModelProvider['start']>
+  }
   if (phrase === 'да' || phrase === 'ага') return confirmProposalSession(items)
   if (phrase === computedPhrase) return computedSession()
   if (phrase === passBalancePhrase) return passBalanceSession()

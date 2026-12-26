@@ -9,6 +9,7 @@ import { ContextLimitError, ModelError, type ModelProvider, type ModelReply } fr
 import type { ChatEvent } from '../../shared/chat'
 import type { RuleSuggestion } from '../../shared/rules'
 import { changesByMessage, messagePage, summarizeStep } from './feed'
+import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { insertTurn, sendMessageSchema } from './threads'
 import { confirmSchema, dispatchProposal, isDestination, type Forwarded } from './proposals'
 import { failedAction, runTurn } from './turn'
@@ -102,7 +103,16 @@ export function createChat({
         },
         async onStep(step, changed) {
           const summary = await summarizeStep(pool, messageId, step, timeZone)
-          steps.push({ ...step, ...summary })
+          // При очистке быстрой заметки её текст не должен остаться в протоколах чтения.
+          let result = step.result
+          if (step.ok && step.name === 'findEntries') {
+            result = { items: (result as EntryPage).items.map(({ id }) => ({ id })) }
+          }
+          if (step.ok && step.name === 'readEntry') {
+            const { entry, children } = result as EntryDetail
+            result = { entry: { id: entry.id }, children: children.map(({ id }) => ({ id })) }
+          }
+          steps.push({ ...step, result, ...summary })
           await database.update(messages).set({ steps }).where(eq(messages.id, reply.id))
           emit({ type: 'step', chatId, messageId, step: summary, index: steps.length - 1 })
           if (changed) emit({ type: 'data_changed', chatId, messageId })

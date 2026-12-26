@@ -16,7 +16,7 @@ type CheckCode = 'ABORTED' | 'TIMEOUT' | 'TURN_FAILED' | 'READ_ONLY_WRITE' | 'ST
   | 'CHAT_MISMATCH'
 const transcriptTools = new Set(['describeCatalog', 'runQuery', 'applyPlan', 'undo', 'listCharts', 'saveChart', 'readRecipe',
   'removeChart', 'calculate', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
-  'confirmProposal', 'describeWidgets', 'changeWidgets'])
+  'confirmProposal', 'describeWidgets', 'changeWidgets', 'findEntries', 'readEntry', 'changeEntries'])
 
 class EvaluationError extends Error {
   constructor(readonly code: CheckCode, message: string) {

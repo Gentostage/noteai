@@ -1,5 +1,6 @@
 import type { Catalog } from './model'
-import type { UpcomingItem } from './upcoming'
+import type { EntryPreview } from './planner'
+import type { PlannerUpcomingItem, UpcomingItem } from './upcoming'
 import type { WidgetView } from './widgets'
 
 export type HomeSection = {
@@ -8,10 +9,13 @@ export type HomeSection = {
   items: WidgetView[]
 }
 
+export type HomeUpcomingItem = UpcomingItem | PlannerUpcomingItem
+
 export type HomePage = {
   serverNow: string
   nextChangeAt: string
   catalog: Catalog
   sections: HomeSection[]
-  upcoming: UpcomingItem[]
+  upcoming: HomeUpcomingItem[]
+  quickEntries?: EntryPreview[]
 }

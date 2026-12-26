@@ -6,7 +6,7 @@ import type { EventSpec, TimeBoundary } from './events'
 
 type Entity = { id: string, version: number, position: number, archived: boolean }
 type NamedEntity = Entity & { name: string }
-export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean }
+export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean, builtin?: 'planner' | null }
 export type CollectionMeta = NamedEntity & { sectionId: string, titleFieldId: string | null, excludeFromTotalsFieldId?: string | null, event?: EventSpec | null }
 export type FieldMeta = NamedEntity & {
   collectionId: string
@@ -21,6 +21,7 @@ export type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCol
 export type Catalog = {
   schemaVersion: number
   sections: SectionMeta[]
+  planner?: SectionMeta
   collections: CollectionMeta[]
   fields: FieldMeta[]
   options: OptionMeta[]

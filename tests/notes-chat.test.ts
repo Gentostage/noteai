@@ -129,7 +129,7 @@ it('передаёт только учитываемые записи в пам�
   finally { await chat.close() }
 })
 
-it.each(['section', 'profile'] as const)('запоминает, сохраняет по запросу, выключает и удаляет в текущей области (%s)', async (area) => {
+it.each(['section', 'profile'] as const)('запоминает, сохраняет выключенное правило, выключает и удаляет в текущей области (%s)', async (area) => {
   const name = area === 'section' ? 'Локальная память' : 'Общая память'
   const { refs } = await applyPlan([
     { op: 'createSection', name, ref: 'a' },
@@ -149,7 +149,7 @@ it.each(['section', 'profile'] as const)('запоминает, сохраняе
         if (results.length) return answer
         switch (input.history.at(-1)?.content) {
           case 'Запомни порядок действий': return { calls: [call('saveNote', { ...rule, enabled: true })] }
-          case 'Запиши заметку\n\n' + draft.text: return { calls: [call('saveNote', draft)] }
+          case 'Сохрани в памяти без учёта\n\n' + draft.text: return { calls: [call('saveNote', { ...draft, enabled: false })] }
           case 'Не учитывай порядок действий': return { calls: [call('saveNote', { id: ruleId, expectedVersion: 1, enabled: false })] }
           case 'Забудь про порядок действий': return { calls: [call('saveNote', { id: ruleId, expectedVersion: 2, remove: true })] }
           case 'Убери из памяти свободный текст': return { calls: [call('saveNote', { id: draftId, expectedVersion: 1, remove: true })] }
@@ -177,13 +177,13 @@ it.each(['section', 'profile'] as const)('запоминает, сохраняе
     ruleId = active.id
     expect(active).toMatchObject({ ...rule, sectionId, enabled: true, version: 1 })
 
-    await send('Запиши заметку\n\n' + draft.text, 'Добавлена 1 запись в памяти')
+    await send('Сохрани в памяти без учёта\n\n' + draft.text, 'Добавлена 1 запись в памяти')
     const onDemand = await readByTitle(draft.title)
     draftId = onDemand.id
     expect(onDemand).toMatchObject({ ...draft, sectionId, enabled: false, version: 1 })
 
     const disabled = await send('Не учитывай порядок действий', 'Изменена 1 запись в памяти')
-    expect(disabled.outcome?.details).toMatchObject([{ value: 'По запросу' }])
+    expect(disabled.outcome?.details).toMatchObject([{ value: 'Выключено' }])
     expect(await readNote({ pool, id: ruleId })).toMatchObject({ ...rule, sectionId, enabled: false, version: 2 })
     for (const [phrase, id] of [['Забудь про порядок действий', ruleId], ['Убери из памяти свободный текст', draftId]] as const) {
       const removed = await send(phrase, 'Удалена 1 запись в памяти')
@@ -195,9 +195,9 @@ it.each(['section', 'profile'] as const)('запоминает, сохраняе
     const { instructions, data } = inputs[0]!
     expect(JSON.parse(data).sectionId).toBe(sectionId)
     expect(instructions).toContain('память раздела чата, на Главной — общую (sectionId:null)')
-    expect(instructions).toContain('«Заметка» — запись в памяти. В ответах говори «память».')
+    expect(instructions).toContain('«Запиши заметку», «надо сделать», «напомни» — ежедневник через changeEntries')
     expect(instructions).toMatch(/«запомни».*правило ведения.*enabled:true/)
-    expect(instructions).toMatch(/«запиши заметку».*длинный свободный текст.*enabled:false.*по запросу/)
+    expect(instructions).toContain('сигнала пока нет')
     expect(instructions).toContain('«Забудь про», «убери из памяти» — remove:true, «не учитывай» — enabled:false')
   }
   finally { await chat.close() }

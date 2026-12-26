@@ -12,6 +12,7 @@ import { homeScenarios } from './eval-home'
 import { loanScenario } from './eval-loans'
 import { missingDateScenario } from './eval-missing-date'
 import { notesScenario } from './eval-notes'
+import { plannerScenarios } from './eval-planner'
 import { rulesScenarios } from './eval-rules'
 import { evaluationScenarios } from './eval-scenarios'
 import { scopeRetryScenario } from './eval-scope-retry'
@@ -21,6 +22,7 @@ import { widgetScenarios } from './eval-widgets'
 
 const cases = [
   ...eventScenarios, existingEventScenario, eventDialogue, followupScenario, missingDateScenario, ...homeScenarios, ...rulesScenarios, upcomingScenario, notesScenario,
+  ...plannerScenarios,
   ...evaluationScenarios, ...dialogueScenarios, catScenario, cashScenario,
   ...computedScenarios, ...chatScenarios, chatExpenseScenario, ...widgetScenarios, widgetExpenseScenario, loanScenario, scopeRetryScenario,
 ]

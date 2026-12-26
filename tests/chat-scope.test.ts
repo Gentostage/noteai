@@ -7,7 +7,7 @@ import { callTool, specs } from '../server/assistant/tools'
 import { db } from '../server/db'
 import { changeGroups, chats, journal, messages } from '../server/db/schema'
 import {
-  applyPlan, changeNote, changeRule, changeWidgets, describeCatalog, listCharts, listRules, listWidgets, readNote, readOverview, removeChart, runQuery, saveChart,
+  applyPlan, changeEntries, changeNote, changeRule, changeWidgets, describeCatalog, listCharts, listRules, listWidgets, readNote, readOverview, removeChart, runQuery, saveChart,
   undoGroup, undoMessage,
 } from '../server/engine'
 import { useTestDatabase } from './database'
@@ -657,9 +657,13 @@ it.each(specs.map(tool => tool.name))('инструмент %s не приним
   const { ids, garden, museum } = await fixture('инструмент ' + name)
   const foreign = await message(museum)
   const change = await changeRule({ text: 'Правило музея ' + name }, context(museum, foreign))
+  const savedEntry = await changeEntries([{ op: 'create', title: 'Пробный набросок', ref: 'item' }], context(museum, foreign))
   const chart = { sectionId: ids.b, title: 'Выставка', type: 'table', query: { collectionId: ids.objects } }
   const saved = await saveChart(chart, context(museum))
   const args: Record<string, unknown> = {
+    findEntries: { labelSectionId: ids.b },
+    readEntry: { id: savedEntry.refs.item },
+    changeEntries: { commands: [{ op: 'move', id: savedEntry.refs.item, parentId: null }] },
     readRecipe: { sectionId: ids.b, mechanics: 'tracking' },
     applyPlan: { commands: [{ op: 'createRecord', collectionId: ids.objects, values: {} }] },
     runQuery: chart.query,

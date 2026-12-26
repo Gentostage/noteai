@@ -106,7 +106,7 @@ async function undoEdit(entry: JournalEntry) {
     document.getElementById(entryId + '-' + entry.messageId)?.focus()
   }
   catch (error) {
-    toast.add({ title: error instanceof RequestError ? error.message : 'Не удалось отменить изменение записи в памяти', color: 'error' })
+    toast.add({ title: error instanceof RequestError ? error.message : 'Не удалось отменить изменение записи', color: 'error' })
   }
   finally { undoing.value = undefined }
 }

@@ -33,7 +33,7 @@ it.each(cases)('проверяет жизненный цикл записи в �
           if (!results.length) {
             switch (index) {
               case 0:
-                return call('saveNote', { title: 'Условные обозначения', text: original })
+                return call('saveNote', { title: 'Условные обозначения', text: original, enabled: false })
               case 1:
                 return call('saveNote', {
                   id: subjectId, expectedVersion: 1, ...(testCase.failure === 'replace' ? { text: addition } : { append: addition }),

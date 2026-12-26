@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
+import type { PlannerCalendarRange } from '../../shared/planner-calendar'
 import { upcomingSchema, type UpcomingItem, type UpcomingResult } from '../../shared/upcoming'
 import { withTransaction, type Tx } from '../db'
 import { previewColumns, previewLabels, type PreviewRow } from './event-preview'
@@ -15,6 +16,12 @@ import { baseAlias } from './query/source'
 import { chatAccess } from './scope'
 
 type Calendar = ReturnType<typeof queryCalendar>
+type Options = { includeCompleted: boolean, limit?: number, range?: PlannerCalendarRange }
+
+export function instantSortKey(instant: string) {
+  // Записи ежедневника и события таблиц имеют разную точность ISO UTC.
+  return instant.slice(0, -1).padEnd(26, '0')
+}
 
 function quantity(value: SQL, currency?: SQL) {
   if (!currency) return sql`to_jsonb(${value}::text)`
@@ -22,7 +29,7 @@ function quantity(value: SQL, currency?: SQL) {
 }
 
 function eventRows(collection: Collection, catalog: Map<string, Collection>, calendar: Calendar,
-  schedule: Schedule | undefined, actionLinks: string[], includeCompleted: boolean) {
+  schedule: Schedule | undefined, actionLinks: string[], { includeCompleted, range }: Options) {
   const { meta, fields } = collection
   const event = meta.event
   if (!event?.dateFieldId) return
@@ -40,15 +47,21 @@ function eventRows(collection: Collection, catalog: Map<string, Collection>, cal
     ? schedule ? sql`progress.currency` : sql`${baseAlias}.${currencyColumn(value.id)}`
     : undefined
   const priority = schedule ? sql`progress.priority` : sql`NULL::integer`
-  const filters = schedule ? [sql`${due} IS NOT NULL`, ...(includeCompleted ? [] : [sql`progress.remaining > 0`])]
-    : [sql`${due} > ${boundary}`, ...actionLinks.map(id => sql`${baseAlias}.${column(id)} IS NULL`)]
+  const day = date.type === 'date' ? due : sql`(${due} AT TIME ZONE ${calendar.timeZone})::date`
+  const dateFilter = range ? sql`${day} BETWEEN ${range.from}::date AND ${range.to}::date`
+    : schedule ? sql`${due} IS NOT NULL` : sql`${due} > ${boundary}`
+  const filters = [dateFilter, ...(schedule
+    ? includeCompleted ? [] : [sql`progress.remaining > 0`]
+    : actionLinks.map(id => sql`${baseAlias}.${column(id)} IS NULL`))]
   const status = schedule ? sql`CASE WHEN progress.remaining <= 0 THEN 'completed'
-    WHEN ${due} < ${boundary} THEN 'overdue' ELSE 'open' END` : sql`'upcoming'::text`
+    WHEN ${due} < ${boundary} THEN 'overdue' ELSE 'open' END`
+    : range ? sql`CASE WHEN ${due} <= ${boundary} THEN 'completed' ELSE 'upcoming' END` : sql`'upcoming'::text`
   const { cells, joins } = previewColumns(collection, catalog)
   return sql`
     SELECT ${baseAlias}.id AS id, ${meta.id}::uuid AS "collectionId", ${meta.sectionId}::uuid AS "sectionId",
       ${cells} AS cells, ${formatDate(due, date.type)} AS date, ${date.type}::text AS "dateType",
       ${orderDate} AS order_date, ${priority} AS priority, ${status} AS status, ${value?.unit ?? null}::text AS unit,
+      ${formatDate(day, 'date')} AS day,
       ${quantity(amount, currency)} AS value,
       ${schedule ? quantity(sql`progress.done`, currency) : sql`NULL::jsonb`} AS done,
       ${schedule ? quantity(sql`progress.remaining`, currency) : sql`NULL::jsonb`} AS remaining,
@@ -78,6 +91,16 @@ export async function upcoming(input: unknown, {
 export async function readUpcoming(
   tx: Tx, catalog: Map<string, Collection>, calendar: Calendar, includeCompleted = false, limit?: number,
 ): Promise<UpcomingItem[]> {
+  return (await readEventItems(tx, catalog, calendar, { includeCompleted, limit })).map(({ day: _day, ...item }) => item)
+}
+
+export function readEventsInRange(tx: Tx, catalog: Map<string, Collection>, calendar: Calendar, range: PlannerCalendarRange) {
+  return readEventItems(tx, catalog, calendar, { includeCompleted: true, range })
+}
+
+async function readEventItems(
+  tx: Tx, catalog: Map<string, Collection>, calendar: Calendar, options: Options,
+): Promise<(UpcomingItem & { day: string })[]> {
   const schedules = schedulesFrom(catalog)
   const scheduleByCollection = new Map(schedules.map(schedule => [schedule.collectionId, schedule]))
   const actionLinks = new Map<string, string[]>()
@@ -88,15 +111,15 @@ export async function readUpcoming(
   }
   const sources = [...catalog.values()].flatMap((collection) => {
     const id = collection.meta.id
-    const rows = eventRows(collection, catalog, calendar, scheduleByCollection.get(id), actionLinks.get(id) ?? [], includeCompleted)
+    const rows = eventRows(collection, catalog, calendar, scheduleByCollection.get(id), actionLinks.get(id) ?? [], options)
     return rows ? [rows] : []
   })
   if (!sources.length) return []
-  const { rows } = await tx.execute<Omit<UpcomingItem, 'label'> & PreviewRow>(sql`
-    SELECT id, "sectionId", "collectionId", cells, date, "dateType", priority, status, unit, value, done, remaining, reserved
+  const { rows } = await tx.execute<Omit<UpcomingItem, 'label'> & PreviewRow & { day: string }>(sql`
+    SELECT id, "sectionId", "collectionId", cells, date, "dateType", priority, status, unit, value, done, remaining, reserved, day
     FROM (${sql.join(sources, sql` UNION ALL `)}) AS upcoming
     ORDER BY (status = 'overdue') DESC, order_date, priority NULLS LAST, id
-    ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}
+    ${options.limit === undefined ? sql`` : sql`LIMIT ${options.limit}`}
   `)
   const labels = previewLabels(rows, catalog)
   return rows.map(({ cells: _cells, ...row }) => ({ ...row, label: labels.get(row.id)! }))

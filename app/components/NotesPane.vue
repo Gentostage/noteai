@@ -18,7 +18,7 @@ const emit = defineEmits<{
 }>()
 const screenName = computed(() => props.profile ? 'Профиль' : 'Память')
 const searchThreshold = 10
-const groupId = useId()
+const hintId = useId()
 const api = useNoteApi()
 const toast = useToast()
 const query = ref('')
@@ -32,12 +32,12 @@ const heading = useTemplateRef('heading')
 const noteList = useTemplateRef('noteList')
 const addButton = useTemplateRef('addButton')
 const backButton = useTemplateRef('backButton')
+const conflictPanel = useTemplateRef('conflictPanel')
 const titleControl = useTemplateRef('titleControl')
-const bodyControl = useTemplateRef('bodyControl')
 const editTitle = useTemplateRef('editTitle')
 const editBody = useTemplateRef('editBody')
 const draft = shallowRef<NoteDraft>()
-const editing = ref<'title' | 'text'>()
+const editing = ref(false)
 const removal = shallowRef<{ groupId: string, clientId: string }>()
 const undoButton = useTemplateRef('undoButton')
 const acting = ref(false)
@@ -66,22 +66,8 @@ const rows = computed(() => {
     return { ...entry, title, preview, enabled: entry.draft?.values.enabled ?? entry.item?.enabled }
   })
 })
-const groups = computed(() => [
-  { title: 'Всегда учитывать', id: groupId + '-always', items: rows.value.filter(row => row.enabled) },
-  { title: 'По запросу', id: groupId + '-on-demand', items: rows.value.filter(row => !row.enabled) },
-].filter(group => group.items.length))
-const validation = computed(() => draft.value && noteDirty(draft.value) ? noteValidation(draft.value.values) : '')
-const status = computed(() => {
-  const value = draft.value
-  if (!value) return ''
-  if (value.conflict) return 'Запись в памяти изменилась'
-  if (value.localError && noteDirty(value)) return 'Локальное сохранение черновика недоступно'
-  if (validation.value) return validation.value
-  if (value.error) return value.error
-  if (noteDirty(value) && !props.store.online.value) return 'Нет связи. Черновик сохранён на устройстве'
-  if (value.busy || noteDirty(value)) return 'Сохраняется…'
-  return value.id ? 'Сохранено' : ''
-})
+const dirty = computed(() => !!draft.value && noteDirty(draft.value))
+const validation = computed(() => draft.value && dirty.value ? noteValidation(draft.value.values) : '')
 const canManage = computed(() => !!draft.value && !acting.value && !draft.value.busy && !noteDirty(draft.value))
 const menu = computed(() => [
   ...(draft.value?.groupId ? [{ label: 'Вернуть изменения', disabled: !canManage.value, onSelect: undoEdit }] : []),
@@ -167,6 +153,14 @@ watch(() => draft.value?.id, (id) => {
   if (id && props.entry && !props.entry.id) emit('opened', { key: props.entry.key, id })
 })
 
+watch(() => draft.value?.conflict, async (conflict) => {
+  if (!conflict || (!editTitle.value?.contains(document.activeElement) && !editBody.value?.containsFocus())) return
+  editing.value = false
+  void editBody.value?.finish()
+  await nextTick()
+  conflictPanel.value?.$el.focus({ preventScroll: true })
+})
+
 async function openNote(id?: string, local?: NoteDraft, restoring = false) {
   if (opening.value) return
   const token = ++openRequest
@@ -184,7 +178,7 @@ async function openNote(id?: string, local?: NoteDraft, restoring = false) {
     listScroll = noteList.value?.scrollTop ?? 0
     draft.value = local ?? props.store.begin(props.sectionId, note ?? undefined)
     if (!restoring) emit('opened', { key: draft.value.key, id: draft.value.id })
-    if (!id && !local) void startEditing('title')
+    if (!id && !local) void editName()
     else {
       await nextTick()
       backButton.value?.$el.focus({ preventScroll: true })
@@ -206,7 +200,7 @@ async function closeNote() {
   const current = draft.value
   props.store.release(current)
   draft.value = undefined
-  editing.value = undefined
+  editing.value = false
   await nextTick()
   if (noteList.value) noteList.value.scrollTop = listScroll
   const row = noteList.value?.querySelector<HTMLElement>(
@@ -221,36 +215,28 @@ function edit(patch: Partial<NoteFields>) {
   if (draft.value && !acting.value) props.store.update(draft.value, patch)
 }
 
-async function startEditing(field: 'title' | 'text') {
+async function editName() {
   if (acting.value) return
-  editing.value = field
+  editing.value = true
   await nextTick()
-  if (field === 'title') editTitle.value?.querySelector('input')?.focus()
-  else editBody.value?.querySelector('textarea')?.focus()
-}
-
-function editMarkdown(event: MouseEvent) {
-  if (!(event.target instanceof Element) || !event.target.closest('a')) void startEditing('text')
+  editTitle.value?.querySelector('input')?.focus()
 }
 
 async function finishEditing(restore = false) {
-  const field = editing.value
-  editing.value = undefined
-  if (!restore) return
-  await nextTick()
-  if (field === 'title') titleControl.value?.focus()
-  else bodyControl.value?.focus()
-}
-
-function blurBody(event: FocusEvent) {
-  if (!(event.relatedTarget instanceof Node) || !editBody.value?.contains(event.relatedTarget)) void finishEditing()
+  editing.value = false
+  if (restore) {
+    await nextTick()
+    titleControl.value?.focus()
+  }
 }
 
 async function resolveConflict(keepLocal: boolean) {
   const current = draft.value
   if (!current) return
   await props.store.resolve(current, keepLocal)
-  if (!keepLocal && !current.id && !current.conflict && current === draft.value) emit('back')
+  if (current !== draft.value || current.conflict) return
+  if (!keepLocal && !current.id) emit('back')
+  else backButton.value?.$el.focus({ preventScroll: true })
 }
 
 async function remove() {
@@ -267,7 +253,7 @@ async function remove() {
     props.store.discard(current)
     if (current !== draft.value) return
     draft.value = undefined
-    editing.value = undefined
+    editing.value = false
     emit('back')
     items.value = items.value.filter(item => item.id !== result.id)
     void load()
@@ -307,7 +293,7 @@ async function undoEdit() {
       props.store.discard(current)
       if (current !== draft.value) return
       draft.value = undefined
-      editing.value = undefined
+      editing.value = false
       emit('back')
       await nextTick()
       focusHeading()
@@ -362,21 +348,19 @@ async function undoEdit() {
           <p v-else-if="!rows.length && !loading" class="py-3 text-sm text-muted">
             {{ query.trim() ? 'Ничего не найдено.' : 'Например, «Что подготовить к встрече».' }}
           </p>
-          <section v-for="group in groups" :key="group.id" :aria-labelledby="group.id" class="mt-4 lg:mt-5">
-            <h2 :id="group.id" class="text-[13px] text-muted">{{ group.title }}</h2>
-            <ul class="divide-y divide-default border-b border-default">
-              <li v-for="row in group.items" :key="row.key" data-testid="note-row">
-                <button
-                  type="button" class="block min-h-11 w-full min-w-0 rounded-sm py-2.5 text-start hover:bg-elevated lg:py-3"
-                  :aria-label="row.title" :data-note-key="row.key" @click="openNote(row.item?.id, row.draft)"
-                >
-                  <span class="block text-[15px] font-semibold wrap-anywhere text-highlighted">{{ row.title }}</span>
-                  <span v-if="row.preview" class="mt-0.5 line-clamp-2 text-sm leading-relaxed wrap-anywhere text-muted">{{ row.preview }}</span>
-                  <span v-if="row.draft" class="text-[13px] text-muted">Черновик</span>
-                </button>
-              </li>
-            </ul>
-          </section>
+          <ul v-if="rows.length" class="mt-2 divide-y divide-default border-b border-default">
+            <li v-for="row in rows" :key="row.key" data-testid="note-row">
+              <button
+                type="button" class="block min-h-11 w-full min-w-0 rounded-sm py-2 text-start hover:bg-elevated"
+                :aria-label="row.title" :aria-description="row.enabled ? undefined : 'Правило выключено'"
+                :data-note-key="row.key" @click="openNote(row.item?.id, row.draft)"
+              >
+                <span class="block text-[15px] font-semibold wrap-anywhere" :class="row.enabled ? 'text-highlighted' : 'text-muted'">{{ row.title }}</span>
+                <span v-if="row.preview" class="mt-0.5 line-clamp-2 text-sm leading-relaxed wrap-anywhere text-muted">{{ row.preview }}</span>
+                <span v-if="row.draft" class="text-[13px] text-muted">Черновик</span>
+              </button>
+            </li>
+          </ul>
           <UButton v-if="items.length < total" type="button" variant="link" :loading="loading" @click="load(true)">Показать ещё</UButton>
         </div>
       </div>
@@ -388,13 +372,10 @@ async function undoEdit() {
             ref="backButton" type="button" icon="i-lucide-chevron-left" variant="link" class="-ms-2 shrink-0 gap-1 px-2"
             :disabled="acting" @click="emit('back')"
           >{{ screenName }}</UButton>
-          <span role="status" class="ms-auto min-w-0 py-2 text-end text-[13px] wrap-anywhere text-muted" data-testid="note-save-status">
-            {{ status }}
-          </span>
-          <UButton
-            v-if="draft.error && !draft.conflict && !validation" type="button" variant="link" class="shrink-0 px-1"
-            @click="store.flush(draft)"
-          >Повторить</UButton>
+          <DocumentStatus
+            :draft="draft" :dirty="dirty" :validation="validation" :online="store.online.value" class="ms-auto flex-1"
+            status-test-id="note-save-status" conflict-label="Запись в памяти изменилась" @retry="store.flush(draft)"
+          />
           <UDropdownMenu v-if="draft.id" :items="menu" :content="{ align: 'end' }">
             <UButton type="button" icon="i-lucide-ellipsis" aria-label="Действия с записью в памяти" variant="ghost" color="neutral" class="-me-2 size-11 shrink-0 justify-center" />
           </UDropdownMenu>
@@ -402,28 +383,15 @@ async function undoEdit() {
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 lg:px-6 xl:px-8">
         <div class="mx-auto max-w-[1360px]">
-          <div v-if="draft.conflict" class="my-3 space-y-3 rounded-lg border border-default p-3 text-sm" data-testid="note-conflict">
-            <p>{{ draft.conflict.remote ? 'Есть новая версия записи в памяти. Выберите, какую сохранить.' : 'Запись удалена из памяти. Черновик можно сохранить отдельно.' }}</p>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <section aria-label="Ваш черновик">
-                <h3 class="font-semibold">Ваш черновик</h3>
-                <p class="wrap-anywhere">{{ draft.values.title }}</p>
-                <p class="max-h-40 overflow-auto wrap-anywhere whitespace-pre-wrap text-muted">{{ draft.values.text }}</p>
-              </section>
-              <section v-if="draft.conflict.remote" aria-label="Текущая версия">
-                <h3 class="font-semibold">Текущая версия</h3>
-                <p class="wrap-anywhere">{{ draft.conflict.remote.title }}</p>
-                <p class="max-h-40 overflow-auto wrap-anywhere whitespace-pre-wrap text-muted">{{ draft.conflict.remote.text }}</p>
-              </section>
-            </div>
-            <p v-if="draft.error" class="text-error">{{ draft.error }}</p>
-            <div class="flex flex-wrap gap-2">
-              <UButton type="button" variant="soft" :disabled="draft.busy" @click="resolveConflict(true)">{{ draft.conflict.remote ? 'Сохранить мой вариант' : 'Создать из черновика' }}</UButton>
-              <UButton type="button" variant="ghost" color="neutral" :disabled="draft.busy" @click="resolveConflict(false)">{{ draft.conflict.remote ? 'Оставить текущую версию' : 'Удалить черновик' }}</UButton>
-            </div>
-          </div>
+          <DocumentConflict
+            v-if="draft.conflict" ref="conflictPanel" tabindex="-1" data-testid="note-conflict"
+            :local="draft.values" :remote="draft.conflict.remote" :busy="draft.busy" :error="draft.error"
+            changed-message="Есть новая версия записи в памяти. Выберите, какую сохранить."
+            deleted-message="Запись удалена из памяти. Черновик можно сохранить отдельно."
+            @resolve="resolveConflict"
+          />
           <div class="flex min-w-0 flex-col pt-2 lg:pt-4" :inert="!!draft.conflict || acting">
-            <div v-if="editing === 'title'" ref="editTitle">
+            <div v-if="editing" ref="editTitle">
               <UInput
                 :model-value="draft.values.title" aria-label="Название записи в памяти" variant="outline" class="w-full"
                 @update:model-value="edit({ title: String($event) })" @blur="finishEditing()"
@@ -431,31 +399,17 @@ async function undoEdit() {
               />
             </div>
             <h1 v-else>
-              <button ref="titleControl" type="button" class="min-h-11 max-w-full rounded-sm text-start text-xl font-semibold tracking-tight wrap-anywhere text-highlighted lg:text-2xl" title="Изменить название" @click="startEditing('title')">
+              <button ref="titleControl" type="button" class="min-h-11 max-w-full rounded-sm text-start text-xl font-semibold tracking-tight wrap-anywhere text-highlighted lg:text-2xl" title="Изменить название" @click="editName()">
                 {{ draft.values.title || 'Без названия' }}
               </button>
             </h1>
-            <div v-if="editing === 'text'" ref="editBody" class="mt-2" @focusout="blurBody">
-              <UTextarea
-                :model-value="draft.values.text" aria-label="Текст записи в памяти" class="w-full" :rows="6" :maxrows="20" autoresize
-                @update:model-value="edit({ text: String($event) })" @keydown.esc.stop.prevent="finishEditing(true)"
-              />
-              <UButton type="button" variant="link" @click="finishEditing(true)">Готово</UButton>
-            </div>
-            <div
-              v-else ref="bodyControl" tabindex="0" role="group" aria-label="Текст записи в памяти. Нажмите Enter для редактирования"
-              class="mb-4 min-h-11 cursor-text rounded-sm text-[15px] leading-relaxed wrap-anywhere focus-visible:outline-2 focus-visible:outline-primary"
-              @click="editMarkdown" @keydown.enter.self.prevent="startEditing('text')" @keydown.space.self.prevent="startEditing('text')"
-            >
-              <NoteMarkdown v-if="draft.values.text" :text="draft.values.text" />
-              <p v-else class="text-muted">Добавить текст</p>
-            </div>
+            <DocumentText ref="editBody" :text="draft.values.text" label="Текст записи в памяти" @edit="edit({ text: $event })" />
           </div>
         </div>
       </div>
       <footer class="shrink-0 border-t border-default px-4 py-3 lg:px-6 xl:px-8" :inert="!!draft.conflict || acting">
         <USwitch
-          :model-value="draft.values.enabled" label="Всегда учитывать" size="lg" :aria-describedby="groupId + '-hint'"
+          :model-value="draft.values.enabled" label="Всегда учитывать" size="lg" :aria-describedby="hintId"
           :ui="{
             root: 'mx-auto min-h-11 max-w-[1360px] items-center justify-between gap-3',
             container: 'order-2 h-11',
@@ -466,7 +420,7 @@ async function undoEdit() {
           }"
           @update:model-value="edit({ enabled: $event === true })"
         >
-          <template #description><span :id="groupId + '-hint'">Иначе ИИ заглянет, только если спросить</span></template>
+          <template #description><span :id="hintId">Выключенное правило остаётся в памяти</span></template>
         </USwitch>
       </footer>
     </template>

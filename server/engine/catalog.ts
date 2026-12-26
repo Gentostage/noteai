@@ -29,10 +29,22 @@ export async function getSection(tx: Tx, id: string, archived = false) {
   return active(row, 'Раздел', id, archived)
 }
 
+function checkCustomSection(section: Pick<typeof sections.$inferSelect, 'id' | 'builtin'>) {
+  if (section.builtin) {
+    throw new EngineError('VALIDATION', 'Структура «Ежедневника» задана приложением.', { sectionId: section.id })
+  }
+}
+
+export async function getCustomSection(tx: Tx, id: string, archived = false) {
+  const section = await getSection(tx, id, archived)
+  checkCustomSection(section)
+  return section
+}
+
 export async function getCollection(tx: Tx, id: string, archived = false) {
   const [row] = await tx.select().from(collections).where(eq(collections.id, id))
   const collection = active(row, 'Таблица', id, archived)
-  await getSection(tx, collection.sectionId)
+  await getCustomSection(tx, collection.sectionId)
   return collection
 }
 
@@ -180,6 +192,7 @@ export async function changeCatalog(
   undo?: { expectedVersion?: number, creation: boolean }, access?: ChatAccess,
 ): Promise<Change> {
   const before = await readers[kind](tx, id, !!undo)
+  if ('builtin' in before) checkCustomSection(before)
   checkVersion(before, undo?.expectedVersion)
   if ('event' in patch && 'event' in before) {
     if (patch.event && !before.archived) await validateEventSpec(tx, id, patch.event, access)
@@ -208,10 +221,14 @@ export async function changeCatalog(
 }
 
 export async function moveSection(tx: Tx, sectionId: string, beforeId: string | null, expectedVersion?: number): Promise<Change[]> {
-  const rows = await tx.select().from(sections).where(eq(sections.archived, false)).orderBy(sections.position, sections.id)
-  const source = rows.find(row => row.id === sectionId)
+  const activeSections = await tx.select().from(sections).where(eq(sections.archived, false)).orderBy(sections.position, sections.id)
+  const source = activeSections.find(row => row.id === sectionId)
   if (!source) throw new EngineError('NOT_FOUND', 'Раздел не найден или в архиве.', { sectionId })
+  checkCustomSection(source)
+  const anchor = beforeId ? activeSections.find(row => row.id === beforeId) : undefined
+  if (anchor) checkCustomSection(anchor)
   checkVersion(source, expectedVersion)
+  const rows = activeSections.filter(row => !row.builtin)
   const order = rows.filter(row => row.id !== sectionId)
   const index = beforeId ? order.findIndex(row => row.id === beforeId) : order.length
   if (index < 0) throw new EngineError('NOT_FOUND', 'Раздел для перестановки не найден или в архиве.', { beforeId })
@@ -236,8 +253,10 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
   const visible = requested ?? access?.sectionId
   const activeSections = await tx.select().from(sections)
     .where(and(eq(sections.archived, false), visible ? eq(sections.id, visible) : undefined)).orderBy(sections.position, sections.id)
+  const planner = activeSections.find(section => section.builtin === 'planner')
+  const customSections = activeSections.filter(section => !section.builtin)
   const activeCollections = await tx.select().from(collections)
-    .where(and(eq(collections.archived, false), inArray(collections.sectionId, activeSections.map(s => s.id))))
+    .where(and(eq(collections.archived, false), inArray(collections.sectionId, customSections.map(s => s.id))))
     .orderBy(collections.position)
   const collectionIds = new Set(activeCollections.map(c => c.id))
   const candidates = await tx.select().from(fields)
@@ -264,7 +283,7 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
       inArray(relations.targetCollectionId, [...collectionIds])))
     .orderBy(relations.position)
   return {
-    schemaVersion, sections: activeSections, collections: activeCollections,
+    schemaVersion, sections: customSections, ...(planner && { planner }), collections: activeCollections,
     fields: activeFields, options: activeOptions, relations: activeRelations,
   }
 }

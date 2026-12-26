@@ -18,6 +18,7 @@ const emit = defineEmits<{
   sort: [key: string, direction: 'asc' | 'desc']
   journal: [opener: HTMLElement | undefined]
   memory: []
+  quickArchive: []
   profile: []
   configureOverview: [editing: boolean]
 }>()
@@ -32,7 +33,7 @@ const name = ref('')
 const error = ref('')
 let retry: { command: string, clientId: string } | undefined
 let focusOverviewDone = false
-let openingScreen: 'memory' | 'profile' | undefined
+let openingScreen: 'memory' | 'profile' | 'archive' | undefined
 const selection = shallowRef<{
   target: SectionMeta | CollectionMeta
   archive: boolean
@@ -57,6 +58,7 @@ function restoreMenuFocus(event: Event) {
     // Пока меню открыто, оно удерживает фокус внутри себя.
     event.preventDefault()
     if (openingScreen === 'memory') emit('memory')
+    else if (openingScreen === 'archive') emit('quickArchive')
     else emit('profile')
     openingScreen = undefined
     return
@@ -84,7 +86,9 @@ const items = computed(() => {
   if (section) {
     groups.push([
       { label: 'Память', onSelect: () => { openingScreen = 'memory' } },
-      ...(props.overviewEditing ? [] : [{ label: 'Настроить обзор', onSelect: startOverviewEditing }]),
+      ...(section.builtin === 'planner'
+        ? [{ label: 'Архив быстрых заметок', onSelect: () => { openingScreen = 'archive' } }]
+        : props.overviewEditing ? [] : [{ label: 'Настроить обзор', onSelect: startOverviewEditing }]),
     ])
   }
   if (collection && sortFields) {
@@ -100,7 +104,7 @@ const items = computed(() => {
       ],
     }])
   }
-  if (section) {
+  if (section && !section.builtin) {
     groups.push([
       { label: 'Переименовать раздел', onSelect: () => choose(section, 'Переименовать раздел', false) },
       { label: 'Раздел в архив', onSelect: () => choose(section, 'Отправить раздел в архив?', true) },

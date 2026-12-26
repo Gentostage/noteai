@@ -2,15 +2,15 @@ import { and, eq } from 'drizzle-orm'
 import type { z } from 'zod'
 import type { noteWriteSchema } from '../../shared/notes'
 import type { Tx } from '../db'
-import { changeGroups, journal, noteEditRequests } from '../db/schema'
+import { changeGroups, journal, noteEditRequests, type Change } from '../db/schema'
 import { EngineError } from './errors'
-import { writeNote } from './rules'
 
 export type NoteWrite = z.infer<typeof noteWriteSchema>
 
-export async function saveNoteEdit(tx: Tx, input: NoteWrite, editId: string, context: {
+// У памяти и ежедневника одна сессия автосохранения на открытый редактор.
+export async function saveEdit(tx: Tx, kind: 'rule' | 'entry', input: { id?: string, expectedVersion?: number }, editId: string, context: {
   requestId: string, source: string, schemaVersion: number, expectedSchemaVersion?: number,
-}) {
+}, write: () => Promise<Change>) {
   const { requestId, source, schemaVersion, expectedSchemaVersion } = context
   const receipt = {
     editId: noteEditRequests.editId, version: noteEditRequests.version,
@@ -19,14 +19,14 @@ export async function saveNoteEdit(tx: Tx, input: NoteWrite, editId: string, con
   const requests = () => tx.select(receipt).from(noteEditRequests).innerJoin(changeGroups, eq(changeGroups.id, noteEditRequests.groupId))
   const [previous] = await requests().where(eq(noteEditRequests.clientId, requestId))
   if (previous) {
-    const sameWrite = 'id' in input ? previous.refs.rule === input.id && previous.version === input.expectedVersion + 1
-      : previous.version === 1
+    const sameWrite = input.id ? previous.refs[kind] === input.id && previous.version === (input.expectedVersion ?? 0) + 1
+      : previous.refs[kind] && previous.version === 1
     if (previous.editId !== editId || !sameWrite) {
-      throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой правки записи в памяти.')
+      throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой правки.')
     }
     return {
       groupId: previous.groupId, schemaVersion: previous.schemaVersion, refs: previous.refs,
-      note: { id: previous.refs.rule!, version: previous.version },
+      note: { id: previous.refs[kind]!, version: previous.version },
     }
   }
   if (expectedSchemaVersion !== undefined && expectedSchemaVersion !== schemaVersion) {
@@ -39,12 +39,12 @@ export async function saveNoteEdit(tx: Tx, input: NoteWrite, editId: string, con
     const [entry] = await tx.select({ after: journal.after }).from(journal)
       .where(and(eq(journal.groupId, ongoing.groupId), eq(journal.position, 0)))
     // Совпадение с последним сохранённым снимком не позволяет присоединить к сессии чужую правку.
-    if (!('id' in input) || input.id !== ongoing.refs.rule || input.expectedVersion !== entry?.after.version) {
-      throw new EngineError('CONFLICT', 'Эта сессия редактирования больше не соответствует текущей версии записи в памяти.')
+    if (!input.id || input.id !== ongoing.refs[kind] || input.expectedVersion !== entry?.after.version) {
+      throw new EngineError('CONFLICT', 'Эта сессия редактирования больше не соответствует текущей версии записи.')
     }
   }
-  const change = await writeNote(tx, input)
-  const refs = { rule: change.after.id }
+  const change = await write()
+  const refs = { [kind]: change.after.id }
   let groupId = ongoing?.groupId
   if (groupId) {
     await tx.update(journal).set({ after: change.after }).where(and(eq(journal.groupId, groupId), eq(journal.position, 0)))

@@ -9,10 +9,13 @@ const props = defineProps<{ snapshot?: HomeSnapshot, timeZone: string, desktop: 
 const emit = defineEmits<{
   openSection: [id: string]
   openRecord: [item: UpcomingItem]
+  openEntry: [id: string]
+  changed: []
   openSource: [source: WidgetSource, widget: WidgetView]
   retry: []
   suggest: [text: string]
 }>()
+const { mark, pending } = useEntryAction(() => emit('changed'))
 
 const dateHeading = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' })
 const fullDay = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'long' })
@@ -24,6 +27,8 @@ const expanded = ref(false)
 const listId = useId()
 const limit = 5
 const extra = computed(() => Math.max(0, (props.snapshot?.upcoming.length ?? 0) - limit))
+const datesOnly = computed(() => props.snapshot?.upcoming.every(item => (item.remaining ?? item.value) === null))
+const markers = computed(() => datesOnly.value || entries.value.some(({ item }) => item.collectionId === null && item.entry.done !== null))
 const entries = computed(() => (props.snapshot?.upcoming ?? []).slice(0, expanded.value ? undefined : limit).map((item) => {
   const date = item.dateType === 'date' ? parseDate(item.date) : toCalendarDate(fromDate(new Date(item.date), props.timeZone))
   const current = date.compare(today.value!) === 0
@@ -32,7 +37,13 @@ const entries = computed(() => (props.snapshot?.upcoming ?? []).slice(0, expande
   const time = item.dateType === 'datetime' ? localTime.value.format(new Date(item.date)) : ''
   const measure = value !== null ? formatCell(value, { type: typeof value === 'object' ? 'money' : 'decimal', unit: item.unit })
     : time
-  return { item, day, current, measure, time: value !== null ? time : '' }
+  const context = item.collectionId === null ? item.contextLabel
+    : datesOnly.value && props.snapshot?.catalog.sections.find(section => section.id === item.sectionId)?.name
+  const onlyTime = datesOnly.value && current && time && item.status !== 'overdue'
+  return {
+    item, day: onlyTime ? time : day, current, measure, context,
+    time: !onlyTime && (datesOnly.value || value !== null) ? time : '',
+  }
 }))
 const sections = computed(() => {
   const contents = new Map(props.snapshot?.sections.map(section => [section.id, section]))
@@ -57,22 +68,43 @@ const sections = computed(() => {
       />
       <p v-if="!snapshot && !error" role="status" class="text-sm text-muted">Загрузка…</p>
       <template v-if="snapshot">
-        <h1 v-if="snapshot.catalog.sections.length" class="text-xl font-semibold tracking-tight text-highlighted sm:text-2xl">{{ heading }}</h1>
+        <h1 v-if="snapshot.catalog.sections.length || snapshot.quickEntries?.length || entries.length" class="mb-3 text-xl font-semibold tracking-tight text-highlighted sm:text-2xl">{{ heading }}</h1>
+        <QuickNotes
+          v-if="snapshot.catalog.planner" :items="snapshot.quickEntries ?? []" :time-zone="timeZone"
+          @open="emit('openEntry', $event)" @changed="emit('changed')"
+        />
 
         <section v-if="entries.length" data-testid="home-upcoming" aria-label="Ближайшее" class="mt-3 sm:mt-4">
+          <h2 class="py-2 text-base font-semibold text-highlighted">Ближайшее</h2>
           <ul :id="listId" class="divide-y divide-default">
-            <li v-for="{ item, day, current, measure, time } in entries" :key="item.id">
+            <li v-for="{ item, day, current, measure, time, context } in entries" :key="item.id" class="flex items-start">
+              <UCheckbox
+                v-if="item.collectionId === null && item.entry.done !== null"
+                :aria-label="'Выполнено, ' + item.label" :model-value="!!item.entry.done" :disabled="pending"
+                class="-ms-3" :ui="plannerCheck"
+                @update:model-value="mark(item.entry)"
+              />
+              <span v-else-if="markers" aria-hidden="true" class="-ms-3 flex size-11 shrink-0 items-center justify-center text-muted">
+                <span class="size-1 rounded-full bg-current" />
+              </span>
               <button
                 type="button" data-testid="home-upcoming-item" :data-record-id="item.id"
-                class="upcoming-row grid min-h-11 w-full min-w-0 items-baseline gap-x-3 rounded-sm py-2 text-start text-sm hover:bg-elevated focus-visible:outline-2 focus-visible:outline-primary"
-                @click="emit('openRecord', item)"
+                class="grid min-h-11 w-full min-w-0 items-baseline gap-x-3 rounded-sm py-2.5 text-start text-sm hover:bg-elevated focus-visible:outline-2 focus-visible:outline-primary"
+                :class="datesOnly ? 'grid-cols-[minmax(0,1fr)_auto]' : 'upcoming-row'"
+                @click="item.collectionId === null ? emit('openEntry', item.id) : emit('openRecord', item)"
               >
-                <span class="min-w-0" :class="item.status === 'overdue' ? 'text-error' : current ? 'text-primary' : 'text-muted'">
+                <span
+                  class="min-w-0" :class="[item.status === 'overdue' ? 'text-error' : current && !datesOnly ? 'text-primary' : 'text-muted',
+                                          { 'order-last text-end text-[13px] tabular-nums': datesOnly }]"
+                >
                   <time :datetime="item.date">{{ day }}<span v-if="time" class="block text-xs tabular-nums">{{ time }}</span></time>
                   <span v-if="item.status === 'overdue'" class="block text-xs">Просрочено</span>
                 </span>
-                <span class="min-w-0 wrap-anywhere text-highlighted">{{ item.label }}</span>
-                <FormattedValue :value="measure" class="min-w-0 max-w-36 text-end tabular-nums" />
+                <span class="min-w-0 wrap-anywhere text-highlighted">
+                  {{ item.label }}
+                  <span v-if="context && context !== item.label" class="block text-[13px] text-muted">{{ context }}</span>
+                </span>
+                <FormattedValue v-if="!datesOnly" :value="measure" class="min-w-0 max-w-36 text-end tabular-nums" />
               </button>
             </li>
           </ul>
@@ -106,7 +138,7 @@ const sections = computed(() => {
             </div>
           </section>
         </div>
-        <p v-else-if="!snapshot.catalog.sections.length" class="mt-4 text-sm text-muted">
+        <p v-else-if="!snapshot.catalog.sections.length && !snapshot.quickEntries?.length && !entries.length" class="mt-4 text-sm text-muted">
           Раздел можно создать в чате. Например,
           <UButton type="button" variant="link" class="min-h-11 px-0" @click="emit('suggest', 'Создай раздел „Проекты“')">
             Создай раздел „Проекты“

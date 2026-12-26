@@ -24,10 +24,13 @@ const labels: Record<string, string> = {
   applyPlan: 'Сохранил изменения', undo: 'Отменил изменения', saveChart: 'Сохранил график',
   removeChart: 'Убрал график', listCharts: 'Проверил графики', suggestRule: 'Проверил предложение',
   searchNotes: 'Проверил память', readNote: 'Прочитал запись в памяти', saveNote: 'Сохранил запись в памяти',
+  findEntries: 'Проверил ежедневник', readEntry: 'Прочитал запись в ежедневнике', changeEntries: 'Изменил ежедневник',
 }
 const failedLabels = new Map([
   ['searchNotes', 'Не удалось проверить память'], ['readNote', 'Не удалось прочитать запись в памяти'],
   ['saveNote', 'Не удалось изменить запись в памяти'], ['suggestRule', 'Не удалось предложить запись в памяти'],
+  ['findEntries', 'Не удалось проверить ежедневник'], ['readEntry', 'Не удалось прочитать запись в ежедневнике'],
+  ['changeEntries', 'Не удалось изменить ежедневник'],
 ])
 
 function failedStepLabel(result: unknown) {
@@ -90,13 +93,20 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
       summary.details.push(...details)
     }
     // Короткое описание используется также во время обработки и в истории ошибок.
-    const first = details[0]
-    const table = atStep.name(row.parentId)
-    const description = kind === 'record' && created && first
-      ? `Добавил запись «${first.label}»${table ? ' в «' + table + '»' : ''}`
-      : first ? [first.label, first.value].filter(Boolean).join(' ') : 'Данные не изменились'
-    summary.changes.push(description.replaceAll(/\s+/g, ' ').slice(0, 300))
+    if (kind !== 'entry') {
+      const first = details[0]
+      const table = atStep.name(row.parentId)
+      const description = kind === 'record' && created && first
+        ? `Добавил запись «${first.label}»${table ? ' в «' + table + '»' : ''}`
+        : first ? [first.label, first.value].filter(Boolean).join(' ') : 'Данные не изменились'
+      summary.changes.push(description.replaceAll(/\s+/g, ' ').slice(0, 300))
+    }
     result.set(messageId, summary)
+  }
+  // Короткое описание может попасть в сохранённый ответ. Текст ежедневника читается из снимков.
+  for (const summary of result.values()) {
+    const plannerChanges = summary.entries.filter(row => row.kind === 'entry')
+    if (plannerChanges.length) summary.changes.push(changeLabel(plannerChanges))
   }
   return result
 }
@@ -107,7 +117,8 @@ export async function summarizeStep(pool: Pool, messageId: string, step: ChatSte
   if (result && typeof result === 'object' && ('alreadyApplied' in result || ('groupId' in result && result.groupId === ''))) {
     return { ok, label: 'Проверил уже применённые изменения' }
   }
-  if ((name === 'applyPlan' || name === 'changeWidgets' || name === 'saveNote') && result && typeof result === 'object'
+  if ((name === 'applyPlan' || name === 'changeWidgets' || name === 'saveNote' || name === 'changeEntries')
+    && result && typeof result === 'object'
     && 'groupId' in result && typeof result.groupId === 'string' && result.groupId) {
     const summary = (await changesByMessage(pool, [messageId], timeZone, result.groupId)).get(messageId)
     const label = name === 'saveNote' ? summary?.details[0]?.label : summary?.changes[0]
@@ -150,10 +161,14 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
       from ${messages} m join ${chats} c on c.id = m.chat_id left join ${sections} s on s.id = c.section_id
       where m.role = 'user' and m.status <> 'processing'
       union all
-      select g.id, coalesce(nullif(j.after->>'title', ''), 'Запись в памяти'), g.created_at,
-        coalesce(s.name, 'Профиль'), g.position::bigint * 2 + 1, true
-      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind = 'rule'
-        left join ${sections} s on s.id = (j.after->>'sectionId')::uuid
+      select g.id, case
+          when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
+          when j.kind = 'entry' then coalesce(nullif(j.after->>'title', ''), 'Запись в ежедневнике')
+          else coalesce(nullif(j.after->>'title', ''), 'Запись в памяти') end,
+        g.created_at, coalesce(s.name, case when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
+        g.position::bigint * 2 + 1, true
+      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry')
+        left join ${sections} s on s.id = case when j.kind = 'entry' then j.parent_id else (j.after->>'sectionId')::uuid end
       where g.message_id is null and g.undo_of is null
     )
     select * from entries

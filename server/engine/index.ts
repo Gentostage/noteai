@@ -6,6 +6,7 @@ import { removeChartSchema, saveChartSchema, type ChartWrite } from '../../share
 import { messageSchema, planSchema } from '../../shared/commands'
 import type { Message, Plan } from '../../shared/commands'
 import { noteWriteSchema } from '../../shared/notes'
+import { entryCommandsSchema, type EntryCommand, type EntryResult } from '../../shared/planner'
 import { widgetPlanSchema, type WidgetPlan } from '../../shared/widgets'
 import { withTransaction } from '../db'
 import type { Tx } from '../db'
@@ -17,11 +18,15 @@ import { databaseError, EngineError, parse } from './errors'
 import { authorizeUndoTarget, reverseGroups, type UndoTarget } from './undo'
 import { writeChart } from './charts'
 import { ruleSchema, writeAcceptedRule, writeNote, writeRule } from './rules'
-import { saveNoteEdit, type NoteWrite } from './note-edits'
+import { saveEdit, type NoteWrite } from './note-edits'
+import { writeEntries } from './entry-write'
 import { chatAccess, scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
 import { setupOverview, writeWidgets } from './widgets'
 
 export { listNotes, listRules, readNote } from './rules'
+export { findEntries, readEntry } from './entry-read'
+export { clearExpiredEntries } from './entry-life'
+export { plannerCalendar } from './planner-calendar'
 export { upcoming } from './upcoming'
 export { readHome, readHomeWidgets, homeReader } from './home'
 export { calculate } from './calculate'
@@ -124,9 +129,13 @@ async function preventDuplicateRows(tx: Tx, changes: Change[], previous: string[
 type VerifyPlan = (tx: Tx, phase: 'before' | 'after') => Promise<void>
 type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | { note: NoteWrite, editId?: string }
+  | { entries: EntryCommand[], editId?: string }
 
 // Итог возвращается также при повторе clientId, даже если позже записи изменились.
 function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: Operation) {
+  if ('entries' in operation && changes.some(c => c.kind !== 'entry')) {
+    throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
+  }
   const allocations = changes.flatMap(({ after }) => 'values' in after && after.allocation ? [after.allocation] : [])
   const inferredRoles = changes.flatMap(({ after }) => 'inferredRoles' in after && after.inferredRoles
     ? [{ collectionId: after.id, ...after.inferredRoles }] : [])
@@ -142,6 +151,8 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
     ...(allocations.length ? { allocations } : {}),
     ...(inferredRoles.length ? { inferredRoles } : {}),
     ...(note ? { note } : {}),
+    ...('entries' in operation ? { entries: changes.flatMap(({ after }) =>
+      'setupStep' in after ? [] : [{ id: after.id, version: after.version }]) } : {}),
   }
 }
 
@@ -155,13 +166,23 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
   return withTransaction(pool, async (tx, currentVersion) => {
     const access = await chatAccess(tx, scope)
     if (messageId) await access?.message(messageId)
+    const edit = { requestId, source, schemaVersion: currentVersion, expectedSchemaVersion }
     if ('note' in operation && operation.editId) {
-      return saveNoteEdit(tx, operation.note, operation.editId, { requestId, source, schemaVersion: currentVersion, expectedSchemaVersion })
+      return saveEdit(tx, 'rule', 'id' in operation.note ? operation.note : {}, operation.editId, edit, () => writeNote(tx, operation.note))
+    }
+    if ('entries' in operation && operation.editId) {
+      const first = operation.entries[0]!
+      const saved = await saveEdit(tx, 'entry', 'id' in first ? first : {}, operation.editId, edit, async () => {
+        const { changes } = await writeEntries(tx, operation.entries, { timeZone, now })
+        if (changes.length !== 1) throw new EngineError('CONFLICT', 'Перенесите подзаписи отдельным действием.')
+        return changes[0]!
+      })
+      return { ...saved, entries: [saved.note] }
     }
     if (access && 'undo' in operation) await authorizeUndoTarget(tx, operation.undo, access)
     const scopedId = access && !messageId ? `scope:${access.chatId}:${requestId}` : requestId
     const clientId = 'ruleSuggestionId' in operation ? `rule-suggestion:${operation.ruleSuggestionId}:${requestId}`
-      : 'note' in operation ? `notes:${scopedId}` : scopedId
+      : 'note' in operation ? `notes:${scopedId}` : 'entries' in operation ? `entries:${scopedId}` : scopedId
     const [previous] = await tx.select().from(changeGroups).where(eq(changeGroups.clientId, clientId))
     if (previous) {
       if (access && previous.messageId !== (messageId ?? null)) scopeViolation()
@@ -182,7 +203,8 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
           }
         }
         for (const entry of entries) {
-          if (entry.kind === 'rule') {
+          if (entry.kind === 'entry') await access.changeOwner(entry)
+          else if (entry.kind === 'rule') {
             if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
           }
           else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after || 'inferredRoles' in entry.after)) {
@@ -215,6 +237,11 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       refs = { rule: change.after.id }
       batches = [{ changes: [change] }]
     }
+    else if ('entries' in operation) {
+      const plan = await writeEntries(tx, operation.entries, { timeZone, now }, access)
+      refs = plan.refs
+      batches = [plan]
+    }
     else if ('chart' in operation) {
       const change = await writeChart(tx, operation.chart, timeZone, access)
       refs = { chart: change.after.id }
@@ -234,7 +261,7 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       refs = plan.refs
       batches = [plan]
     }
-    const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template'].includes(c.kind)))
+    const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry'].includes(c.kind)))
     const schemaVersion = affectsSchema ? currentVersion + 1 : currentVersion
     if (affectsSchema) await tx.update(catalogState).set({ version: schemaVersion }).where(eq(catalogState.id, 1))
     let groupId = ''
@@ -245,7 +272,10 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
         source, messageId, schemaVersion, refs, undoOf: batch.undoOf,
       }).returning()
       groupId ||= group!.id
-      await tx.insert(journal).values(batch.changes.map((change, position) => ({ ...change, groupId: group!.id, position })))
+      for (let start = 0; start < batch.changes.length; start += 1000) {
+        await tx.insert(journal).values(batch.changes.slice(start, start + 1000)
+          .map((change, i) => ({ ...change, groupId: group!.id, position: start + i })))
+      }
     }
     return { groupId, schemaVersion, refs, ...operationResult(batches.flatMap(b => b.changes), operation) }
   })
@@ -257,6 +287,18 @@ export async function applyPlan(commands: unknown, context: ChangeContext & { bu
 
 export async function changeWidgets(commands: unknown, context: ChangeContext) {
   return apply(context, { widgets: parse(widgetPlanSchema, commands) })
+}
+
+export async function changeEntries(input: unknown, context: ChangeContext & { editId?: string }): Promise<EntryResult> {
+  const entries = parse(entryCommandsSchema, input)
+  const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
+  const first = entries[0]!
+  if (editId && (context.scope || context.messageId || entries.length !== 1
+    || (first.op !== 'create' && !(first.op === 'update' && first.expectedVersion)))) {
+    throw new EngineError('VALIDATION', 'Автосохранение доступно только для одной ручной правки с версией или новой записи.')
+  }
+  const result = await apply(context, { entries, editId })
+  return { groupId: result.groupId, refs: result.refs, entries: result.entries! }
 }
 
 export async function undoGroup(groupId: string, context: ChangeContext) {

@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { orderWidgetsForHome, widgetDefinitionSchema, type WidgetCommand, type WidgetMeta, type WidgetPlan } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { collections, fields, widgets, widgetTemplates, type Change, type Widget } from '../db/schema'
-import { checkVersion, getSection } from './catalog'
+import { checkVersion, getCustomSection, getSection } from './catalog'
 import { asWidget, chartMeta, validateChart } from './charts'
 import { EngineError, parse } from './errors'
 import { queryCalendar } from './query/filters'
@@ -65,6 +65,7 @@ export async function setupOverview(tx: Tx, changes: Change[], timeZone: string,
   if (!sectionIds.size) return
   const calendar = queryCalendar(timeZone, new Date())
   for (const id of sectionIds) {
+    if ((await getSection(tx, id, true)).builtin) continue
     const rows = await sectionWidgets(tx, id)
     const active = new Set(rows.filter(row => !row.archived).map(row => row.id))
     if (!active.size && (!initial.has(id) || rows.some(row => row.dismissed))) continue
@@ -171,7 +172,7 @@ export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: strin
     const { sectionId } = command
     if (command.op === 'moveHome') access?.homeSettings()
     access?.section(sectionId)
-    await getSection(tx, sectionId)
+    await getCustomSection(tx, sectionId)
     const all = await sectionWidgets(tx, sectionId)
     let rows = all.filter(row => !row.archived)
     async function add(title: string, definition: Pick<Widget, 'root' | 'style' | 'bindings'>) {
@@ -242,6 +243,7 @@ export async function restoreWidget(
   if (kind === 'template') {
     const [current] = await tx.select().from(widgetTemplates).where(eq(widgetTemplates.id, after.id))
     if (!current) notFound(access, after.id, 'template')
+    await getCustomSection(tx, current.sectionId, true)
     checkVersion(current, expectedVersion)
     const [saved] = await tx.update(widgetTemplates).set({ archived: true, version: current.version + 1 })
       .where(eq(widgetTemplates.id, after.id)).returning()
@@ -250,9 +252,13 @@ export async function restoreWidget(
   const [current] = await tx.select().from(widgets).where(eq(widgets.id, after.id))
   if (!current) notFound(access, after.id)
   await access?.widget(current)
+  await getCustomSection(tx, current.sectionId, true)
   checkVersion(current, expectedVersion)
   const previous = before && 'query' in before ? asWidget(before)
     : before && 'bindings' in before ? before : null
+  if (previous?.archived && previous.sectionId !== current.sectionId) {
+    await getCustomSection(tx, previous.sectionId, true)
+  }
   if ('homeOrder' in after) {
     await getSection(tx, current.sectionId)
     const row = await update(tx, current, { homePosition: previous?.homePosition ?? null })
@@ -262,7 +268,7 @@ export async function restoreWidget(
     const graph = kind === 'chart' && chartMeta(previous)
     if (graph) await validateChart(tx, graph, timeZone, access)
     else {
-      await getSection(tx, previous.sectionId)
+      await getCustomSection(tx, previous.sectionId)
       await resolveWidgetData(tx, [publicWidget(previous)], queryCalendar(timeZone, new Date()), access, 'restore')
     }
   }

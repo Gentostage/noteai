@@ -1,0 +1,109 @@
+import { randomUUID } from 'node:crypto'
+import { eq } from 'drizzle-orm'
+import { afterEach, expect, it } from 'vitest'
+import { createChat, type Chat } from '../server/assistant/chat'
+import { messagePage } from '../server/assistant/feed'
+import type { ModelInput, ModelProvider, ModelReply } from '../server/assistant/provider'
+import { plannerSpecs, specs } from '../server/assistant/tools'
+import { db } from '../server/db'
+import { messages } from '../server/db/schema'
+import { applyPlan, changeEntries, describeCatalog, findEntries, readEntry } from '../server/engine'
+import { useTestDatabase } from './database'
+
+const pool = useTestDatabase()
+const timeZone = 'Asia/Tokyo'
+const now = new Date('2032-03-30T17:15:00Z')
+const context = () => ({ pool, timeZone, now, source: 'Тест ежедневника', clientId: randomUUID() })
+let chat: Chat
+afterEach(async () => { await chat?.close() })
+
+const call = (name: string, input: unknown) => ({ calls: [{ id: randomUUID(), name, arguments: JSON.stringify(input) }] })
+const finish = (kind: ModelReply['kind'], text: string) => ({ reply: { kind, text }, calls: [] })
+function start(start: ModelProvider['start']) {
+  chat = createChat({ pool, timeZone, now, provider: { start } })
+}
+
+async function send(sectionId: string | null, text: string) {
+  const request = await chat.send({ clientId: randomUUID(), text, sectionId })
+  await chat.idle()
+  const page = await messagePage(pool, { chatId: request.chatId, limit: 1 }, timeZone)
+  return page.items.find(row => row.replyTo === request.id)!
+}
+
+it('с Главной пишет сразу, обрабатывает повтор команды один раз и отменяет только записи своего сообщения', async () => {
+  const commands = [
+    { op: 'create', title: 'Встреча кураторов', startDate: '2032-04-01', ref: 'a' },
+    { op: 'create', parentId: '$a', title: 'Подготовить вопросы', done: false },
+  ]
+  const outputs: { groupId: string, alreadyApplied?: boolean, refs: Record<string, string> }[] = []
+  start(input => ({ async step({ results }) {
+    if (input.history.at(-1)?.content === 'Отмени') return results.length ? finish('saved', 'Отменил.') : call('undo', {})
+    if (results.length) outputs.push(JSON.parse(results[0]!.output))
+    if (outputs.length < 2) return call('changeEntries', { commands })
+    return finish('saved', 'Добавил встречу и дело.')
+  } }))
+  const reply = await send(null, 'Запиши встречу кураторов на завтра и дело внутри')
+  expect(reply).toMatchObject({ status: 'done', outcome: { label: 'Добавлено 2 записи в ежедневнике' }, undo: 'available' })
+  expect(reply.proposal).toBeUndefined()
+  expect(outputs[1]).toMatchObject({ alreadyApplied: true, groupId: outputs[0]!.groupId })
+  expect((await findEntries({ query: 'кураторов' }, context())).items.map(row => row.id)).toEqual([outputs[0]!.refs.a])
+  expect(await send(null, 'Отмени')).toMatchObject({ status: 'done', outcome: { label: 'Отменено' } })
+  expect((await findEntries({ query: 'кураторов' }, context())).items).toEqual([])
+})
+
+it('сокращает контекст и отклоняет незаявленные инструменты ежедневника на сервере', async () => {
+  const { planner } = await describeCatalog({ pool })
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Миниатюры', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Скрытая таблица', ref: 'c' },
+  ], context())
+  const inputs: ModelInput[] = []
+  const errors: string[] = []
+  start((input) => {
+    inputs.push(input)
+    return { async step({ results }) {
+      if (results.length) errors.push(JSON.parse(results[0]!.output).error.code)
+      return call('applyPlan', { commands: [{ op: 'createCollection', sectionId: refs.s, name: 'Примеры' }] })
+    } }
+  })
+  const reply = await send(planner!.id, 'Создай таблицу')
+  expect(reply.status).toBe('error')
+  expect(errors.length).toBeGreaterThan(0)
+  expect(errors.every(code => code === 'SCOPE_VIOLATION')).toBe(true)
+  expect(inputs[0]!.tools).toEqual(plannerSpecs)
+  expect(plannerSpecs.map(t => t.name).sort()).toEqual(['changeEntries', 'findEntries', 'readEntry', 'readNote', 'saveNote', 'searchNotes', 'suggestRule', 'undo'])
+  expect(JSON.stringify(plannerSpecs).length).toBeLessThan(JSON.stringify(specs).length / 2)
+  expect(inputs[0]!.data).not.toContain('Скрытая таблица')
+  expect(inputs[0]!.data).toContain('Миниатюры')
+  expect((await describeCatalog({ pool })).collections.filter(c => c.sectionId === refs.s)).toHaveLength(1)
+})
+
+it('обрабатывает время приложения и дополнение через поиск, не складирует текст в шагах чата', async () => {
+  const { planner } = await describeCatalog({ pool })
+  const cmd = await changeEntries([{ op: 'create', title: 'Номер павильона', body: 'Вспомогательный ориентир', quick: true }], context())
+  const seen: string[] = []
+  const outputs: unknown[] = []
+  start((input) => {
+    seen.push(input.data)
+    return { async step({ results }) {
+      if (results[0]) outputs.push(JSON.parse(results[0].output))
+      switch (outputs.length) {
+        case 0: return call('findEntries', { query: 'павильон' })
+        case 1: return call('readEntry', { id: cmd.entries[0]!.id })
+        case 2: return call('changeEntries', { commands: [{
+          op: 'update', id: cmd.entries[0]!.id, expectedVersion: 1, append: 'Правая дверь', startAt: '2032-04-01T10:00',
+        }] })
+        default: return finish('saved', 'Обновил запись на завтра, сигнала пока нет.')
+      }
+    } }
+  })
+  const reply = await send(planner!.id, 'К заметке про павильон добавь «Правая дверь», напомни завтра в 10')
+  expect(reply.status).toBe('done')
+  expect(seen[0]).toContain('31 марта 2032')
+  expect(outputs[0]).toMatchObject({ items: [{ id: cmd.entries[0]!.id }] })
+  expect(outputs[1]).toMatchObject({ entry: { body: 'Вспомогательный ориентир' } })
+  const detail = await readEntry(cmd.entries[0]!.id, context())
+  expect(detail.entry).toMatchObject({ body: 'Вспомогательный ориентир\nПравая дверь', startAt: '2032-04-01T01:00:00.000Z' })
+  const [stored] = await db(pool).select().from(messages).where(eq(messages.id, reply.id))
+  expect(JSON.stringify(stored!.steps)).not.toContain('Вспомогательный ориентир')
+})

@@ -1,0 +1,90 @@
+import { entryCheckedLines, entryLines, type EntryCommand, type EntryDetail, type EntryItem, type EntryResult } from '#shared/planner'
+import { useDocumentDrafts, type DocumentDraft } from './useDocumentDrafts'
+
+export type EntryFields = Pick<EntryItem, 'title' | 'body' | 'startDate' | 'endDate' | 'startAt' | 'endAt' | 'done' | 'checkedLines'>
+type EntryContext = Pick<EntryItem, 'parentId' | 'labelSectionId' | 'expiresAt'>
+type EntryChange = EntryFields & Extract<EntryCommand, { op: 'create' | 'update' }>
+type Pending = { clientId: string, commands: [EntryChange] }
+export type EntryDraft = DocumentDraft<EntryFields, EntryItem, Pending, EntryContext>
+
+const empty: EntryFields = {
+  title: '', body: '', startDate: null, endDate: null, startAt: null, endAt: null, done: null, checkedLines: null,
+}
+
+function fields({ title, body, startDate, endDate, startAt, endAt, done, checkedLines }: EntryFields): EntryFields {
+  return { title: title.trim(), body, startDate, endDate, startAt, endAt, done, checkedLines: checkedLines && [...checkedLines] }
+}
+
+function context({ parentId, labelSectionId, expiresAt }: EntryContext) {
+  return { parentId, labelSectionId, expiresAt }
+}
+
+function sameChecks(left: number[] | null, right: number[] | null) {
+  if (left === null || right === null) return left === right
+  return left.length === right.length && left.every((index, i) => index === right[i])
+}
+
+export function entryDirty({ values, base, pending, conflict }: EntryDraft) {
+  return !!pending || !!conflict || values.title.trim() !== base.title || values.body !== base.body
+    || values.startDate !== base.startDate || values.endDate !== base.endDate
+    || values.startAt !== base.startAt || values.endAt !== base.endAt || values.done !== base.done
+    || !sameChecks(values.checkedLines, base.checkedLines)
+}
+
+export function entryValidation({ title, body, startDate, endDate, startAt, endAt }: EntryFields) {
+  if (!title.trim() && !body.trim()) return 'Укажите заголовок или текст записи.'
+  if (title.trim().length > 300) return 'Заголовок должен содержать не более 300 знаков.'
+  if (body.length > 100_000 && Array.from(body).length > 100_000) return 'Текст должен содержать не более 100 000 знаков.'
+  if ((startDate && startAt) || (endDate && !startDate) || (endAt && !startAt)) {
+    return 'Укажите начало и конец с одинаковым видом даты.'
+  }
+  if ((startDate && endDate && endDate < startDate) || (startAt && endAt && Date.parse(endAt) < Date.parse(startAt))) {
+    return 'Конец периода не может быть раньше начала.'
+  }
+  return ''
+}
+
+export function useEntryDrafts() {
+  const api = useNoteApi()
+  const store = useDocumentDrafts<EntryFields, EntryItem, Pending, EntryContext>({
+    storagePrefix: 'noteai:entry-draft:',
+    empty,
+    fields,
+    context,
+    dirty: entryDirty,
+    validate: entryValidation,
+    read: async id => (await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }))).entry,
+    prepare(draft) {
+      const values = fields(draft.values)
+      const command: EntryChange = draft.id && draft.version !== undefined
+        ? { op: 'update', id: draft.id, expectedVersion: draft.version, ...values }
+        : { op: 'create', parentId: draft.parentId, ...(!draft.parentId && { labelSectionId: draft.labelSectionId }), ...values }
+      return { clientId: newUuid(), commands: [command] }
+    },
+    async write(pending, editId) {
+      const saved = await api<EntryResult>('/planner/entries', { method: 'POST', body: { ...pending, editId } })
+      const entry = saved.entries[0]
+      if (!entry || saved.entries.length !== 1) throw new Error('В ответе нет квитанции записи.')
+      return { ...entry, groupId: saved.groupId }
+    },
+    writtenFields: pending => fields(pending.commands[0]),
+  })
+
+  function begin(parentId: string | null, entry?: EntryItem, initial?: Partial<EntryFields>, labelSectionId: string | null = null) {
+    return store.begin(entry ? context(entry) : { parentId, labelSectionId, expiresAt: null }, entry, initial)
+  }
+
+  function update(draft: EntryDraft, patch: Partial<EntryFields>) {
+    if (patch.body !== undefined && patch.body !== draft.values.body && patch.checkedLines === undefined
+      && (draft.values.checkedLines || draft.expiresAt)) {
+      const lines = entryLines(patch.body)
+      if (draft.values.checkedLines) {
+        patch = { ...patch, checkedLines: entryCheckedLines(draft.values.body, lines, draft.values.checkedLines) }
+      }
+      else if (draft.expiresAt && lines.length > 1) patch = { ...patch, checkedLines: [] }
+    }
+    store.update(draft, patch)
+  }
+
+  return { ...store, begin, update }
+}

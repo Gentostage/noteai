@@ -1,0 +1,135 @@
+import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
+import type { Pool } from 'pg'
+import { z } from 'zod'
+import type { ChatScope } from '../../shared/chat'
+import { entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview } from '../../shared/planner'
+import { withTransaction, type Tx } from '../db'
+import { entries } from '../db/schema'
+import { EngineError, parse } from './errors'
+import { chatAccess, scopeViolation, type ChatAccess } from './scope'
+
+type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
+
+export function activeEntry(t: { archived: AnyPgColumn, expiresAt: AnyPgColumn }, now: string) {
+  return and(eq(t.archived, false), or(isNull(t.expiresAt), gt(t.expiresAt, now)))!
+}
+
+export function archiveUntil(timeZone: string) {
+  return sql`((${entries.expiresAt} AT TIME ZONE ${timeZone}) + interval '30 days') AT TIME ZONE ${timeZone}`
+}
+
+function instant(t: AnyPgColumn) {
+  return sql<string | null>`to_char(${t} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+}
+
+export const entryPreviewColumns = {
+  id: entries.id, parentId: entries.parentId, position: entries.position,
+  title: entries.title, preview: sql<string>`left(${entries.body}, 180)`,
+  labelSectionId: entries.labelSectionId, done: entries.done,
+  startDate: entries.startDate, endDate: entries.endDate,
+  startAt: instant(entries.startAt), endAt: instant(entries.endAt),
+  expiresAt: instant(entries.expiresAt), version: entries.version,
+}
+
+export function countedEntries(tx: Tx, now: string) {
+  return tx.select({
+    parentId: entries.parentId,
+    childCount: sql<number>`count(*)::int`.as('child_count'),
+    taskCount: sql<number>`count(${entries.done})::int`.as('task_count'),
+    doneCount: sql<number>`count(*) filter (where ${entries.done})::int`.as('done_count'),
+  }).from(entries).where(and(isNotNull(entries.parentId), activeEntry(entries, now)))
+    .groupBy(entries.parentId).as('child_totals')
+}
+
+export function entryCounts(totals: ReturnType<typeof countedEntries>) {
+  return {
+    childCount: sql<number>`coalesce(${totals.childCount}, 0)`,
+    taskCount: sql<number>`coalesce(${totals.taskCount}, 0)`,
+    doneCount: sql<number>`coalesce(${totals.doneCount}, 0)`,
+  }
+}
+
+function area(access?: ChatAccess) {
+  return access?.entrySection ? eq(entries.labelSectionId, access.entrySection) : undefined
+}
+
+function available(now: string, timeZone: string, archive: boolean) {
+  return archive
+    ? and(eq(entries.archived, false), lte(entries.expiresAt, now), sql`${archiveUntil(timeZone)} > ${now}::timestamptz`)
+    : activeEntry(entries, now)
+}
+
+export function entryPreviews(tx: Tx, now: string) {
+  const totals = countedEntries(tx, now)
+  return tx.select({
+    ...entryPreviewColumns, ...entryCounts(totals),
+    checkedLines: entries.checkedLines,
+    lineCount: sql<number>`case when ${entries.checkedLines} is null then 0 else
+      (select count(*)::int from regexp_split_to_table(${entries.body}, E'[\\n\\r]+') line where line ~ '[^[:space:]]') end`,
+  }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id))
+}
+
+export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now = new Date(), scope }: Context): Promise<EntryPage> {
+  const filter = parse(findEntriesSchema, input)
+  const { query, from, to, labelSectionId, parentId, state, list, offset, limit } = filter
+  const at = now.toISOString()
+  return withTransaction(pool, async (tx) => {
+    const access = await chatAccess(tx, scope)
+    if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
+    if (parentId) await access?.entry(parentId, 'parentId')
+    const text = sql`${entries.title} || ' ' || ${entries.body}`
+    const start = sql`coalesce(${entries.startDate}, (${entries.startAt} AT TIME ZONE ${timeZone})::date)`
+    const end = sql`coalesce(${entries.endDate}, (${entries.endAt} AT TIME ZONE ${timeZone})::date, ${start})`
+    const items = await entryPreviews(tx, at).where(and(
+      available(at, timeZone, list === 'archive'), area(access),
+      list === 'quick' ? isNotNull(entries.expiresAt) : list === 'tree' ? isNull(entries.expiresAt) : undefined,
+      labelSectionId === null ? isNull(entries.labelSectionId) : labelSectionId ? eq(entries.labelSectionId, labelSectionId) : undefined,
+      parentId === null ? isNull(entries.parentId) : parentId ? eq(entries.parentId, parentId) : undefined,
+      state === 'note' ? isNull(entries.done) : state ? eq(entries.done, state === 'done') : undefined,
+      query ? or(sql`to_tsvector('russian', ${text}) @@ plainto_tsquery('russian', ${query})`,
+        sql`strpos(lower(${text}), lower(${query})) > 0`) : undefined,
+      from ? sql`${end} >= ${from}::date` : undefined, to ? sql`${start} <= ${to}::date` : undefined,
+    )).orderBy(...(list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)] : []), entries.position, entries.id)
+      .offset(offset).limit(limit + 1)
+    return { items: items.slice(0, limit), more: items.length > limit }
+  }, 'read')
+}
+
+export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new Date(), scope }: Context): Promise<EntryDetail> {
+  const entryId = parse(z.uuid().toLowerCase(), id)
+  const at = now.toISOString()
+  return withTransaction(pool, async (tx) => {
+    const access = await chatAccess(tx, scope)
+    const totals = countedEntries(tx, at)
+    const [entry] = await tx.select({
+      ...entryPreviewColumns, ...entryCounts(totals),
+      checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt),
+    }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id)).where(and(
+      eq(entries.id, entryId), area(access), or(available(at, timeZone, false), available(at, timeZone, true)),
+    ))
+    if (!entry) {
+      if (access?.entrySection) scopeViolation()
+      throw new EngineError('NOT_FOUND', 'Запись в ежедневнике не найдена или удалена.')
+    }
+    const path: EntryDetail['path'] = []
+    if (entry.parentId) {
+      const { rows } = await tx.execute<{ id: string, title: string, label: string | null }>(sql`
+        with recursive path as (
+          select id, parent_id, title, label_section_id, 1 as depth from app.entries where id = ${entry.parentId} and not archived
+          union all
+          select e.id, e.parent_id, e.title, e.label_section_id, p.depth + 1 from app.entries e join path p on e.id = p.parent_id
+          where not e.archived and p.depth < 5
+        )
+        select id, title, label_section_id as label from path order by depth desc`)
+      for (const row of rows) {
+        access?.entryLabel(row.label)
+        path.push({ id: row.id, title: row.title })
+      }
+    }
+    const children: EntryPreview[] = entry.childCount ? await entryPreviews(tx, at)
+      .where(and(eq(entries.parentId, entryId), area(access), activeEntry(entries, at)))
+      .orderBy(entries.position, entries.id) : []
+    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children }
+  }, 'read')
+}

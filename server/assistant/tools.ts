@@ -2,11 +2,12 @@ import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { commandSchema, planSchema } from '../../shared/commands'
+import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import { querySchema } from '../../shared/query'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
-  applyPlan, calculate, changeWidgets, describeCatalog, EngineError, listCharts, listWidgets, listWidgetTemplates,
-  readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, type ChangeContext,
+  applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listWidgets, listWidgetTemplates,
+  readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
 import { calculationSchema } from '../engine/calculate'
@@ -21,6 +22,7 @@ import { widgetGuide } from './widget-guide'
 type ToolContext = ChangeContext & { now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule }
 const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setSectionHome', 'moveSection'] as const
 const compactValues = z.looseObject({}).optional()
+const cursor = z.int().nonnegative().optional()
 
 export function compactCatalog(catalog: Awaited<ReturnType<typeof describeCatalog>>) {
   const { schemaVersion, sections, collections } = catalog
@@ -69,6 +71,27 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
 }
 
 const tools = [
+  tool('findEntries', 'Ежедневник. Поиск по всем записям, включая подзаписи.',
+    findEntriesSchema, false, (args, ctx) => findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
+    z.strictObject({
+      query: z.string().optional(), from: z.string().optional(), to: z.string().optional(),
+      state: z.enum(['open', 'done', 'note']).optional(), labelSectionId: z.string().nullable().optional(),
+      parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive']).optional(), offset: cursor,
+    })),
+  tool('readEntry', 'Запись, путь, дети. Продолжение по nextOffset и nextChildOffset.',
+    z.strictObject({ id: z.uuid(), offset: cursor, childOffset: cursor }), false, async ({ id, offset = 0, childOffset = 0 }, ctx) => {
+      const { entry, path, children } = await readEntry(id, ctx)
+      const body = Array.from(entry.body)
+      return {
+        entry: { ...entry, body: body.slice(offset, offset + 8000).join('') }, path,
+        children: children.slice(childOffset, childOffset + 20),
+        ...(body.length > offset + 8000 && { nextOffset: offset + 8000 }),
+        ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
+      }
+    }),
+  tool('changeEntries', 'Ежедневник, атомарно. create: ref?, title, body?, parentId?, labelSectionId?, quick?. Остальные: id, expectedVersion. update меняет поля или append. move: parentId (null в корень), beforeId?. mark: done. keep снимает срок, restore из архива.',
+    z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
+    z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
   tool('readRecipe', 'Техническая справка о командах.',
     z.strictObject({ mechanics: z.enum(['tracking', 'obligations']) }), false,
     async ({ mechanics }) => ({ mechanics, guide: mechanics === 'tracking' ? trackingGuide : obligationsGuide })),
@@ -126,7 +149,7 @@ const tools = [
       ctx.forwarded?.(forwarded)
       return { sent, failed }
     }),
-  tool('undo', 'Отмена сообщения в этом чате. На Главной только настройки. По умолчанию последнее.',
+  tool('undo', 'Отмена сообщения в этом чате. По умолчанию последнее.',
     z.strictObject({ messageId: z.uuid().optional() }), true, ({ messageId }, ctx) => undoMessage(messageId, ctx)),
   tool('listCharts', 'Получить список сохранённых графиков.', z.strictObject({}), false, (_, ctx) => listCharts(ctx)),
   tool('saveChart', 'Сохранить график. Для изменения существующего передать chartId и полную новую конфигурацию.',
@@ -137,6 +160,8 @@ const tools = [
 ]
 
 export const specs: ToolSpec[] = tools.map(t => t.spec)
+const plannerNames = new Set(['findEntries', 'readEntry', 'changeEntries', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule'])
+export const plannerSpecs = specs.filter(tool => plannerNames.has(tool.name))
 
 export function isWriteTool(name: string): boolean {
   return tools.some(tool => tool.spec.name === name && tool.write)

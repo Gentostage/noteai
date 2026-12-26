@@ -4,7 +4,8 @@ import type { RollupField } from '../../shared/commands'
 import type { EventSpec } from '../../shared/events'
 import type { FieldValue } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
-import type { Field, RecordSnapshot } from '../db/schema'
+import { entryLines } from '../../shared/planner'
+import type { Field, PlannerEntry, RecordSnapshot } from '../db/schema'
 import { chartMeta } from '../engine/charts'
 import type { Entry, History } from './change-history'
 import { changeAction } from './change-summary'
@@ -12,10 +13,11 @@ import { changeAction } from './change-summary'
 const object = {
   section: 'раздел', collection: 'таблицу', field: 'столбец', option: 'вариант',
   relation: 'тип связи', edge: 'связь', chart: 'график', rule: 'запись в памяти', record: 'запись',
-  widget: 'виджет', template: 'шаблон',
+  widget: 'виджет', template: 'шаблон', entry: 'запись в ежедневнике',
 }
 const verbs = {
   add: 'Добавил', edit: 'Изменил', delete: 'Удалил', archive: 'Перенёс в архив', restore: 'Восстановил',
+  mark: 'Отметил', unmark: 'Вернул в работу', move: 'Переместил', keep: 'Оставил без срока хранения',
 }
 const chartNames = { number: 'Число', line: 'Линия', bar: 'Столбцы', table: 'Таблица' }
 const sizes = { small: 'Маленький', medium: 'Средний', wide: 'Широкий', full: 'Во всю ширину' }
@@ -34,6 +36,67 @@ function noteTransition(from: string, to: string) {
   while (index < from.length && from[index] === to[index]) index++
   const at = Array.from(from.slice(0, index)).length
   return transition(noteExcerpt(from, at), noteExcerpt(to, at))
+}
+
+function describePlannerEntry(after: PlannerEntry, before: PlannerEntry | null, action: ReturnType<typeof changeAction>,
+  history: History, timeZone: string): ChangeDetail[] {
+  const cleared = Boolean(after.clearedAt || before?.clearedAt)
+  const title = cleared ? '' : after.title || before?.title
+  const name = title ? ` «${noteExcerpt(title)}»` : ''
+  const caption = `запись в ежедневнике${name}`
+  const subject = `записи в ежедневнике${name}`
+  const label = action === 'keep' ? `Оставил ${caption} без срока хранения` : `${verbs[action]} ${caption}`
+  if (cleared) return [{ label, value: 'Текст быстрой заметки очищен' }]
+
+  const status = (done: boolean | null) => done === null ? 'Заметка' : done ? 'Выполнено' : 'Не выполнено'
+  const date = (day: string | null, instant: string | null) => day
+    ? formatCell(day, { type: 'date', unit: null }, timeZone)
+    : formatCell(instant, { type: 'datetime', unit: null }, timeZone)
+  const parent = (id: string | null) => id ? history.name(id) ?? 'Запись без названия' : 'В корне ежедневника'
+  const section = (id: string | null) => id ? history.name(id) ?? 'Раздел без названия' : 'Без метки'
+  const start = date(after.startDate, after.startAt)
+  const end = date(after.endDate, after.endAt)
+  if (!before || action === 'delete' || action === 'restore') {
+    const value = [
+      after.body && noteExcerpt(after.body), after.done !== null && status(after.done),
+      after.parentId && `В записи «${parent(after.parentId)}»`, after.labelSectionId && `Метка «${section(after.labelSectionId)}»`,
+      start !== '—' && `Начало ${start}`, end !== '—' && `Конец ${end}`,
+    ].filter(Boolean).join(' · ')
+    return [{ label, value: value || undefined }]
+  }
+
+  const details: ChangeDetail[] = []
+  if (before.title !== after.title) {
+    details.push({ label: 'Название записи в ежедневнике', value: noteTransition(before.title || '—', after.title || '—') })
+  }
+  if (before.body !== after.body) {
+    details.push({ label: `Текст ${subject}`, value: noteTransition(before.body || '—', after.body || '—') })
+  }
+  if (before.done !== after.done) {
+    details.push({ label: `Отметка ${subject}`, value: transition(status(before.done), status(after.done)) })
+  }
+  if (before.body === after.body && !isDeepStrictEqual(before.checkedLines, after.checkedLines)) {
+    const lines = entryLines(after.body)
+    const previous = new Set(before.checkedLines)
+    const current = new Set(after.checkedLines)
+    const added = [...current].filter(index => !previous.has(index)).map(index => lines[index]).filter(Boolean)
+    const removed = [...previous].filter(index => !current.has(index)).map(index => lines[index]).filter(Boolean)
+    if (added.length) details.push({ label: `Отметил пункты ${subject}`, value: noteExcerpt(added.join('\n')) })
+    if (removed.length) details.push({ label: `Снял отметки с пунктов ${subject}`, value: noteExcerpt(removed.join('\n')) })
+  }
+  if (action === 'move') {
+    const value = before.parentId !== after.parentId ? transition(parent(before.parentId), parent(after.parentId)) : undefined
+    details.push({ label, value })
+  }
+  if (before.labelSectionId !== after.labelSectionId) {
+    details.push({ label: `Метка ${subject}`, value: transition(section(before.labelSectionId), section(after.labelSectionId)) })
+  }
+  const previousStart = date(before.startDate, before.startAt)
+  const previousEnd = date(before.endDate, before.endAt)
+  if (previousStart !== start) details.push({ label: `Начало ${subject}`, value: transition(previousStart, start) })
+  if (previousEnd !== end) details.push({ label: `Конец ${subject}`, value: transition(previousEnd, end) })
+  if (action === 'keep') details.push({ label })
+  return details.length ? details : [{ label }]
 }
 
 const timelines = { current: 'По текущий момент', all: 'Весь период', future: 'Только будущие события' }
@@ -70,6 +133,10 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
   const before = kind === 'chart' && entry.before && 'bindings' in entry.before ? chartMeta(entry.before) ?? entry.before : entry.before
   const action = changeAction(entry)
   const verb = verbs[action]
+
+  if ('expiresAt' in after) {
+    return describePlannerEntry(after, before && 'expiresAt' in before ? before : null, action, history, timeZone)
+  }
 
   function columns(row: RecordSnapshot) {
     return Object.keys(row.values).map(history.field)
@@ -155,7 +222,7 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
       if (after.title !== before.title) details.push({ label: 'Название записи в памяти', value: transition(before.title ?? '—', after.title ?? '—') })
       if (after.text !== before.text) details.push({ label: `Изменил запись в памяти ${name}`, value: noteTransition(before.text, after.text) })
       if (after.enabled !== before.enabled) {
-        details.push({ label: `Запись в памяти ${name}`, value: after.enabled ? 'Всегда учитывать' : 'По запросу' })
+        details.push({ label: `Запись в памяти ${name}`, value: after.enabled ? 'Всегда учитывать' : 'Выключено' })
       }
       return details
     }

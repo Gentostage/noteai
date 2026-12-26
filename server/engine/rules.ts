@@ -5,7 +5,7 @@ import type { ChatScope } from '../../shared/chat'
 import type { NoteItem, NotePreview, noteWriteSchema } from '../../shared/notes'
 import { rememberRuleSchema, ruleTextSchema, type ruleSchema, type RuleItem } from '../../shared/rules'
 import { withTransaction, type Tx } from '../db'
-import { changeGroups, messages, rules, ruleSuggestions, sections, type Change, type Rule } from '../db/schema'
+import { changeGroups, entries, messages, rules, ruleSuggestions, sections, type Change, type Rule } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
 import { EngineError, parse } from './errors'
 import { chatAccess, scopeViolation, type ChatAccess } from './scope'
@@ -125,6 +125,10 @@ async function writableRule(tx: Tx, id: string, expectedVersion?: number, access
     throw new EngineError('NOT_FOUND', 'Запись в памяти не найдена.')
   }
   if (before.sectionId) await getSection(tx, before.sectionId)
+  if (before.archived && !before.enabled) {
+    const [moved] = await tx.select({ id: entries.id }).from(entries).where(eq(entries.id, before.id))
+    if (moved) throw new EngineError('CONFLICT', 'Запись перенесена в ежедневник. Измените её там. Прежнюю правку памяти отменить нельзя.')
+  }
   checkVersion(before, expectedVersion)
   return before
 }

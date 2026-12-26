@@ -7,7 +7,8 @@ import { decideRuleSuggestion } from '../assistant/rule-suggestions'
 import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
 import {
-  applyPlan, changeNote, changeWidgets, describeCatalog, EngineError, homeReader, listCharts, listNotes, readNote, readOverview, removeChart,
+  applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
+  plannerCalendar, readEntry, readNote, readOverview, removeChart,
   runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
@@ -15,6 +16,7 @@ import { messageSchema, planSchema } from '../../shared/commands'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { widgetPlanSchema } from '../../shared/widgets'
 import { noteWriteSchema } from '../../shared/notes'
+import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import { readJson } from './body'
 import { HttpError } from './errors'
 import { eventStreams } from './events'
@@ -22,6 +24,17 @@ import { eventStreams } from './events'
 const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
 const plan = mutation.extend({ commands: planSchema })
 const widgets = mutation.extend({ commands: widgetPlanSchema })
+const editEntries = z.strictObject({
+  clientId: messageSchema.shape.clientId, editId: z.uuid().optional(), commands: entryCommandsSchema,
+})
+const entriesQuery = z.union([
+  z.strictObject({ id: z.uuid() }),
+  z.strictObject({
+    ...findEntriesSchema.shape,
+    parentId: z.union([z.uuid(), z.literal('root').transform(() => null)]).optional(),
+    offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(200).default(50),
+  }),
+])
 const editNote = z.strictObject({
   clientId: messageSchema.shape.clientId,
   editId: z.uuid().optional(),
@@ -85,6 +98,10 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       expectedSchemaVersion: request.expectedSchemaVersion,
     })
     switch (path) {
+      case 'POST /api/planner/entries': {
+        const request = parse(editEntries, input)
+        return changeEntries(request.commands, { ...context(request, 'Ежедневник'), editId: request.editId })
+      }
       case 'POST /api/notes': {
         const request = parse(editNote, input)
         // source участвует в проверке повторного запроса.
@@ -143,6 +160,12 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         }
         case 'GET /api/messages': return await chat.list(getQuery(event))
         case 'GET /api/journal': return await journalPage(pool, getQuery(event), timeZone)
+        case 'GET /api/planner/calendar': return await plannerCalendar(getQuery(event), { pool, timeZone })
+        case 'GET /api/planner/entries': {
+          const query = parse(entriesQuery, getQuery(event))
+          if ('id' in query) return await readEntry(query.id, { pool, timeZone })
+          return await findEntries(query, { pool, timeZone })
+        }
         case 'GET /api/notes': {
           const query = parse(notesQuery, getQuery(event))
           if ('id' in query) return await readNote({ pool, id: query.id })
@@ -169,6 +192,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           const sectionId = parse(z.uuid().optional(), getQuery(event).sectionId)
           return await readOverview({ pool, sectionId, timeZone })
         }
+        case 'POST /api/planner/entries':
         case 'POST /api/notes':
         case 'POST /api/notes/suggestion':
         case 'POST /api/widgets':
@@ -176,8 +200,9 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         case 'POST /api/undo':
         case 'POST /api/charts':
         case 'DELETE /api/charts': {
-          // Запись в памяти в JSON может занимать несколько байтов на один символ.
-          const result = await mutate(path, await readJson(event, path === 'POST /api/notes' ? 1280 : undefined))
+          // Текст до 100 000 символов с учётом экранирования JSON.
+          const longText = path === 'POST /api/notes' || path === 'POST /api/planner/entries'
+          const result = await mutate(path, await readJson(event, longText ? 1280 : undefined))
           chat.notifyChange()
           return result
         }

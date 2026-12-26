@@ -1,19 +1,20 @@
-import { and, eq, gt, inArray, max, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNotNull, max, or, sql } from 'drizzle-orm'
 import { parseDate } from '@internationalized/date'
 import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
-import type { HomePage, HomeSection } from '../../shared/home'
-import type { UpcomingItem } from '../../shared/upcoming'
+import type { HomePage, HomeSection, HomeUpcomingItem } from '../../shared/home'
 import { widgetDefinitionSchema, widgetsForHome, type WidgetMeta } from '../../shared/widgets'
 import { withTransaction, type Tx } from '../db'
-import { changeGroups, journal, widgets } from '../db/schema'
+import { changeGroups, entries, journal, noteEditRequests, widgets } from '../db/schema'
 import { readCatalog } from './catalog'
+import { activeEntry, entryPreviews } from './entry-read'
 import { readLatest } from './home-latest'
 import type { EventTable } from './obligation-query'
+import { readPlannerUpcoming } from './planner-calendar'
 import { registerClock, refreshBoundary, type QueryCalendar } from './query/events'
 import { queryCalendar } from './query/filters'
 import { chatAccess, scopeViolation } from './scope'
-import { readUpcoming } from './upcoming'
+import { instantSortKey, readUpcoming } from './upcoming'
 import { resolveWidgetData } from './widget-data'
 import { suggestWidgets } from './widget-suggestions'
 import { publicWidget } from './widget-views'
@@ -68,25 +69,45 @@ export function readHomeWidgets({ pool, timeZone = 'UTC', now = new Date(), scop
   }, 'read')
 }
 
-function instant(item: UpcomingItem, timeZone: string) {
-  return item.dateType === 'date' ? parseDate(item.date).toDate(timeZone).getTime() : Date.parse(item.date)
+function sortUpcoming(items: HomeUpcomingItem[], timeZone: string) {
+  return items.map(item => ({
+    item,
+    instant: instantSortKey(item.dateType === 'date' ? parseDate(item.date).toDate(timeZone).toISOString() : item.date),
+  })).sort(({ item: a, instant: first }, { item: b, instant: second }) =>
+    Number(b.status === 'overdue') - Number(a.status === 'overdue') || first.localeCompare(second)
+    || (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.id.localeCompare(b.id))
+    .map(({ item }) => item)
 }
 
-type Snapshot = { position: number, stored: Layout, value: Omit<HomePage, 'catalog'> & { catalog: Catalog } }
+async function readQuickEntries(tx: Tx, calendar: QueryCalendar) {
+  const visible = and(isNotNull(entries.expiresAt), activeEntry(entries, calendar.now))!
+  const items = await entryPreviews(tx, calendar.now).where(visible).orderBy(desc(entries.updatedAt), entries.id)
+  if (items.length) {
+    calendar.clocks.set('quickEntries', sql`SELECT min(${entries.expiresAt}) AS instant FROM ${entries} WHERE ${visible}`)
+  }
+  return items
+}
+
+type Snapshot = { position: number, editCount: string, stored: Layout, value: Omit<HomePage, 'catalog'> & { catalog: Catalog } }
 type Cache = { current?: Snapshot }
 
 async function revision(tx: Tx, previous?: Snapshot) {
+  const columns = {
+    position: max(changeGroups.position),
+    // Автосохранение в открытом редакторе может дописать существующую группу журнала.
+    editCount: sql<string>`(select count(*)::text from ${noteEditRequests})`,
+  }
   if (!previous) {
-    const [row] = await tx.select({ position: max(changeGroups.position) }).from(changeGroups)
-    return { position: row?.position ?? 0, layoutChanged: true }
+    const [row] = await tx.select(columns).from(changeGroups)
+    return { position: row!.position ?? 0, editCount: row!.editCount, layoutChanged: true }
   }
   // Между двумя чтениями могло сохраниться несколько групп, в том числе отмена.
   const [delta] = await tx.select({
-    position: max(changeGroups.position),
+    ...columns,
     layoutChanged: sql<boolean>`bool_or(${journal.kind} in ('widget', 'chart'))`,
   }).from(changeGroups).leftJoin(journal, eq(journal.groupId, changeGroups.id))
     .where(gt(changeGroups.position, previous.position))
-  return { position: delta?.position ?? previous.position, layoutChanged: !!delta?.layoutChanged }
+  return { position: delta!.position ?? previous.position, editCount: delta!.editCount, layoutChanged: !!delta!.layoutChanged }
 }
 
 // Один снимок на экземпляр API. Авторизация всегда идёт до чтения, версия журнала
@@ -103,22 +124,23 @@ export function readHome({ pool, timeZone = 'UTC', now = new Date(), scope }: Co
     const change = cache && await revision(tx, previous)
     const active = previous && now.getTime() >= Date.parse(previous.value.serverNow)
       && now.getTime() < Date.parse(previous.value.nextChangeAt) ? previous : undefined
-    if (active && active.position === change?.position) return { ...active.value, serverNow: now.toISOString() }
+    if (active && change && active.position === change.position && active.editCount === change.editCount) {
+      return { ...active.value, serverNow: now.toISOString() }
+    }
     let complete = true
     const catalog = previous?.value.catalog ?? await readCatalog(tx, schemaVersion)
-    // Без столбцов с точным временем единственная граница — ближайшая полночь.
-    // Правка значений в течение этих суток её не сдвинет.
-    const midnight = active && !catalog.fields.some(f => f.type === 'datetime') ? active.value.nextChangeAt : undefined
     const calendar = pageCalendar(catalog, timeZone, now)
+    const plannerUpcoming = catalog.planner ? await readPlannerUpcoming(tx, calendar, catalog.planner.id) : []
+    const quickEntries = catalog.planner ? await readQuickEntries(tx, calendar) : undefined
     const stored = previous && !change?.layoutChanged ? previous.stored : await layout(tx, catalog)
     const { tables } = calendar.page
 
-    async function read(sections: Catalog['sections']): Promise<Omit<HomePage, 'catalog' | 'serverNow'>> {
+    async function read(sections: Catalog['sections']): Promise<Pick<HomePage, 'sections' | 'upcoming' | 'nextChangeAt'>> {
       try {
         // Один снимок и один пакет данных для всех разделов в штатном случае.
         // SAVEPOINT позволяет после ошибки SQL дочитать соседние разделы.
         return await tx.transaction(async (part) => {
-          const clock = { ...calendar, clocks: new Map() }
+          const clock = { ...calendar, clocks: new Map(calendar.clocks) }
           const ids = new Set(sections.map(s => s.id))
           const sources = new Map([...tables].filter(([, source]) => ids.has(source.meta.sectionId)))
           for (const { meta, fields } of sources.values()) {
@@ -131,7 +153,7 @@ export function readHome({ pool, timeZone = 'UTC', now = new Date(), scope }: Co
           const latest = await readLatest(part, [...sources.values()].filter(s => shown.has(s.meta.sectionId)), clock)
           const items = await cards(part, clock, sections, stored)
           const views = Object.groupBy(await resolveWidgetData(part, items, clock), widget => widget.sectionId)
-          const nextChangeAt = midnight ?? (await refreshBoundary(part, clock, true)).nextChangeAt
+          const { nextChangeAt } = await refreshBoundary(part, clock, true)
           const groups: HomeSection[] = visible.map(({ id }) => ({ id, latest: latest.get(id), items: views[id] ?? [] }))
           return { sections: groups, upcoming, nextChangeAt }
         })
@@ -150,16 +172,17 @@ export function readHome({ pool, timeZone = 'UTC', now = new Date(), scope }: Co
         const right = await read(sections.slice(middle))
         return {
           sections: left.sections.concat(right.sections),
-          upcoming: left.upcoming.concat(right.upcoming).sort((a, b) => Number(b.status === 'overdue') - Number(a.status === 'overdue')
-            || instant(a, timeZone) - instant(b, timeZone)
-            || (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.id.localeCompare(b.id)),
+          upcoming: sortUpcoming(left.upcoming.concat(right.upcoming), calendar.timeZone),
           nextChangeAt: left.nextChangeAt < right.nextChangeAt ? left.nextChangeAt : right.nextChangeAt,
         }
       }
     }
 
-    const value = { catalog, serverNow: calendar.now, ...await read(catalog.sections) }
-    if (complete && cache && change) cache.current = { position: change.position, stored, value }
+    const page = await read(catalog.sections)
+    const upcoming = plannerUpcoming.length ? sortUpcoming(page.upcoming.concat(plannerUpcoming), calendar.timeZone) : page.upcoming
+    const shown = new Set(plannerUpcoming.map(item => item.id))
+    const value = { catalog, serverNow: calendar.now, ...page, upcoming, quickEntries: quickEntries?.filter(item => !shown.has(item.id)) }
+    if (complete && cache && change) cache.current = { position: change.position, editCount: change.editCount, stored, value }
     return value
   }, 'read')
 }

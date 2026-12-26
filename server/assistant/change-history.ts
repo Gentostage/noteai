@@ -1,5 +1,6 @@
 import { and, desc, eq, lte, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
+import { entryTitle } from '../../shared/planner'
 import { db } from '../db'
 import { changeGroups, journal, type Change, type Snapshot } from '../db/schema'
 
@@ -37,6 +38,10 @@ function dependencies(parentId: string | null, snapshot: Snapshot, ids: Set<stri
   if ('fieldId' in snapshot) ids.add(snapshot.fieldId)
   if ('query' in snapshot || 'root' in snapshot) ids.add(snapshot.sectionId)
   if ('text' in snapshot && snapshot.sectionId) ids.add(snapshot.sectionId)
+  if ('expiresAt' in snapshot) {
+    if (snapshot.parentId) ids.add(snapshot.parentId)
+    if (snapshot.labelSectionId) ids.add(snapshot.labelSectionId)
+  }
 }
 
 // Номер шага локален для группы. Для старой подписи нужны и порядок групп, и порядок шагов.
@@ -79,6 +84,9 @@ export async function changeHistory(pool: Pool, rows: Entry[]) {
     function name(id: string | null) {
       const snapshot = lookup(id)?.after
       if (snapshot && 'name' in snapshot) return snapshot.name
+      if (snapshot && 'expiresAt' in snapshot) {
+        return snapshot.clearedAt ? 'Быстрая заметка' : entryTitle({ title: snapshot.title, preview: snapshot.body.slice(0, 240) })
+      }
     }
     return { lookup, field, name }
   }

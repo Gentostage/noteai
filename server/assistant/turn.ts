@@ -1,13 +1,15 @@
+import { and, eq, isNull } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
-import type { ChatStep } from '../db/schema'
+import { db } from '../db'
+import { sections, type ChatStep } from '../db/schema'
 import { describeCatalog, EngineError, listCharts, listRules } from '../engine'
 import { smallDirectories } from './directories'
 import { changesByMessage } from './feed'
-import { instructions, turnData } from './prompt'
+import { instructions, plannerInstructions, turnData } from './prompt'
 import { checkedTransitions, confirmationId, isDestination, type Forwarded } from './proposals'
 import { ContextLimitError, maxContextSize, ModelError, type ModelInput, type ModelProvider, type ModelReply, type ToolResult } from './provider'
-import { callTool, compactCatalog, isWriteTool, specs } from './tools'
+import { callTool, compactCatalog, isWriteTool, plannerSpecs, specs } from './tools'
 import { trackModelRequests } from './usage'
 import { toolFailure } from './tool-error'
 import { callKey, previousAttempts } from './retry'
@@ -38,9 +40,11 @@ export const failedAction = 'Не удалось записать.'
 const maxText = 12000
 const maxToolSize = 64000
 const staticSize = Buffer.byteLength(instructions) + Buffer.byteLength(JSON.stringify(specs))
+const plannerSize = Buffer.byteLength(plannerInstructions) + Buffer.byteLength(JSON.stringify(plannerSpecs))
 const notSaved = 'Не записано. В журнале нет подтверждения изменения.'
+const clarifyAnswer = 'В этом ходе изменений нет. Если речь о прежнем действии, скажи об этом прямо и ответь на вопрос. Если пользователь просил действие, выполни его подходящим инструментом и дождись успеха. Сам вопрос не даёт разрешения на запись.'
 const correctWrite = `NOT_SAVED. В журнале этого хода нет ни одного изменения. Предыдущее подтверждение отклонено.
-Если пользователь просил действие, выполни его подходящим инструментом и дождись успеха. Для записи будущего события сохрани дату и время в таблице. Если нужны данные, задай один вопрос с видом clarification. Не подменяй действие сменой вида ответа. Вопрос пользователя сам по себе не даёт разрешения на запись.`
+Если пользователь просил действие, выполни его подходящим инструментом и дождись успеха. Сохрани названные дату и время. Если нужны данные, задай один вопрос с видом clarification. Не подменяй действие сменой вида ответа. Вопрос пользователя сам по себе не даёт разрешения на запись.`
 
 // Дополнительная проверка явных утверждений от первого лица, если модель ошиблась и в kind.
 const claimsWrite = /(?:^|[.!?\n]\s*)(?:(?:я|уже|успешно|готово)[\s,.:!—-]+)*(?:запланировал|записал|сохранил|добавил|создал|вн[её]с|поставил|назначил|изменил|переименовал|исправил|обновил|удалил|убрал|отменил|запомнил|забыл)(?:а|и)?(?!\p{L})/iu
@@ -68,8 +72,10 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
     previousAttempts(pool, scope.chatId, message.clientId), declinedRules(pool, scope),
   ])
   const rules = ruleContext(visibleRules)
+  const planner = catalog.planner?.id === scope.sectionId
+  const tools = planner ? plannerSpecs : specs
   const backToHome = (): ModelReply => ({
-    kind: 'answer', text: `Это не про «${catalog.sections[0]?.name ?? 'этот раздел'}».`,
+    kind: 'answer', text: planner ? 'Откройте Главную.' : `Это не про «${catalog.sections[0]?.name ?? 'этот раздел'}».`,
     transitions: [{ sectionId: null, draft: message.text }],
   })
   const applied = previous.map(({ groupId, schemaVersion, refs }) => ({ groupId, schemaVersion, refs }))
@@ -78,7 +84,11 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   const completed = new Map<string, object>()
   for (const { clientId, ...result } of previous) completed.set(clientId.slice(clientId.lastIndexOf(':') + 1), result)
   const alreadyApplied = applied.length ? applied : undefined
-  const data = turnData(timeZone, now, turn.currency, scope.sectionId, scope.sectionId ? {
+  const data = turnData(timeZone, now, turn.currency, scope.sectionId, planner ? {
+    rules, declinedRules: declined, alreadyApplied,
+    labels: await db(pool).select({ id: sections.id, name: sections.name }).from(sections)
+      .where(and(isNull(sections.builtin), eq(sections.archived, false))).orderBy(sections.position),
+  } : scope.sectionId ? {
     catalog, charts, rules, declinedRules: declined, alreadyApplied, directories: await smallDirectories(pool, catalog, timeZone, scope),
   } : {
     catalog: compactCatalog(catalog), rules, declinedRules: declined, proposalId, alreadyApplied,
@@ -86,7 +96,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   })
   // До появления usage используем верхнюю оценку по байтам UTF-8. Новый чат поможет
   // только тогда, когда данные и последнее сообщение помещаются сами по себе.
-  const baseSize = staticSize + Buffer.byteLength(data)
+  const baseSize = (planner ? plannerSize : staticSize) + Buffer.byteLength(data)
   if (baseSize + Buffer.byteLength(message.text) + 16 > maxContextSize) {
     throw new ModelError('Для этого сообщения слишком велики каталог и память. Сократите их или выберите другой раздел.')
   }
@@ -94,7 +104,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   if (baseSize + historySize > maxContextSize) throw new ContextLimitError()
   signal.throwIfAborted()
   const session = provider.start({
-    instructions, data, history, tools: specs,
+    instructions: planner ? plannerInstructions : instructions, data, history, tools,
     beginRequest: trackModelRequests(pool, message.id),
   })
   let results: ToolResult[] = []
@@ -103,7 +113,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   const failedWrites = new Set<string>()
   let deniedTool: string | undefined
   let feedback: string | undefined
-  let rejected = false
+  let rejected: 'text' | 'confirmation' | undefined
+  let hadFailedWrite = false
   let requiredSection: string | undefined
   let reads = 0
   let writes = 0
@@ -172,6 +183,9 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       if (scope.sectionId && transitions.length) return backToHome()
       const claimsChange = reply.kind === 'saved' || claimsWrite.test(reply.text.replaceAll('*', '').trim())
       if (rejected) {
+        if (rejected === 'text' && !hadFailedWrite && reply.kind === 'answer') {
+          return { kind: 'answer', text: claimsChange ? `Сейчас ничего не изменено.\n${reply.text}` : reply.text }
+        }
         if (!claimsChange && reply.kind === 'clarification' && reply.text.trimEnd().endsWith('?')) {
           return { kind: 'clarification', text: `Не записано. ${reply.text}` }
         }
@@ -180,8 +194,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       if (!claimsChange) return { kind: reply.kind, text: reply.text, ...(transitions.length ? { transitions } : {}) }
       if (replayed) return { kind: 'answer', text: 'Уже применено. Новых изменений нет.' }
       if (i + 1 >= maxSteps) throw new ModelError(notSaved)
-      rejected = true
-      feedback = correctWrite
+      rejected = reply.kind === 'answer' && !hadFailedWrite ? 'text' : 'confirmation'
+      feedback = rejected === 'text' ? clarifyAnswer : correctWrite
       continue
     }
     for (const call of response.calls) {
@@ -196,6 +210,9 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       let step: ChatStep
       let changed = false
       try {
+        if (planner && !tools.some(t => t.name === call.name)) {
+          throw new EngineError('SCOPE_VIOLATION', 'В ежедневнике доступны только записи, память и отмена.')
+        }
         const key = callKey(call)
         const prior = key ? completed.get(key) : undefined
         if (prior) replayed = true
@@ -213,7 +230,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         if (call.name === deniedTool) deniedTool = undefined
         failedWrites.delete(call.name)
         changed = outcome.changed
-        if (changed && (call.name === 'applyPlan' || call.name === 'saveNote') && outcome.result && typeof outcome.result === 'object'
+        if (changed && ['applyPlan', 'saveNote', 'changeEntries'].includes(call.name) && outcome.result && typeof outcome.result === 'object'
           && 'groupId' in outcome.result && typeof outcome.result.groupId === 'string') {
           completed.set(key, outcome.result)
           if (call.name === 'applyPlan') priorGroupIds.push(outcome.result.groupId)
@@ -230,7 +247,10 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
           feedback = 'Не записано. Для фактов верни transitions с дословной частью фразы на каждый раздел. Не повторяй запись.'
         }
         if (error.code === 'SCOPE_VIOLATION') deniedTool = call.name
-        if (write) failedWrites.add(call.name)
+        if (write) {
+          hadFailedWrite = true
+          failedWrites.add(call.name)
+        }
         failures++
         step = { name: call.name, ok: false, result: { error: await toolFailure(pool, call.name, error) } }
       }

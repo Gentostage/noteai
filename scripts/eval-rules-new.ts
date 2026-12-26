@@ -196,7 +196,7 @@ export const newRulesScenarios = [moneyScenario, trainingScenario, readingScenar
       && rules.every(rule => rule.sectionId === section.id && rule.enabled && rule.createdBy === 'ai' && rule.version === 1
         && rule.title.trim() && rule.text.trim() && Array.from(rule.text).length <= 500
         && ruleChanges.some(({ groupId, before, after }) => groupId === sectionCreation.groupId && !before
-          && 'createdBy' in after && after.id === rule.ruleId && after.sectionId === section.id && after.archived === false
+          && 'text' in after && after.id === rule.ruleId && after.sectionId === section.id && after.archived === false
           && after.createdBy === rule.createdBy && after.enabled === rule.enabled
           && after.title === rule.title && after.text === rule.text && after.version === rule.version)),
     'В одной группе журнала с созданием раздела должны быть от одной до трёх учитываемых записей ИИ в памяти этого раздела')

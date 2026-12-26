@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import type { QueryField } from '../../../shared/query'
 import type { EventTable } from '../obligation-query'
 import type { Tx } from '../../db'
@@ -29,7 +29,7 @@ export async function loadComputedSources(tx: Tx, ids: Set<string>) {
     .innerJoin(collections, eq(fields.collectionId, collections.id))
     .innerJoin(sections, eq(collections.sectionId, sections.id))
     .where(and(inArray(fields.collectionId, sourceIds), eq(fields.archived, false),
-      eq(collections.archived, false), eq(sections.archived, false)))
+      eq(collections.archived, false), eq(sections.archived, false), isNull(sections.builtin)))
   for (const { field, collection } of rows) {
     const source = sources.get(collection.id) ?? { meta: collection, fields: new Map<string, Field>() }
     source.fields.set(field.id, field)

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope, ChatTransition } from '../../shared/chat'
@@ -34,7 +34,7 @@ export async function checkedTransitions(pool: Pool, scope: ChatScope, text: str
   }
   if (!drafts.size) return []
   const rows = await db(pool).select({ id: sections.id }).from(sections)
-    .where(and(inArray(sections.id, [...drafts.keys()]), eq(sections.archived, false)))
+    .where(and(inArray(sections.id, [...drafts.keys()]), eq(sections.archived, false), isNull(sections.builtin)))
   const active = new Set(rows.map(s => s.id))
   const result: ChatTransition[] = []
   for (const [sectionId, parts] of drafts) {

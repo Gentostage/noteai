@@ -21,7 +21,7 @@ const props = defineProps<{
   requestedRecordId?: string
 }>()
 
-const emit = defineEmits<{ changed: [], clearSource: [] }>()
+const emit = defineEmits<{ changed: [], clearSource: [], requestedClosed: [] }>()
 const api = useNoteApi()
 const formId = useId()
 const desktopQuery = import.meta.client ? window.matchMedia('(min-width: 768px)') : undefined
@@ -374,6 +374,9 @@ watch([
 }, { immediate: true })
 
 watch([() => props.requestedRecordId, () => props.collection.id], () => { void openRequestedRecord() }, { immediate: true })
+watch(dialog, (current, previous) => {
+  if (!current && previous?.row && previous.row.id === props.requestedRecordId) emit('requestedClosed')
+})
 </script>
 
 <template>

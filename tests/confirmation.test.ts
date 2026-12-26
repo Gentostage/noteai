@@ -226,3 +226,59 @@ it('после одного правила и чтения сообщает то
   expect(JSON.stringify([events, await chat.list()])).not.toContain(promise)
   expect(run).toHaveBeenCalledTimes(3)
 })
+
+it('после чтения даёт объяснить, зачем раньше добавили запись', async () => {
+  const explanation = 'В прошлом ходе я добавил её, чтобы сохранить дату встречи.'
+  const run = vi.fn(async ({ results, feedback }: ModelStep) => {
+    if (feedback) return finish('answer', explanation)
+    if (results.length) return finish('answer', 'Я добавил её, чтобы сохранить дату встречи.')
+    return call('describeCatalog', {})
+  })
+  start(run)
+  const { id } = await chat.send({ clientId: randomUUID(), text: 'Зачем в таблице появилась эта запись?' })
+  const { reply, changes } = await result(id)
+  expect(run).toHaveBeenCalledTimes(3)
+  expect(run.mock.calls[2]?.[0].feedback).toContain('прежнем действии')
+  expect(reply).toMatchObject({ status: 'done', resultKind: 'answer', text: explanation })
+  expect(changes).toEqual([])
+})
+
+it('после «Записал» с видом answer позволяет выполнить настоящую запись', async () => {
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Встречи', ref: 's' },
+    { op: 'createCollection', name: 'Планы', ref: 'c', sectionId: '$s' },
+    { op: 'addField', collectionId: '$c', name: 'Название', type: 'text', ref: 'title' },
+  ], { pool, clientId: randomUUID(), source: 'Тест встречи' })
+  start(async ({ feedback, results }) => {
+    if (feedback) return call('applyPlan', { commands: [{
+      op: 'createRecord', collectionId: refs.c, values: { [refs.title!]: 'Встреча' },
+    }] })
+    return results.length ? finish('saved', 'Встреча записана.') : finish('answer', 'Записал.')
+  })
+  const { id } = await chat.send({ clientId: randomUUID(), text: 'Запиши встречу', sectionId: refs.s })
+  const { reply, changes } = await result(id)
+  expect(reply).toMatchObject({ status: 'done', resultKind: 'saved', text: 'Встреча записана.' })
+  expect(changes).toEqual([{ kind: 'record' }])
+})
+
+it('показывает повторный answer с предупреждением, если текст всё ещё похож на подтверждение', async () => {
+  const run = vi.fn(async ({ feedback }: ModelStep) => finish('answer', feedback ? 'Я добавил встречу.' : 'Записал.'))
+  const events = start(run)
+  const { id } = await chat.send({ clientId: randomUUID(), text: 'Запиши встречу' })
+  const { reply, changes } = await result(id)
+  expect(run).toHaveBeenCalledTimes(2)
+  expect(reply).toMatchObject({ status: 'done', resultKind: 'answer', text: 'Сейчас ничего не изменено.\nЯ добавил встречу.' })
+  expect(events.filter(event => event.type === 'text').map(event => event.delta).join('')).toBe(reply.text)
+  expect(changes).toEqual([])
+})
+
+it('не принимает повторный answer после неудачной попытки выполнить действие при исправлении', async () => {
+  start(async ({ feedback }) => feedback
+    ? call('applyPlan', { commands: [{ op: 'createCollection', sectionId: '$absent', name: 'Планы' }] })
+    : finish('answer', 'Записал.'))
+  const { id } = await chat.send({ clientId: randomUUID(), text: 'Запиши встречу' })
+  const { reply, changes } = await result(id)
+  expect(reply.steps).toMatchObject([{ ok: false }])
+  expect(reply).toMatchObject({ status: 'error', text: expect.stringMatching(/^Не записано/) })
+  expect(changes).toEqual([])
+})
