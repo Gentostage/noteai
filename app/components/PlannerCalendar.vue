@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { fromDate, parseDate, toCalendarDate, today, type CalendarDate } from '@internationalized/date'
 import { entryTitle, type EntryPreview } from '#shared/planner'
-import type { PlannerCalendar, PlannerCalendarItem } from '#shared/planner-calendar'
-import type { UpcomingItem } from '#shared/upcoming'
+import type { PlannerCalendar, PlannerCalendarEntry } from '#shared/planner-calendar'
 import { RequestError } from '~/composables/useNoteApi'
 import { agendaLength, calendarGrid, calendarLocale, calendarPeriod, calendarTime, calendarWeekEnd, calendarWeekStart } from '~/utils/plannerCalendar'
 
@@ -10,7 +9,6 @@ const props = defineProps<{ day: string, timeZone: string, desktop: boolean, rev
 const emit = defineEmits<{
   'update:day': [day: string]
   'open': [id: string]
-  'openEvent': [item: UpcomingItem]
   'changed': []
 }>()
 
@@ -72,14 +70,9 @@ const markedDays = computed(() => {
   return days
 })
 
-function calendarRow(item: PlannerCalendarItem, day: string, nested = false) {
-  if (item.kind === 'event') {
-    const when = item.dateType === 'datetime' ? time.value.format(new Date(item.date)) : ''
-    return { item, id: item.id, title: item.label, context: item.sectionName, when, task: undefined, progress: '', nested }
-  }
-  const entry = item.entry
+function calendarRow(entry: EntryPreview, context: string | null, day: string, nested = false) {
   return {
-    item, id: entry.id, title: entryTitle(entry), context: item.contextLabel, when: calendarPeriod(entry, time.value, day),
+    id: entry.id, title: entryTitle(entry), context, when: calendarPeriod(entry, time.value, day),
     task: entry.done === null ? undefined : entry, nested,
     progress: entry.taskCount ? `${entry.doneCount} из ${entry.taskCount}` : '',
   }
@@ -87,13 +80,13 @@ function calendarRow(item: PlannerCalendarItem, day: string, nested = false) {
 
 const groups = computed(() => {
   const children = Map.groupBy(props.desktop ? snapshot.value?.undatedTasks ?? [] : [], entry => entry.parentId)
-  function displayRows(items: PlannerCalendarItem[], day: string) {
-    return items.flatMap((item) => {
-      const row = calendarRow(item, day)
-      const tasks = item.kind === 'entry' && children.get(row.id)
+  function displayRows(items: PlannerCalendarEntry[], day: string) {
+    return items.flatMap(({ entry, contextLabel }) => {
+      const row = calendarRow(entry, contextLabel, day)
+      const tasks = children.get(row.id)
       if (!tasks) return [row]
       children.delete(row.id)
-      return [row, ...tasks.map(entry => calendarRow({ kind: 'entry', entry, contextLabel: null }, day, true))]
+      return [row, ...tasks.map(task => calendarRow(task, null, day, true))]
     })
   }
   const result = Array.from({ length: agendaLength }, (_, index) => {
@@ -143,9 +136,9 @@ function scheduleClock() {
   const now = Date.now()
   let next = todayDate.value.add({ days: 1 }).toDate(props.timeZone).getTime()
   for (const { items } of snapshot.value?.days ?? []) {
-    for (const item of items) {
-      if (item.kind !== 'entry' || item.entry.done !== false) continue
-      const end = item.entry.endAt ?? item.entry.startAt
+    for (const { entry } of items) {
+      if (entry.done !== false) continue
+      const end = entry.endAt ?? entry.startAt
       if (!end) continue
       const afterDeadline = new Date(end).getTime() + 1
       if (afterDeadline > now) next = Math.min(next, afterDeadline)
@@ -202,11 +195,6 @@ async function load() {
       loading.value = false
     }
   }
-}
-
-function open(item: PlannerCalendarItem) {
-  if (item.kind === 'entry') emit('open', item.entry.id)
-  else emit('openEvent', item)
 }
 
 async function mark(entry: EntryPreview | undefined) {
@@ -320,7 +308,7 @@ onBeforeUnmount(() => {
           {{ group.heading }}
         </h3>
         <ul v-if="group.rows.length" class="divide-y divide-default border-b border-default">
-          <li v-for="row in group.rows" :key="`${row.item.kind}-${row.id}`" class="flex min-w-0 items-start" :class="{ 'ms-7': row.nested }">
+          <li v-for="row in group.rows" :key="row.id" class="flex min-w-0 items-start" :class="{ 'ms-7': row.nested }">
             <UCheckbox
               v-if="row.task" :aria-label="row.title" :model-value="row.task.done === true"
               :aria-disabled="pending.has(row.id) || loading || failed"
@@ -331,11 +319,9 @@ onBeforeUnmount(() => {
               <span class="size-1 rounded-full bg-current" />
             </span>
             <button
-              type="button" :data-testid="row.item.kind === 'entry' ? 'planner-calendar-entry' : 'planner-calendar-event'"
-              :data-entry-id="row.item.kind === 'entry' ? row.id : undefined"
-              :data-record-id="row.item.kind === 'event' ? row.id : undefined"
+              type="button" data-testid="planner-calendar-entry" :data-entry-id="row.id"
               class="flex min-h-11 min-w-0 flex-1 items-baseline justify-between gap-2 rounded-sm py-2.5 text-start text-sm hover:bg-elevated"
-              @click="open(row.item)"
+              @click="emit('open', row.id)"
             >
               <span class="min-w-0 wrap-anywhere">
                 <span :class="row.task?.done ? 'text-muted line-through' : 'text-highlighted'">{{ row.title }}</span>

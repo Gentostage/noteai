@@ -3,17 +3,15 @@ import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { entryTitle } from '../../shared/planner'
-import { plannerCalendarSchema, type PlannerCalendar, type PlannerCalendarItem } from '../../shared/planner-calendar'
+import { plannerCalendarSchema, type PlannerCalendar, type PlannerCalendarEntry } from '../../shared/planner-calendar'
 import type { PlannerUpcomingItem } from '../../shared/upcoming'
 import { withTransaction, type Tx } from '../db'
 import { entries, sections } from '../db/schema'
 import { activeEntry, countedEntries, entryCounts, entryPreviewColumns, entryPreviews } from './entry-read'
 import { parse } from './errors'
-import { eventCatalog } from './obligation-query'
 import { throughNow, type QueryCalendar } from './query/events'
 import { queryCalendar } from './query/filters'
 import { formatDate } from './query/labels'
-import { instantSortKey, readEventsInRange } from './upcoming'
 
 function entryDates(calendar: QueryCalendar) {
   const startDate = sql`coalesce(${entries.startDate}, ${entries.endDate})`
@@ -78,14 +76,8 @@ export async function readPlannerUpcoming(tx: Tx, calendar: QueryCalendar, secti
   })
 }
 
-function itemTime(item: PlannerCalendarItem) {
-  const instant = item.kind === 'entry' ? item.entry.startAt ?? item.entry.endAt
-    : item.dateType === 'datetime' ? item.date : null
-  return instant ? instantSortKey(instant) : ''
-}
-
-function itemId(item: PlannerCalendarItem) {
-  return item.kind === 'entry' ? item.entry.id : item.id
+function entryTime({ entry }: PlannerCalendarEntry) {
+  return entry.startAt ?? entry.endAt ?? ''
 }
 
 export async function plannerCalendar(input: unknown, {
@@ -95,9 +87,6 @@ export async function plannerCalendar(input: unknown, {
   const calendar = queryCalendar(timeZone, now)
   const dates = entryDates(calendar)
   return withTransaction(pool, async (tx) => {
-    const names = new Map((await tx.select({ id: sections.id, name: sections.name }).from(sections)
-      .where(eq(sections.archived, false))).map(section => [section.id, section.name]))
-    const events = await readEventsInRange(tx, await eventCatalog(tx), calendar, range)
     const rows = await readDatedEntries(tx, calendar, dates, sql`
       ((${dates.endDay} >= ${range.from}::date AND ${dates.startDay} <= ${range.to}::date)
       OR (${entries.done} IS FALSE AND ${dates.passed}))
@@ -109,16 +98,7 @@ export async function plannerCalendar(input: unknown, {
       isNotNull(entries.done), isNull(entries.startDate), isNull(entries.startAt),
     )).orderBy(entries.position, entries.id) : []
 
-    const days = new Map<string, PlannerCalendarItem[]>()
-    function add(day: string, item: PlannerCalendarItem) {
-      const items = days.get(day)
-      if (items) items.push(item)
-      else days.set(day, [item])
-    }
-    for (const { day, ...event } of events) {
-      add(day, { kind: 'event', sectionName: names.get(event.sectionId)!, ...event })
-    }
-
+    const days = new Map<string, PlannerCalendarEntry[]>()
     const overdue = rows.filter(row => row.done === false && row.passed)
       .sort((a, b) => a.endDay.localeCompare(b.endDay)
         || (a.endAt ?? a.startAt ?? '').localeCompare(b.endAt ?? b.startAt ?? '') || a.id.localeCompare(b.id))
@@ -126,9 +106,11 @@ export async function plannerCalendar(input: unknown, {
       if (entry.done === false && passed) continue
       let day = startDay < range.from ? range.from : startDay
       const last = endDay > range.to ? range.to : endDay
-      const item = { kind: 'entry', contextLabel, entry } as const
+      const item: PlannerCalendarEntry = { kind: 'entry', contextLabel, entry }
       while (day <= last) {
-        add(day, item)
+        const items = days.get(day)
+        if (items) items.push(item)
+        else days.set(day, [item])
         if (day === last) break
         day = parseDate(day).add({ days: 1 }).toString()
       }
@@ -138,7 +120,7 @@ export async function plannerCalendar(input: unknown, {
       overdue: overdue.map(({ startDay: _startDay, endDay: _endDay, passed: _passed, future: _future, contextLabel, ...entry }) =>
         ({ kind: 'entry', contextLabel, entry })),
       days: [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, items]) => ({
-        date, items: items.sort((a, b) => itemTime(a).localeCompare(itemTime(b)) || itemId(a).localeCompare(itemId(b))),
+        date, items: items.sort((a, b) => entryTime(a).localeCompare(entryTime(b)) || a.entry.id.localeCompare(b.entry.id)),
       })),
     }
   }, 'read')

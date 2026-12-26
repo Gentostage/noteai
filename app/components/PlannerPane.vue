@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { SectionMeta } from '#shared/model'
-import type { UpcomingItem } from '#shared/upcoming'
 import type { EntryDraft } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
 
@@ -14,7 +13,6 @@ defineProps<{
 }>()
 const emit = defineEmits<{
   open: [target: EntryTarget]
-  openEvent: [item: UpcomingItem]
   changed: []
   memory: []
   archive: []
@@ -41,7 +39,7 @@ defineExpose({ focusMenu: () => controls.value?.focusMenu() })
           <template #content="{ item }">
             <PlannerCalendar
               v-if="item.value === 'calendar' && tab === 'calendar'" v-model:day="day" :time-zone="timeZone" :desktop="desktop" :revision="revision"
-              @open="emit('open', { id: $event })" @open-event="emit('openEvent', $event)" @changed="emit('changed')"
+              @open="emit('open', { id: $event })" @changed="emit('changed')"
             />
             <PlannerNotes
               v-if="item.value === 'notes' && tab === 'notes'" :sections="sections" :time-zone="timeZone"

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { eventRecordPreview, tablePreviewFields } from '../app/utils/recordPreview'
 import { applyPlan, changeWidgets, readOverview } from '../server/engine'
 import type { CollectionMeta, FieldMeta, RecordRow } from '../shared/model'
-import { hiddenPreviewFields, selectRecordLabels, transferLabel } from '../shared/record-labels'
+import { calculationFields, hiddenPreviewFields, selectRecordLabels, transferLabel } from '../shared/record-labels'
 import { useTestDatabase } from './database'
 
 const entity = { position: 0, version: 1, archived: false }
@@ -26,7 +26,9 @@ it('определяет служебные столбцы по назначен
       baseline: { valueFieldId: 'recorded', atFieldId: 'recordedAt', operation: 'add' },
     } },
   ]
-  expect([...hiddenPreviewFields({ collections: [collection], fields })].sort()).toEqual(['estimate', 'exclude', 'recorded', 'recordedAt'])
+  const catalog = { collections: [collection], fields }
+  expect([...calculationFields(catalog)].sort()).toEqual(['estimate', 'recorded', 'recordedAt'])
+  expect([...hiddenPreviewFields(catalog)].sort()).toEqual(['estimate', 'exclude', 'recorded', 'recordedAt'])
 })
 
 it('использует различающую подпись и оставляет дату и общую величину в карточке события', () => {

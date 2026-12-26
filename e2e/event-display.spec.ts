@@ -36,7 +36,7 @@ async function seedDisplay(pool: Pool) {
     { op: 'createRecord', collectionId: '$objects', values: { $name: 'Отель', $balance: rub('39500'), $rate: '15' }, ref: 'hotel' },
   ], context(entered))
   await pool.query('update app.change_groups set created_at = $1 where id = $2', [entered.toISOString(), groupId])
-  await applyPlan([
+  const { refs: tracked } = await applyPlan([
     { op: 'trackValue', fieldId: refs.balance!, sourceCollectionId: refs.events!, linkFieldId: refs.object!,
       operation: 'subtract', ref: 'tracked', parts: { names: ['Проценты', 'Основная часть'], rateFieldId: refs.rate!, divisor: '1200', scale: 2 } },
     { op: 'createRecord', collectionId: refs.events!, values: {
@@ -46,16 +46,17 @@ async function seedDisplay(pool: Pool) {
     { op: 'createRecord', collectionId: refs.events!, values: {
       [refs.day!]: '2031-06-17', [refs.from!]: refs.bank!, [refs.to!]: refs.reserve!, [refs.amount!]: rub('-10500'),
     } },
-    { op: 'createRecord', collectionId: refs.events!, excludeFromTotals: true, values: {
+    { op: 'createRecord', collectionId: refs.events!, ref: 'planned', excludeFromTotals: true, values: {
       [refs.day!]: '2031-06-19', [refs.from!]: refs.reserve!, [refs.object!]: refs.hotel!,
       [refs.amount!]: rub('-9400.71'), $trackedEstimate: true,
     } },
   ], context())
-  return refs.section!
+  return { ...refs, ...tracked }
 }
 
 test('события в обзоре, таблице и карточках отделяют план от факта и сохраняют поля записи', async ({ app, page, isMobile }, testInfo) => {
-  const sectionId = await seedDisplay(app.pool)
+  const refs = await seedDisplay(app.pool)
+  const sectionId = refs.section!
   await page.route(app.origin + '/api/query', async (route) => {
     await route.fulfill({ json: await runQuery(route.request().postDataJSON(), { pool: app.pool, now, timeZone }) })
   })
@@ -114,13 +115,28 @@ test('события в обзоре, таблице и карточках от�
   await screenshot('events')
 
   const dialog = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
-  const close = dialog.getByRole('button', { name: 'Закрыть', exact: true })
+  const save = dialog.getByRole('button', { name: 'Сохранить', exact: true })
+  async function captureForm(name: string) {
+    for (const scheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(scheme === 'dark')
+      await screenshot(name + '-' + scheme)
+    }
+  }
   await planned.click()
-  for (const name of ['Проценты', 'Основная часть', 'Остаток, оценка', 'Вне итогов']) {
+  for (const name of ['Проценты', 'Основная часть', 'Вне итогов']) {
     await expect(dialog.getByText(name, { exact: true })).toBeVisible()
   }
-  await close.click()
+  await expect(dialog.getByText('Остаток, оценка', { exact: true })).toHaveCount(0)
+  await captureForm('event-form')
+  await dialog.getByLabel('Сумма', { exact: true }).fill('-9401,71')
+  await save.click()
   await expect(dialog).toBeHidden()
+  const clock = { pool: app.pool, now, timeZone }
+  expect((await runQuery({ collectionId: refs.events, recordIds: [refs.planned], select: [
+    { key: 'amount', field: { fieldId: refs.amount } },
+    { key: 'estimated', field: { fieldId: refs.trackedEstimate } },
+  ] }, clock)).rows).toMatchObject([{ amount: rub('-9401.71'), estimated: true }])
 
   await page.getByRole('tab', { name: 'Расчёты', exact: true }).click()
   await expect(rows).toHaveCount(2)
@@ -132,7 +148,18 @@ test('события в обзоре, таблице и карточках от�
   await screenshot('objects')
 
   await object.click()
-  await expect(dialog.getByText('Остаток, отметка', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('Остаток, на момент', { exact: true })).toBeVisible()
-  await expect(dialog.getByLabel('Остаток, отметка', { exact: true })).toHaveValue('4715')
+  await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue('Сборы')
+  await expect(dialog.getByText('Остаток, отметка', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByText('Остаток, на момент', { exact: true })).toHaveCount(0)
+  await captureForm('object-form')
+  await dialog.getByLabel('Название', { exact: true }).fill('Сборы за оформление')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  await expect(row('Сборы за оформление').getByText('4 515 ₽', { exact: true })).toBeVisible()
+  const { rows: [saved] } = await runQuery({ collectionId: refs.objects, recordIds: [refs.fee], select: [
+    { key: 'value', field: { fieldId: refs.trackedValue } },
+    { key: 'at', field: { fieldId: refs.trackedAt } },
+  ] }, clock)
+  expect(saved?.value).toEqual(rub('4715'))
+  expect(Date.parse(String(saved?.at))).toBe(entered.getTime())
 })

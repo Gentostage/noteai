@@ -1,10 +1,25 @@
-import { sql, type SQL } from 'drizzle-orm'
+import { and, sql, type SQL } from 'drizzle-orm'
 import { selectRecordLabels, transferLabel } from '../../shared/record-labels'
 import { options, type Field } from '../db/schema'
 import { column, currencyColumn, table } from './names'
 import type { EventTable } from './obligation-query'
 import { formatDate } from './query/labels'
 import { baseAlias } from './query/source'
+
+// Настройка свода хранится у владельца, а отметки лежат в таблице-источнике.
+// NULL не является отметкой, в том числе при markerValue: false.
+export function excludeMarkers(catalog: Map<string, EventTable>) {
+  const filters = new Map<string, SQL>()
+  for (const { fields } of catalog.values()) {
+    for (const { computed } of fields.values()) {
+      if (!computed || !('sinceLast' in computed) || !computed.sinceLast) continue
+      const { sourceCollectionId, sinceLast: { markerFieldId, markerValue } } = computed
+      const ordinary = sql`${baseAlias}.${column(markerFieldId)} IS DISTINCT FROM ${markerValue}`
+      filters.set(sourceCollectionId, and(filters.get(sourceCollectionId), ordinary)!)
+    }
+  }
+  return filters
+}
 
 function displayLabel(field: Field, alias: typeof baseAlias, index: number, joins: SQL[]) {
   const value = sql`${alias}.${column(field.id)}`

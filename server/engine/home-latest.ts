@@ -1,11 +1,11 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { formatCell } from '../../shared/format'
 import type { HomeSection } from '../../shared/home'
 import { hiddenPreviewFields } from '../../shared/record-labels'
 import type { Money } from '../../shared/fields'
 import type { Tx } from '../db'
 import type { Field } from '../db/schema'
-import { previewColumns, previewLabels, type PreviewRow } from './event-preview'
+import { excludeMarkers, previewColumns, previewLabels, type PreviewRow } from './event-preview'
 import { column, currencyColumn, table } from './names'
 import type { EventTable } from './obligation-query'
 import { throughNow, type QueryCalendar } from './query/events'
@@ -33,7 +33,7 @@ function fact(field: Field) {
     'amount', ${value}::text, 'currency', ${baseAlias}.${currencyColumn(field.id)}) END`
 }
 
-function recentRows(source: EventTable, facts: Field[], tables: Map<string, EventTable>, calendar: QueryCalendar) {
+function recentRows(source: EventTable, facts: Field[], tables: Map<string, EventTable>, calendar: QueryCalendar, ordinary?: SQL) {
   const { meta, fields } = source
   const date = meta.event?.dateFieldId && fields.get(meta.event.dateFieldId)
   const { cells, joins } = previewColumns(source, tables)
@@ -47,8 +47,9 @@ function recentRows(source: EventTable, facts: Field[], tables: Map<string, Even
       to_char(${baseAlias}.instant AT TIME ZONE ${calendar.timeZone}, 'YYYY-MM-DD') AS "localDate",
       ${cells} AS cells, jsonb_build_array(${sql.join(facts.map(fact), sql`, `)}) AS facts
     FROM (
-      SELECT *, coalesce(${instant}, created_at) AS instant FROM ${table(meta.id)}
-      WHERE NOT deleted ${actual} ORDER BY instant DESC, created_at DESC, id LIMIT 5
+      SELECT *, coalesce(${instant}, created_at) AS instant FROM ${table(meta.id)} AS ${baseAlias}
+      WHERE NOT deleted ${actual} ${ordinary ? sql`AND ${ordinary}` : sql``}
+      ORDER BY instant DESC, created_at DESC, id LIMIT 5
     ) AS ${baseAlias} ${joins}
   `
 }
@@ -56,6 +57,7 @@ function recentRows(source: EventTable, facts: Field[], tables: Map<string, Even
 export async function readLatest(tx: Tx, visible: EventTable[], calendar: QueryCalendar & { page: NonNullable<QueryCalendar['page']> }) {
   const { catalog, tables } = calendar.page
   const hidden = hiddenPreviewFields(catalog)
+  const ordinary = excludeMarkers(tables)
   const targets = new Set(catalog.fields.map(f => f.targetCollectionId))
   const facts = new Map<string, Field[]>()
   const sources = visible.flatMap((source) => {
@@ -63,7 +65,7 @@ export async function readLatest(tx: Tx, visible: EventTable[], calendar: QueryC
     if (meta.event?.obligation || (!meta.event && targets.has(meta.id))) return []
     const selected = measures(source, hidden)
     facts.set(meta.id, selected)
-    return [recentRows(source, selected, tables, calendar)]
+    return [recentRows(source, selected, tables, calendar, ordinary.get(meta.id))]
   })
   const results = new Map<string, HomeSection['latest']>()
   if (!sources.length) return results

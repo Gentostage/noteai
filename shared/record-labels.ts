@@ -44,10 +44,9 @@ export function transferLabel(row: Record<string, CellValue>, transfer?: EventSp
   return from && to ? `${from} → ${to}` : undefined
 }
 
-export function hiddenPreviewFields(catalog: Pick<Catalog, 'collections' | 'fields'>) {
+export function calculationFields(catalog: Pick<Catalog, 'collections' | 'fields'>) {
   const hidden = new Set<string>()
   for (const collection of catalog.collections) {
-    if (collection.excludeFromTotalsFieldId) hidden.add(collection.excludeFromTotalsFieldId)
     const estimate = collection.event?.parts?.estimate
     if (estimate) hidden.add(estimate.flagFieldId)
   }
@@ -56,6 +55,14 @@ export function hiddenPreviewFields(catalog: Pick<Catalog, 'collections' | 'fiel
       hidden.add(computed.baseline.valueFieldId)
       hidden.add(computed.baseline.atFieldId)
     }
+  }
+  return hidden
+}
+
+export function hiddenPreviewFields(catalog: Pick<Catalog, 'collections' | 'fields'>) {
+  const hidden = calculationFields(catalog)
+  for (const collection of catalog.collections) {
+    if (collection.excludeFromTotalsFieldId) hidden.add(collection.excludeFromTotalsFieldId)
   }
   return hidden
 }

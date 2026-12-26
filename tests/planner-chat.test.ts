@@ -51,6 +51,33 @@ it('с Главной пишет сразу, обрабатывает повто
   expect((await findEntries({ query: 'кураторов' }, context())).items).toEqual([])
 })
 
+it('с Главной сохраняет разовый список с галочками и дело на дату без срока удаления', async () => {
+  const list = 'Взять скрепки, бумагу, конверты'
+  const instructions: string[] = []
+  start((input) => {
+    instructions.push(input.instructions)
+    const quick = input.history.at(-1)?.content === list
+    const command = quick
+      ? { op: 'create', quick: true, body: 'Скрепки\nБумага\nКонверты' }
+      : { op: 'create', quick: false, title: 'Проверить крепления', startDate: '2032-04-01', done: false }
+    return { async step({ results }) {
+      return results.length ? finish('saved', quick ? 'Список сохранён.' : 'Записал на завтра, сигнала пока нет.')
+        : call('changeEntries', { commands: [command] })
+    } }
+  })
+  expect((await send(null, list)).status).toBe('done')
+  const reply = await send(null, 'Напомни завтра проверить крепления, сохрани запись без срока удаления')
+  expect(reply).toMatchObject({ status: 'done', steps: [{ ok: true }], outcome: { label: 'Добавлена 1 запись в ежедневнике' } })
+  expect(instructions[0]).toContain('quick:true')
+  expect(instructions[1]).toContain('один create с quick:false, без keep')
+  expect((await findEntries({ list: 'quick', query: 'Скрепки' }, context())).items).toMatchObject([
+    { checkedLines: [], lineCount: 3, expiresAt: expect.any(String) },
+  ])
+  expect((await findEntries({ list: 'tree', query: 'крепления' }, context())).items).toMatchObject([
+    { startDate: '2032-04-01', done: false, expiresAt: null, version: 1 },
+  ])
+})
+
 it('сокращает контекст и отклоняет незаявленные инструменты ежедневника на сервере', async () => {
   const { planner } = await describeCatalog({ pool })
   const { refs } = await applyPlan([

@@ -4,7 +4,7 @@ import type { Pool } from 'pg'
 import { expect, it, vi } from 'vitest'
 import { db } from '../server/db'
 import { chats, collections, widgets } from '../server/db/schema'
-import { applyPlan, changeWidgets, homeReader, listWidgets, readHome, readHomeWidgets, readOverview, undoGroup } from '../server/engine'
+import { applyPlan, changeWidgets, homeReader, listWidgets, readHome, readHomeWidgets, readOverview, runQuery, undoGroup, upcoming } from '../server/engine'
 import { withTemporaryDatabase } from './temp-db'
 
 const timeZone = 'Europe/Moscow'
@@ -142,6 +142,49 @@ it('показывает последнюю наступившую запись,
     const after = await readHome({ ...context(pool), now: midnight })
     expect(after.upcoming).toHaveLength(0)
     expect(after.sections[0]?.latest).toEqual({ date: '2030-07-15', text: 'Запад → Юг −71,21 ₽' })
+  }))
+
+it('пропускает отметки всех действующих сводов до отбора последних и ближайших строк, сохраняя их в таблице', () =>
+  withTemporaryDatabase(async (pool) => {
+    const row = (day: number, title: string, values = {}, ref?: string) => ({
+      op: 'createRecord', collectionId: '$events', ref,
+      values: { $date: '2030-07-' + day, $title: title, $owner: '$item', ...values },
+    })
+    const rollup = (name: string, markerFieldId: string, markerValue: string | boolean) => ({
+      op: 'addComputedField', collectionId: '$owners', ref: name, name,
+      computed: { sourceCollectionId: '$events', linkFieldId: '$owner', aggregate: 'count',
+        sinceLast: { dateFieldId: '$date', partitionFieldId: '$owner', markerFieldId, markerValue } },
+    })
+    const { refs } = await applyPlan([
+      { op: 'createSection', name: 'Наблюдения', ref: 's' },
+      { op: 'createCollection', sectionId: '$s', name: 'Станции', ref: 'owners' },
+      { op: 'createRecord', collectionId: '$owners', ref: 'item', values: {} },
+      { op: 'createCollection', sectionId: '$s', name: 'Замеры', ref: 'events' },
+      { op: 'addField', collectionId: '$events', name: 'Дата', type: 'date', ref: 'date' },
+      { op: 'addField', collectionId: '$events', name: 'Описание', type: 'text', ref: 'title' },
+      { op: 'addField', collectionId: '$events', name: 'Источник', type: 'link', targetCollectionId: '$owners', ref: 'owner' },
+      { op: 'addField', collectionId: '$events', name: 'Назначение', type: 'link', targetCollectionId: '$owners', ref: 'tag' },
+      { op: 'addField', collectionId: '$events', name: 'Промежуточный', type: 'boolean', ref: 'flag' },
+      { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$date', labelFieldId: '$title' } },
+      rollup('Серия', '$tag', '$item'), rollup('Цикл', '$flag', false),
+      row(10, 'Первая отметка'),
+      ...Array.from({ length: 5 }, () => row(12, 'Граница', { $tag: '$item' })),
+      row(13, 'Проверка', { $flag: false }),
+      row(15, 'Обход', { $tag: '$item' }), row(16, 'Пуск', { $flag: false }),
+      row(17, 'Выезд', { $flag: true }, 'next'),
+    ], context(pool))
+    const home = homeReader(pool, timeZone)
+    const page = await home(now)
+    expect(page.sections[0]?.latest).toEqual({ date: '2030-07-10', text: 'Первая отметка' })
+    expect(page.upcoming.map(item => item.id)).toEqual([refs.next])
+    expect((await upcoming({ limit: 1 }, context(pool))).items).toMatchObject([{ id: refs.next }])
+    expect((await runQuery({ collectionId: refs.events }, context(pool))).rows).toHaveLength(10)
+
+    const { groupId } = await applyPlan([{ op: 'archiveField', fieldId: refs.Цикл }], context(pool))
+    expect((await home(now)).sections[0]?.latest?.text).toBe('Проверка')
+    expect((await home(now)).upcoming.map(item => item.label)).toEqual(['Пуск', 'Выезд'])
+    await undoGroup(groupId, context(pool))
+    expect((await home(now)).sections[0]?.latest).toEqual(page.sections[0]?.latest)
   }))
 
 it('изолирует испорченный виджет и ошибку чтения одного раздела в PostgreSQL', () =>

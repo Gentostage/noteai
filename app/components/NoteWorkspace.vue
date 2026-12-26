@@ -3,6 +3,7 @@ import { today } from '@internationalized/date'
 import type { ChatItem, ChatTransition } from '#shared/chat'
 import type { HomePage as HomeSnapshot } from '#shared/home'
 import type { Catalog, Session } from '#shared/model'
+import { calculationFields } from '#shared/record-labels'
 import type { UpcomingItem } from '#shared/upcoming'
 import type { Overview, WidgetCommand, WidgetSource, WidgetView } from '#shared/widgets'
 import type { ChatView } from '~/composables/useNoteChat'
@@ -49,7 +50,6 @@ function focusMenu() {
 const pages = usePlannerPages(sectionId, focusMenu)
 const plannerPage = pages.page
 const plannerRevision = computed(() => notesRevision.value + entryDrafts.revision.value)
-const calendarRecord = shallowRef<{ id: string, opener: Element | null }>()
 const transitionName = ref<string>()
 const overviewTab = 'overview'
 const tabId = ref(overviewTab)
@@ -71,7 +71,11 @@ const tabs = computed(() => [
   ...collections.value.map(c => ({ label: c.name, value: c.id })),
 ])
 const collection = computed(() => collections.value.find(c => c.id === tabId.value))
-const fields = computed(() => catalog.value?.fields.filter(field => field.collectionId === tabId.value))
+const fields = computed(() => {
+  if (!catalog.value || !collection.value) return []
+  const hidden = calculationFields(catalog.value)
+  return catalog.value.fields.filter(field => field.collectionId === tabId.value && !hidden.has(field.id))
+})
 
 const desktop = window.matchMedia('(min-width: 1024px)')
 const homeDesktop = window.matchMedia('(min-width: 760px)')
@@ -145,16 +149,6 @@ function onPopState(event: PopStateEvent) {
       }
       else if (previous?.chat && !page.chat) chat.value?.focusOpen()
       else if (page.view !== previous?.view && !page.entry) notesPane.value?.focusHeading()
-    })
-    return
-  }
-  if (calendarRecord.value && event.state?.noteaiCalendarRecord !== calendarRecord.value.id) {
-    const { opener } = calendarRecord.value
-    calendarRecord.value = undefined
-    if (catalog.value?.planner) openArea(catalog.value.planner.id)
-    void nextTick(() => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
-      else document.querySelector<HTMLElement>('[data-testid="planner-calendar-date"][data-selected="true"]')?.focus()
     })
     return
   }
@@ -309,11 +303,6 @@ function openArea(id: string | null, name?: string) {
     chatOpen.value = false
     if (id === sectionId.value) return
   }
-  if (calendarRecord.value) {
-    const { noteaiCalendarRecord: _record, ...rest } = window.history.state
-    window.history.replaceState(rest, '')
-    calendarRecord.value = undefined
-  }
   transitionName.value = name
   sectionId.value = id
   tabId.value = overviewTab
@@ -359,16 +348,6 @@ function openUpcoming(item: UpcomingItem) {
   openArea(item.sectionId)
   selectTab(item.collectionId)
   requestedRecordId.value = item.id
-}
-
-function openCalendarRecord(item: UpcomingItem) {
-  const opener = document.activeElement
-  openUpcoming(item)
-  calendarRecord.value = { id: item.id, opener }
-  window.history.pushState({ ...window.history.state, noteaiCalendarRecord: item.id }, '')
-}
-function closeCalendarRecord() {
-  if (calendarRecord.value) window.history.back()
 }
 
 async function suggestOverview(text: string) {
@@ -559,10 +538,9 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
               />
               <LazyCollectionRecords
                 v-else-if="collection && collection.id === item.value" ref="records"
-                :collection="collection" :catalog="catalog!" :revision="revision"
+                :collection="collection" :catalog="catalog!" :fields="fields" :revision="revision"
                 :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
                 :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="refresh"
-                @requested-closed="closeCalendarRecord"
               />
             </template>
           </UTabs>
@@ -574,11 +552,11 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
       </div>
     </main>
     <PlannerPane
-      v-if="(isPlanner || calendarRecord) && catalog?.planner" v-show="isPlanner && !memory && !plannerPage" ref="plannerPane"
+      v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage" ref="plannerPane"
       v-model:tab="plannerTab" v-model:day="plannerDay" class="home-data" :inert="!wide && chatOpen"
       :planner="catalog.planner" :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
       :drafts="entryDrafts.drafts.value" :revision="plannerRevision" @changed="plannerChanged" @open="openEntry"
-      @open-event="openCalendarRecord" @memory="openMemory('section')" @archive="openArchive"
+      @memory="openMemory('section')" @archive="openArchive"
     />
     <main
       v-if="memory" class="min-h-0 min-w-0" :class="profileOpen ? 'home-data' : 'section-data'"

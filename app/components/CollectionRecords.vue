@@ -4,7 +4,7 @@ import type { Command } from '#shared/commands'
 import type { FieldValue } from '#shared/fields'
 import { formatCell } from '#shared/format'
 import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow } from '#shared/model'
-import { hiddenPreviewFields, selectRecordLabels, transferLabel } from '#shared/record-labels'
+import { selectRecordLabels, transferLabel } from '#shared/record-labels'
 import type { WidgetSource } from '#shared/widgets'
 import { RequestError } from '~/composables/useNoteApi'
 import { formatRecordReference } from '~/utils/recordLabels'
@@ -13,6 +13,7 @@ import { eventRecordPreview, hasRecordValue, mobilePreviewFields, mobileRecordPr
 const props = defineProps<{
   collection: CollectionMeta
   catalog: Catalog
+  fields: FieldMeta[]
   revision: number
   timeZone: string
   currency: string
@@ -21,7 +22,7 @@ const props = defineProps<{
   requestedRecordId?: string
 }>()
 
-const emit = defineEmits<{ changed: [], clearSource: [], requestedClosed: [] }>()
+const emit = defineEmits<{ changed: [], clearSource: [] }>()
 const api = useNoteApi()
 const formId = useId()
 const desktopQuery = import.meta.client ? window.matchMedia('(min-width: 768px)') : undefined
@@ -35,12 +36,10 @@ const hasMore = ref(false)
 const loading = ref<'replace' | 'append'>()
 const loadError = ref('')
 const openError = ref('')
-const fields = computed(() => props.catalog.fields.filter(field => field.collectionId === props.collection.id))
-const selection = computed(() => fields.value.map(field => ({ key: field.id, field: { fieldId: field.id } })))
-const storedFields = computed(() => fields.value.filter(field => !field.computed))
-const hiddenFields = computed(() => hiddenPreviewFields(props.catalog))
-const visibleFields = computed(() => storedFields.value.filter(field => !hiddenFields.value.has(field.id)))
-const computedFields = computed(() => fields.value.filter(field => field.computed && !hiddenFields.value.has(field.id)))
+const selection = computed(() => props.fields.map(field => ({ key: field.id, field: { fieldId: field.id } })))
+const storedFields = computed(() => props.fields.filter(field => !field.computed))
+const visibleFields = computed(() => storedFields.value.filter(field => field.id !== props.collection.excludeFromTotalsFieldId))
+const computedFields = computed(() => props.fields.filter(field => field.computed))
 const linkedTitles = computed(() => {
   const allFields = new Map(props.catalog.fields.map(field => [field.id, field]))
   return new Map(props.catalog.collections.map(collection => [
@@ -374,9 +373,6 @@ watch([
 }, { immediate: true })
 
 watch([() => props.requestedRecordId, () => props.collection.id], () => { void openRequestedRecord() }, { immediate: true })
-watch(dialog, (current, previous) => {
-  if (!current && previous?.row && previous.row.id === props.requestedRecordId) emit('requestedClosed')
-})
 </script>
 
 <template>

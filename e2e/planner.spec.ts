@@ -44,6 +44,7 @@ async function screenshots(page: Page, screen: string) {
 
 async function seed(pool: Pool) {
   const day = today(timeZone)
+  const eventDay = day.add({ days: 1 }).toString()
   const { refs } = await applyPlan([
     { op: 'createSection', name: 'Театр', ref: 's' },
     { op: 'createCollection', sectionId: '$s', name: 'Сцены', ref: 'c' },
@@ -51,7 +52,7 @@ async function seed(pool: Pool) {
     { op: 'setTitleField', collectionId: '$c', fieldId: '$name' },
     { op: 'addField', collectionId: '$c', name: 'Начало', type: 'datetime', ref: 'at' },
     { op: 'setEvent', collectionId: '$c', event: { dateFieldId: '$at' } },
-    { op: 'createRecord', collectionId: '$c', values: { $at: day.add({ days: 1 }) + 'T19:00:00+03:00', $name: 'Открытый показ' }, ref: 'event' },
+    { op: 'createRecord', collectionId: '$c', values: { $at: eventDay + 'T19:00:00+03:00', $name: 'Открытый показ' }, ref: 'event' },
     { op: 'createSection', name: 'Мастерская', ref: 'other' },
   ], context(pool))
   const result = await changeEntries([
@@ -59,18 +60,18 @@ async function seed(pool: Pool) {
     { op: 'create', title: 'Подготовить премьеру', startDate: day.toString(), done: false, ref: 'show',
       body: 'Сверить **программу** и список гостей.' },
     { op: 'create', title: 'Отпечатать афиши', parentId: '$show', done: true },
-    { op: 'create', title: 'Проверить занавес', parentId: '$show', done: false, startDate: day.add({ days: 1 }).toString() },
+    { op: 'create', title: 'Проверить занавес', parentId: '$show', done: false, startDate: day.add({ days: 2 }).toString() },
     { op: 'create', title: 'Доставить реквизит', parentId: '$show', done: false, startAt: day.add({ days: 2 }) + 'T13:45:00+03:00' },
     { op: 'create', title: 'Схема зала', parentId: '$show', body: 'Сцена и балкон' },
     { op: 'create', title: 'Мастер-класс', labelSectionId: refs.other, startDate: day.add({ days: 3 }).toString(),
       endDate: day.add({ days: 4 }).toString(), ref: 'workshop' },
     { op: 'create', title: 'Идеи', body: 'Эскизы, фоны, свет', ref: 'ideas' },
   ], context(pool))
-  return { ...refs, ...result.refs }
+  return { refs: { ...refs, ...result.refs }, eventDay }
 }
 
-test('Встроенный ежедневник, месяц или неделя, дерево, сроки, исходная запись, фокус и возврат', async ({ app, page, isMobile }) => {
-  const refs = await seed(app.pool)
+test('Ежедневник, дерево, сроки и возврат фокуса. Событие таблицы открывается с Главной', async ({ app, page, isMobile }) => {
+  const { refs, eventDay } = await seed(app.pool)
   await login(page, app)
   const nav = page.getByRole('navigation', { name: 'Разделы', exact: true })
   await expect(nav.getByRole('button').nth(1)).toHaveAccessibleName('Ежедневник')
@@ -86,6 +87,11 @@ test('Встроенный ежедневник, месяц или неделя,
   await expect(title(page)).toHaveValue('Подготовить премьеру')
   await button(editor(page), 'Главная').click()
   await expect(homeRow).toBeFocused()
+  await homeEvent.press('Enter')
+  const record = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
+  await expect(record.getByRole('textbox', { name: 'Название' })).toHaveValue('Открытый показ')
+  await page.keyboard.press('Escape')
+  await expect(record).toBeHidden()
 
   await planner(page).click()
   await page.getByTestId('section-menu').click()
@@ -108,9 +114,7 @@ test('Встроенный ежедневник, месяц или неделя,
       && (index % 7 === 0 || cell.left >= cells[index - 1]!.right - 0.1))
   })).toBe(true)
   await expect(page.getByTestId('planner-calendar-overdue')).toContainText('Получить пропуск')
-  const event = page.getByTestId('planner-calendar-event')
-  await expect(event).toContainText('Открытый показ')
-  await expect(event).toContainText('Театр')
+  await expect(page.getByTestId('planner-calendar-agenda')).not.toContainText('Открытый показ')
   const show = page.getByTestId('planner-calendar-entry').and(page.locator(`[data-entry-id="${refs.show}"]`))
   await expect(show).toContainText('1 из 3')
   await expect(page.getByTestId('planner-calendar-entry').filter({ hasText: 'Отпечатать афиши' })).toHaveCount(isMobile ? 0 : 1)
@@ -120,19 +124,15 @@ test('Встроенный ежедневник, месяц или неделя,
   await screenshots(page, 'calendar')
   const current = await selected.getAttribute('data-date')
   await selected.press('ArrowRight')
-  await expect(selected).not.toHaveAttribute('data-date', current!)
+  await expect(selected).toHaveAttribute('data-date', eventDay)
+  await expect(selected).toHaveAttribute('data-has-items', 'false')
+  await expect(page.getByTestId('planner-calendar-agenda-day').and(page.locator(`[data-date="${eventDay}"]`))).toContainText('Нет записей')
   await selected.press('ArrowLeft')
   await expect(selected).toHaveAttribute('data-date', current!)
   await page.getByTestId('planner-calendar-next').click()
   await expect(selected).not.toHaveAttribute('data-date', current!)
   await button(page, 'Сегодня').click()
   await expect(selected).toHaveAttribute('data-date', current!)
-  await event.press('Enter')
-  await expect(page.getByRole('dialog')).toBeVisible()
-  await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Название' })).toHaveValue('Открытый показ')
-  await page.goBack()
-  await expect(show).toBeVisible()
-  await expect(event).toBeFocused()
   await show.press('Enter')
   await expect(editor(page).locator('strong')).toHaveText('программу')
   await expect(editor(page).getByRole('heading', { name: 'Подзаписи, 1 из 3' })).toBeVisible()

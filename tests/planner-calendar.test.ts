@@ -1,19 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { expect, it } from 'vitest'
-import type { PlannerCalendarItem } from '../shared/planner-calendar'
+import type { PlannerCalendarEntry } from '../shared/planner-calendar'
 import { db } from '../server/db'
-import { chats, entries } from '../server/db/schema'
+import { entries } from '../server/db/schema'
 import { applyPlan, changeEntries } from '../server/engine'
 import { homeReader } from '../server/engine/home'
 import { plannerCalendar } from '../server/engine/planner-calendar'
-import { upcoming } from '../server/engine/upcoming'
 import { withTemporaryDatabase } from './temp-db'
 
 const timeZone = 'Europe/Moscow'
 const now = new Date('2030-07-14T20:59:59Z')
 const context = (pool: Pool) => ({ pool, timeZone, now, source: 'Тест ежедневника', clientId: randomUUID() })
-const itemId = (item: PlannerCalendarItem) => item.kind === 'entry' ? item.entry.id : item.id
+const itemId = (item: PlannerCalendarEntry) => item.entry.id
 
 it('показывает каждый местный день периода, метку, родителя и состояние прямых подзаписей', () =>
   withTemporaryDatabase(async (pool) => {
@@ -73,7 +72,7 @@ it('показывает под периодом прямые дела без с
     expect(result.days.map(day => day.items.length)).toEqual([1, 1, 1, 2])
   }))
 
-it('читает прошлые события по ролям с исходными ID и показывает обязательство без отдельных исполнений', () =>
+it('показывает будущее событие и обязательство из таблиц только в «Ближайшем» на Главной', () =>
   withTemporaryDatabase(async (pool) => {
     const ctx = context(pool)
     const { refs } = await applyPlan([
@@ -93,33 +92,15 @@ it('читает прошлые события по ролям с исходны
       { op: 'createRecord', collectionId: '$shipments', values: { $time: '2030-07-14T21:00:00Z', $quantity: 2, $orderLink: '$order' }, ref: 'reserved' },
       { op: 'createRecord', collectionId: '$shipments', values: { $time: '2030-07-14T20:00:00Z', $quantity: 1 }, ref: 'past' },
       { op: 'createRecord', collectionId: '$shipments', values: { $time: '2030-07-14T21:00:00Z', $quantity: 1 }, ref: 'future' },
-      { op: 'createSection', name: 'Репетиции', ref: 'music' },
-      { op: 'createCollection', sectionId: '$music', name: 'Встречи', ref: 'meetings' },
-      { op: 'addField', collectionId: '$meetings', name: 'Дата', type: 'date', ref: 'day' },
-      { op: 'setEvent', collectionId: '$meetings', event: { dateFieldId: '$day' } },
-      { op: 'createRecord', collectionId: '$meetings', values: { $day: '2030-07-15' }, ref: 'meeting' },
     ], ctx)
 
-    const range = { from: '2030-07-14', to: '2030-07-15' }
-    const { days, overdue } = await plannerCalendar(range, ctx)
-    expect(overdue).toEqual([])
-    expect(days).toMatchObject([
-      { date: '2030-07-14', items: [
-        { kind: 'event', id: refs.order, sectionId: refs.workshop, collectionId: refs.orders, sectionName: 'Мастерская', done: '1', reserved: '2' },
-        { kind: 'event', id: refs.past, sectionId: refs.workshop, collectionId: refs.shipments, sectionName: 'Мастерская' },
-      ] },
-      { date: '2030-07-15', items: [
-        { kind: 'event', id: refs.meeting, sectionId: refs.music, collectionId: refs.meetings, sectionName: 'Репетиции' },
-        { kind: 'event', id: refs.future, collectionId: refs.shipments },
-      ] },
+    const calendar = await plannerCalendar({ from: '2030-07-14', to: '2030-07-15' }, ctx)
+    expect(calendar).toEqual({ overdue: [], days: [], undatedTasks: [] })
+    const home = await homeReader(pool, timeZone)(now)
+    expect(home.upcoming).toMatchObject([
+      { id: refs.order, sectionId: refs.workshop, collectionId: refs.orders, status: 'open', done: '1', reserved: '2' },
+      { id: refs.future, sectionId: refs.workshop, collectionId: refs.shipments, status: 'upcoming' },
     ])
-    const after = await plannerCalendar(range, { ...ctx, now: new Date('2030-07-14T21:00:00Z') })
-    expect(after.days[0]!.items[0]).toMatchObject({ id: refs.order, status: 'completed', done: '3', reserved: '0' })
-
-    const [chat] = await db(pool).insert(chats).values({ sectionId: refs.music, title: 'Тест области чата' }).returning()
-    const scoped = await upcoming({}, { ...ctx, scope: { chatId: chat!.id, sectionId: refs.music! } })
-    expect(scoped.items.map(item => item.id)).toEqual([refs.meeting])
-    expect(scoped.items[0]).not.toHaveProperty('day')
   }))
 
 it('на Главной показывает дату записи один раз и обновляет её на границах времени, срока и дня', () =>

@@ -438,10 +438,17 @@ it('ежедневник через HTTP сохраняет длинный Markd
     expect(roots.items[0]).toMatchObject({ childCount: 1, id: result.refs.a })
     const found = await request('planner/entries?query=' + encodeURIComponent('рисунок'))
     expect(found.items).toMatchObject([{ id: result.refs.b }])
+    await request('plan', { clientId: randomUUID(), commands: [
+      { op: 'createSection', name: 'Экскурсии', ref: 'section' },
+      { op: 'createCollection', sectionId: '$section', name: 'Поездки', ref: 'trips' },
+      { op: 'addField', collectionId: '$trips', name: 'Дата', type: 'date', ref: 'day' },
+      { op: 'setEvent', collectionId: '$trips', event: { dateFieldId: '$day' } },
+      { op: 'createRecord', collectionId: '$trips', values: { $day: '2034-05-04' } },
+    ] })
     const calendar = await request('planner/calendar?from=2034-05-01&to=2034-05-31')
-    expect(calendar.days).toContainEqual(expect.objectContaining({ date: '2034-05-04', items: expect.arrayContaining([
-      expect.objectContaining({ kind: 'entry', entry: expect.objectContaining({ id: result.refs.b }) }),
-    ]) }))
+    expect(calendar.days).toMatchObject([
+      { date: '2034-05-04', items: [{ kind: 'entry', entry: { id: result.refs.b } }] },
+    ])
     await request('planner/calendar?from=2034-05-01&to=2020-05-31', undefined, 400)
     await request('planner/entries', { clientId: randomUUID(), commands: [{ op: 'update', id: result.refs.a, expectedVersion: 2, title: 'Смена' }] }, 409)
     await request('undo', { clientId: randomUUID(), groupId: result.groupId })
