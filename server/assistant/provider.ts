@@ -1,0 +1,55 @@
+import { z } from 'zod'
+import { replyKinds } from '../../shared/chat'
+
+export const replySchema = z.strictObject({
+  kind: z.enum(replyKinds), text: z.string(),
+  transitions: z.array(z.strictObject({ sectionId: z.string().nullable(), draft: z.string() })).optional(),
+})
+export type ModelReply = z.infer<typeof replySchema>
+
+export type ToolSpec = { name: string, description: string, parameters: Record<string, unknown> }
+export type ToolCall = { id: string, name: string, arguments: string }
+export type ToolResult = { id: string, output: string }
+
+export type ModelTokens = { input: number, cached: number, written: number, output: number, reasoning: number }
+export type ModelUsage = ModelTokens & { written30m: number, written12h: number }
+export type FinishModelRequest = (result: {
+  outcome: 'success' | 'error'
+  durationMs: number
+  usage?: ModelUsage
+}) => Promise<void>
+
+export type ModelInput = {
+  instructions: string
+  data: string
+  history: { role: 'user' | 'assistant', content: string }[]
+  tools: ToolSpec[]
+  beginRequest?: (request: { model: string, startedAt: Date }) => Promise<FinishModelRequest>
+}
+
+export type ModelStep = {
+  results: ToolResult[]
+  feedback?: string
+  signal: AbortSignal
+  maxOutputTokens: number
+  /** Непроверенные фрагменты потока нужны только для ограничения размера. */
+  onText: (delta: string) => void
+}
+
+export interface ModelProvider {
+  start(input: ModelInput): {
+    step(request: ModelStep): Promise<{ reply?: ModelReply, calls: ToolCall[] }>
+  }
+}
+
+/** Только безопасные сообщения для пользователя. Ответ и исключения SDK остаются внутри адаптера. */
+export class ModelError extends Error {}
+
+export class ContextLimitError extends ModelError {
+  constructor() {
+    super('Достигнут предел размера чата. Начните новый чат и повторите запрос. История сохранена.')
+  }
+}
+
+// Запас до тарифа Long на служебные токены, формат ответа и инструменты.
+export const maxContextSize = 224_000

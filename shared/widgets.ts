@@ -1,0 +1,199 @@
+import { z } from 'zod'
+import { chartTypes } from './charts'
+import type { QueryResult } from './model'
+import type { TimeBoundary } from './events'
+import { querySchema, type Query } from './query'
+
+export const widgetSizes = ['small', 'medium', 'wide', 'full'] as const
+export const widgetBackgrounds = ['surface', 'blue', 'ink', 'green', 'plum', 'ocean', 'forest', 'sunset'] as const
+export const widgetPatterns = ['none', 'waves', 'dots', 'rings'] as const
+export const widgetAccents = ['blue', 'green', 'amber', 'violet'] as const
+export const widgetIcons = ['card', 'wallet', 'activity', 'dumbbell', 'book', 'car', 'heart', 'moon', 'star', 'calendar', 'clock', 'target'] as const
+export const widgetTemplates = ['card', 'number', 'progress', 'chart', 'list'] as const
+export type WidgetSize = typeof widgetSizes[number]
+export type WidgetStyle = {
+  size: WidgetSize
+  background: typeof widgetBackgrounds[number]
+  pattern: typeof widgetPatterns[number]
+  accent: typeof widgetAccents[number]
+}
+export type WidgetBlock = { id: string } & (
+  | { kind: 'stack' | 'row' | 'columns', children: WidgetBlock[], gap?: 'none' | 'xs' | 'sm' | 'md' | 'lg', align?: 'top' | 'bottom' | 'between' }
+  | { kind: 'title' | 'caption', text?: string, slot?: string }
+  | { kind: 'value', slot: string, size?: 'md' | 'lg' | 'xl' }
+  | { kind: 'pair', label: string, slot: string }
+  | { kind: 'progress' | 'dots', slot: string, limit: string }
+  | { kind: 'sparkline', slot: string }
+  | { kind: 'list', slot: string }
+  | { kind: 'chart', slot: string, chartType: typeof chartTypes[number] }
+  | { kind: 'icon', name: typeof widgetIcons[number] }
+)
+export type WidgetBinding =
+  | { kind: 'record', collectionId: string, recordId: string, fieldId?: string }
+  | { kind: 'query', query: Query, key?: string }
+
+export type WidgetLayout = { style: WidgetStyle, root: WidgetBlock }
+export type WidgetMeta = WidgetLayout & {
+  id: string
+  title: string
+  sectionId: string
+  version: number
+  position: number
+  homePosition?: number | null
+  pinned: boolean
+  bindings: Record<string, WidgetBinding>
+  automatic?: boolean
+}
+export type WidgetSource = Pick<Query, 'collectionId' | 'filters' | 'sinceLast' | 'recordIds' | 'excludeMarked' | 'timeline' | 'movements'>
+export type WidgetView = WidgetMeta & {
+  listLabels?: Record<string, string>
+  listDirections?: Record<string, string>
+  data: Record<string, QueryResult>
+  sources: Record<string, WidgetSource>
+  errors: Record<string, string>
+}
+export type Overview = TimeBoundary & { items: WidgetView[] }
+
+export function orderWidgetsForHome<T extends WidgetMeta>(items: readonly T[]): T[] {
+  return items.toSorted((a, b) => (a.homePosition ?? a.position) - (b.homePosition ?? b.position)
+    || a.id.localeCompare(b.id))
+}
+
+export function widgetsForHome<T extends WidgetMeta>(items: readonly T[]): T[] {
+  const pinned = items.filter(item => item.pinned)
+  return pinned.length ? orderWidgetsForHome(pinned) : orderWidgetsForHome(items).slice(0, 2)
+}
+
+const uuid = z.uuid().toLowerCase()
+const name = z.string().trim().min(1).max(200)
+const text = z.string().trim().min(1).max(120)
+const key = z.string().regex(/^[\p{L}][\p{L}\p{N}_-]{0,39}$/u, 'Нужен короткий идентификатор без пробелов')
+  .refine(k => !['constructor', 'prototype'].includes(k), 'Зарезервированный идентификатор')
+const gap = z.enum(['none', 'xs', 'sm', 'md', 'lg'])
+const align = z.enum(['top', 'bottom', 'between'])
+const numberSize = z.enum(['md', 'lg', 'xl'])
+const widgetStyle = z.strictObject({
+  size: z.enum(widgetSizes),
+  background: z.enum(widgetBackgrounds),
+  pattern: z.enum(widgetPatterns),
+  accent: z.enum(widgetAccents),
+})
+
+export const widgetLimits = { small: 6, medium: 12, wide: 16, full: 20 } as const
+const depthLimit = 4
+
+// Сначала ограничиваем объём входа. Одного superRefine после рекурсивного
+// разбора недостаточно: стек может переполниться ещё во время парсинга.
+const boundedTree = z.unknown().superRefine((root, ctx) => {
+  const queue = [{ node: root, level: 1 }]
+  for (const { node, level } of queue) {
+    if (level > depthLimit) {
+      ctx.addIssue({ code: 'custom', message: 'Допускается не больше 4 уровней вложенности блоков.' })
+      return
+    }
+    if (!node || typeof node !== 'object' || !('children' in node) || !Array.isArray(node.children)) continue
+    if (queue.length + node.children.length > widgetLimits.full) {
+      ctx.addIssue({ code: 'custom', message: 'Виджет вмещает до 20 блоков. Разделите его на два.' })
+      return
+    }
+    for (const child of node.children) queue.push({ node: child, level: level + 1 })
+  }
+})
+const block: z.ZodType<WidgetBlock> = z.discriminatedUnion('kind', [
+  z.strictObject({
+    id: key, kind: z.enum(['stack', 'row', 'columns']), children: z.array(z.lazy(() => block)).min(1),
+    gap: gap.optional(), align: align.optional(),
+  }),
+  z.strictObject({ id: key, kind: z.enum(['title', 'caption']), text: text.optional(), slot: key.optional() }),
+  z.strictObject({ id: key, kind: z.literal('value'), slot: key, size: numberSize.optional() }),
+  z.strictObject({ id: key, kind: z.literal('pair'), label: text, slot: key }),
+  z.strictObject({ id: key, kind: z.enum(['progress', 'dots']), slot: key, limit: key }),
+  z.strictObject({ id: key, kind: z.enum(['sparkline', 'list']), slot: key }),
+  z.strictObject({ id: key, kind: z.literal('chart'), slot: key, chartType: z.enum(chartTypes) }),
+  z.strictObject({ id: key, kind: z.literal('icon'), name: z.enum(widgetIcons) }),
+])
+export const widgetBlockSchema = boundedTree.pipe(block)
+const binding = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('record'), collectionId: uuid, recordId: uuid, fieldId: uuid.optional() }),
+  z.strictObject({ kind: z.literal('query'), query: querySchema, key: z.string().trim().min(1).max(100).optional() }),
+])
+const bindings = z.record(key, binding)
+  .refine(obj => Object.keys(obj).length <= 16, 'Допускается до 16 источников в одном виджете.')
+
+export function widgetBlocks(root: WidgetBlock): WidgetBlock[] {
+  return [root, ...('children' in root ? root.children.flatMap(widgetBlocks) : [])]
+}
+
+export function widgetSlots(root: WidgetBlock) {
+  const slots = new Set<string>()
+  for (const b of widgetBlocks(root)) {
+    if ('slot' in b && b.slot) slots.add(b.slot)
+    if ('limit' in b) slots.add(b.limit)
+  }
+  return slots
+}
+
+export const widgetDefinitionSchema = z.strictObject({ root: widgetBlockSchema, style: widgetStyle, bindings })
+  .superRefine(({ root, style, bindings }, ctx) => {
+    const fail = (message: string) => ctx.addIssue({ code: 'custom', message })
+    const blocks = widgetBlocks(root)
+    const limit = widgetLimits[style.size]
+    if (blocks.length > limit) fail(`В размере ${style.size} помещается ${limit} блоков. Увеличьте размер или удалите лишнее.`)
+    const ids = new Set<string>()
+    function check(b: WidgetBlock, narrow: boolean) {
+      if (ids.has(b.id)) fail(`Повторяется ID блока «${b.id}». Задайте разные ID.`)
+      ids.add(b.id)
+      if (b.kind === 'caption' && !b.text && !b.slot) fail('Для подписи укажите текст или источник данных.')
+      if (b.kind === 'columns' && b.children.length !== 2) fail('У двух колонок должно быть ровно два дочерних блока.')
+      if (b.kind === 'row' && b.children.length > 3) fail('В ряду помещается до трёх блоков.')
+      if (b.kind === 'chart' && (narrow || style.background !== 'surface' || style.pattern !== 'none')) {
+        fail('Для полного графика нужен нейтральный фон surface без узора и отдельная строка. В колонке используйте sparkline.')
+      }
+      if (narrow && (b.kind === 'list' || b.kind === 'columns' || (b.kind === 'value' && b.size === 'xl'))) {
+        fail(`Блоку «${b.id}» нужна отдельная строка. Поместите его в stack или уменьшите число.`)
+      }
+      if ('children' in b) for (const child of b.children) check(child, narrow || b.kind !== 'stack')
+    }
+    check(root, false)
+    if (blocks.filter(b => b.kind === 'list' || b.kind === 'chart').length > 1) fail('Поместите каждый список и полный график в свой виджет.')
+    const slots = widgetSlots(root)
+    if (!slots.size || !blocks.some(b => 'slot' in b && b.slot && b.kind !== 'title' && b.kind !== 'caption')) {
+      fail('Добавьте содержимое с данными, например value, list или chart.')
+    }
+    for (const slot of slots) if (!Object.hasOwn(bindings, slot)) fail(`Добавьте источник bindings.${slot}.`)
+    for (const slot of Object.keys(bindings)) if (!slots.has(slot)) fail(`Источник «${slot}» не используется. Удалите его или добавьте блок.`)
+  })
+
+const patch = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('set'), id: key, props: z.strictObject({
+    gap, align, size: numberSize, name: z.enum(widgetIcons), text, label: text, slot: key, limit: key, chartType: z.enum(chartTypes),
+  }).partial() }),
+  z.strictObject({ op: z.literal('insert'), parentId: key, block: widgetBlockSchema, beforeId: key.optional() }),
+  z.strictObject({ op: z.literal('remove'), id: key }),
+  z.strictObject({ op: z.literal('swap'), id: key, withId: key }),
+  z.strictObject({ op: z.literal('move'), id: key, parentId: key, beforeId: key.optional() }),
+  z.strictObject({ op: z.literal('replace'), id: key, block: widgetBlockSchema }),
+])
+export type WidgetPatch = z.infer<typeof patch>
+const target = { sectionId: uuid, widgetId: uuid, expectedVersion: z.int().nonnegative() }
+export const widgetCommandSchema = z.discriminatedUnion('op', [
+  z.strictObject({
+    op: z.literal('create'), sectionId: uuid, title: name, bindings, root: widgetBlockSchema.optional(),
+    template: z.union([z.enum(widgetTemplates), uuid]).optional(), chartType: z.enum(chartTypes).optional(),
+    style: widgetStyle.partial().optional(),
+  }),
+  z.strictObject({
+    op: z.literal('edit'), ...target, title: name.optional(), style: widgetStyle.partial().optional(),
+    bindings: bindings.optional(), patches: z.array(patch).max(16).optional(),
+  }),
+  z.strictObject({ op: z.literal('move'), ...target, beforeId: uuid.nullable() }),
+  z.strictObject({ op: z.literal('moveHome'), ...target, beforeId: uuid.nullable() }),
+  z.strictObject({ op: z.literal('resize'), ...target, size: z.enum(widgetSizes) }),
+  z.strictObject({ op: z.literal('remove'), ...target }),
+  z.strictObject({ op: z.literal('pin'), ...target, pinned: z.boolean() }),
+  z.strictObject({ op: z.literal('saveTemplate'), ...target, name }),
+  z.strictObject({ op: z.literal('copy'), ...target, title: name, recordId: uuid }),
+])
+export const widgetPlanSchema = z.array(widgetCommandSchema).min(1).max(12)
+export type WidgetCommand = z.infer<typeof widgetCommandSchema>
+export type WidgetPlan = z.infer<typeof widgetPlanSchema>

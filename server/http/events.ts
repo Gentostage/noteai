@@ -1,0 +1,53 @@
+import { setResponseHeaders, type H3Event } from 'h3'
+import type { Pool } from 'pg'
+import type { Chat } from '../assistant/chat'
+import { authenticate } from '../auth'
+import { HttpError } from './errors'
+
+export function eventStreams(pool: Pool, chat: Chat) {
+  const clients = new Map<H3Event, string | null>()
+  let closed = false
+  function disconnect(tokenHash?: string | null) {
+    for (const [event, hash] of clients) {
+      if (tokenHash === undefined || hash === tokenHash) event.node.res.end()
+    }
+  }
+
+  function connect(event: H3Event, tokenHash: string | null) {
+    if (closed) throw new HttpError(503, 'BUSY', 'Сервер завершает работу.')
+    const { res } = event.node
+    if (res.destroyed) return
+    setResponseHeaders(event, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-store, no-transform',
+      'x-accel-buffering': 'no',
+    })
+    clients.set(event, tokenHash)
+    res.write('event: ready\ndata: {}\n\n')
+    const unsubscribe = chat.subscribe((update) => {
+      if (res.writableEnded) return
+      if (res.writableLength > 256 * 1024) return res.end()
+      res.write(`event: ${update.type}\ndata: ${JSON.stringify(update)}\n\n`)
+    })
+    const timer = setInterval(async () => {
+      try {
+        await authenticate(pool, event)
+        if (!res.writableEnded) res.write(': heartbeat\n\n')
+      }
+      catch { res.end() }
+    }, 15000)
+    return new Promise<void>((resolve) => {
+      res.once('close', () => {
+        clearInterval(timer)
+        clients.delete(event)
+        unsubscribe()
+        resolve()
+      })
+    })
+  }
+  function close() {
+    closed = true
+    disconnect()
+  }
+  return { connect, disconnect, close }
+}

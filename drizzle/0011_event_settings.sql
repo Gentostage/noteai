@@ -1,0 +1,1 @@
+ALTER TABLE "app"."collections" ADD COLUMN "event" jsonb;

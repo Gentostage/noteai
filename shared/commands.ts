@@ -1,0 +1,112 @@
+import { z } from 'zod'
+import { aggregateSchema, arithmeticOp, decimalSchema, fieldTypeSchema, moneySchema, valueSchema } from './fields'
+import { queryFilter, sinceLastSchema } from './query'
+import { eventSchema, timelineSchema } from './events'
+import { ruleTextSchema, ruleTitleSchema } from './rules'
+
+const name = z.string().trim().min(1).max(200)
+const ref = z.string().regex(/^[\p{L}][\p{L}\p{N}_-]{0,62}$/u)
+const id = z.union([z.uuid(), z.string().startsWith('$').refine(v => ref.safeParse(v.slice(1)).success)])
+const values = z.record(id, valueSchema)
+const expectedVersion = z.int().positive().optional()
+const create = { ref: ref.optional(), name }
+const pair = { relationId: id, sourceId: id, targetId: id }
+
+const rollupSchema = z.strictObject({
+  sourceCollectionId: id,
+  linkFieldId: id,
+  aggregate: aggregateSchema,
+  fieldId: id.optional(),
+  timeline: timelineSchema.optional(),
+  movements: z.boolean().optional(),
+  magnitude: z.boolean().optional(),
+  zeroFieldId: id.optional(),
+  excludeMarked: z.boolean().optional(),
+  filters: z.array(queryFilter(id)).default([]),
+  sinceLast: sinceLastSchema(id).optional(),
+})
+const arithmeticSchema = z.strictObject({ op: arithmeticOp, leftFieldId: id, rightFieldId: id })
+const computedSchema = z.union([rollupSchema, arithmeticSchema])
+// Привязка отметки создаётся только через trackValue.
+export type RollupField = z.infer<typeof rollupSchema> & {
+  baseline?: { valueFieldId: string, atFieldId: string, operation: 'add' | 'subtract' }
+}
+export type ArithmeticField = z.infer<typeof arithmeticSchema>
+export type ComputedField = RollupField | ArithmeticField
+
+export const commandSchema = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('createSection'), ...create }),
+  z.strictObject({ op: z.literal('rememberRule'), sectionId: id.nullable(), title: ruleTitleSchema, text: ruleTextSchema, ref: ref.optional() }),
+  z.strictObject({ op: z.literal('renameSection'), sectionId: id, name }),
+  z.strictObject({ op: z.literal('archiveSection'), sectionId: id }),
+  z.strictObject({ op: z.literal('setSectionHome'), sectionId: id, hidden: z.boolean(), expectedVersion }),
+  z.strictObject({ op: z.literal('moveSection'), sectionId: id, beforeId: id.nullable(), expectedVersion }),
+  z.strictObject({ op: z.literal('createCollection'), sectionId: id, ...create }),
+  z.strictObject({ op: z.literal('renameCollection'), collectionId: id, name }),
+  z.strictObject({ op: z.literal('setTitleField'), collectionId: id, fieldId: id.nullable() }),
+  z.strictObject({ op: z.literal('setExclusionField'), collectionId: id, fieldId: id.nullable() }),
+  z.strictObject({ op: z.literal('setEvent'), collectionId: id, event: eventSchema(id).nullable() }),
+  z.strictObject({ op: z.literal('setRollupScope'), fieldId: id, timeline: timelineSchema, movements: z.boolean().optional() }),
+  z.strictObject({ op: z.literal('archiveCollection'), collectionId: id }),
+  z.strictObject({
+    op: z.literal('addField'), collectionId: id, ...create, type: fieldTypeSchema,
+    unit: z.string().trim().min(1).max(64).optional(),
+    aggregates: z.array(aggregateSchema).max(aggregateSchema.options.length).optional(),
+    targetCollectionId: id.optional(),
+  }),
+  z.strictObject({ op: z.literal('addComputedField'), collectionId: id, ...create, computed: computedSchema }),
+  z.strictObject({
+    op: z.literal('convertToComputed'), fieldId: id,
+    computed: arithmeticSchema.extend({ op: z.enum(['add', 'subtract']) }),
+  }),
+  z.strictObject({ op: z.literal('renameField'), fieldId: id, name }),
+  z.strictObject({ op: z.literal('archiveField'), fieldId: id }),
+  z.strictObject({ op: z.literal('addOption'), fieldId: id, ...create }),
+  z.strictObject({ op: z.literal('renameOption'), optionId: id, name }),
+  z.strictObject({ op: z.literal('archiveOption'), optionId: id }),
+  z.strictObject({ op: z.literal('createRelation'), sourceCollectionId: id, targetCollectionId: id, ...create }),
+  z.strictObject({ op: z.literal('renameRelation'), relationId: id, name }),
+  z.strictObject({ op: z.literal('archiveRelation'), relationId: id }),
+  z.strictObject({ op: z.literal('linkRecords'), ...pair }),
+  z.strictObject({ op: z.literal('unlinkRecords'), ...pair }),
+  z.strictObject({
+    op: z.literal('allocate'), collectionId: id, sourceId: id,
+    targets: z.array(z.strictObject({ recordId: id, values: values.optional(), ref: ref.optional() })).min(1).max(100),
+  }),
+  z.strictObject({
+    op: z.literal('fulfill'), collectionId: id, recordId: id, expectedVersion,
+    date: z.union([z.iso.date(), z.iso.datetime({ offset: true })]).optional(),
+    amount: z.union([z.int32(), decimalSchema, moneySchema]).optional(),
+    values: values.optional(), remainderValues: values.optional(),
+  }),
+  z.strictObject({
+    op: z.literal('trackValue'), fieldId: id, sourceCollectionId: id, linkFieldId: id,
+    dateFieldId: id.optional(), valueFieldId: id.optional(), operation: z.enum(['add', 'subtract']),
+    magnitude: z.boolean().optional(), ref: ref.optional(),
+    parts: z.strictObject({
+      names: z.tuple([name, name]), rateFieldId: id.optional(), divisor: decimalSchema.optional(), scale: z.int().min(0).max(12).optional(),
+    }).optional(),
+  }),
+  z.strictObject({
+    op: z.literal('markValue'), fieldId: id, recordId: id, value: z.union([z.int32(), decimalSchema, moneySchema]),
+    at: z.iso.datetime({ offset: true }).optional(), expectedVersion,
+  }),
+  z.strictObject({
+    op: z.literal('asTransfer'), collectionId: id, recordId: id, expectedVersion, ref: ref.optional(),
+    fromFieldId: id, dateFieldId: id.optional(), valueFieldId: id.optional(), totalFieldId: id.optional(),
+    targetId: id.optional(), newTargetName: name.optional(),
+  }),
+  z.strictObject({ op: z.literal('createRecord'), collectionId: id, ref: ref.optional(), values, excludeFromTotals: z.boolean().optional() }),
+  z.strictObject({ op: z.literal('updateRecord'), collectionId: id, recordId: id, values, expectedVersion, excludeFromTotals: z.boolean().optional() }),
+  z.strictObject({ op: z.literal('deleteRecord'), collectionId: id, recordId: id, expectedVersion }),
+])
+export const planSchema = z.array(commandSchema).min(1)
+export type Command = z.infer<typeof commandSchema>
+export type Plan = z.infer<typeof planSchema>
+
+export const messageSchema = z.strictObject({
+  clientId: z.string().trim().min(1).max(200),
+  source: z.string().min(1),
+  expectedSchemaVersion: z.int().nonnegative().optional(),
+})
+export type Message = z.infer<typeof messageSchema>

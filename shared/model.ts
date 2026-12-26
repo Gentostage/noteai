@@ -1,0 +1,41 @@
+import type { Aggregate, FieldType, FieldValue, Money } from './fields'
+import type { ComputedField } from './commands'
+import type { Query } from './query'
+import type { chartTypes } from './charts'
+import type { EventSpec, TimeBoundary } from './events'
+
+type Entity = { id: string, version: number, position: number, archived: boolean }
+type NamedEntity = Entity & { name: string }
+export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean }
+export type CollectionMeta = NamedEntity & { sectionId: string, titleFieldId: string | null, excludeFromTotalsFieldId?: string | null, event?: EventSpec | null }
+export type FieldMeta = NamedEntity & {
+  collectionId: string
+  type: FieldType
+  unit: string | null
+  aggregates: Aggregate[]
+  targetCollectionId: string | null
+  computed?: ComputedField | null
+}
+export type OptionMeta = NamedEntity & { fieldId: string }
+export type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCollectionId: string }
+export type Catalog = {
+  schemaVersion: number
+  sections: SectionMeta[]
+  collections: CollectionMeta[]
+  fields: FieldMeta[]
+  options: OptionMeta[]
+  relations: RelationMeta[]
+}
+export type ChartMeta = Entity & {
+  title: string
+  sectionId: string
+  type: typeof chartTypes[number]
+  query: Query
+}
+
+export type CellError = { error: 'DIVISION_BY_ZERO' | 'MIXED_CURRENCIES' }
+export type CellValue = FieldValue | { id: string, label: string } | Money[] | CellError
+export type QueryColumn = { key: string, type: FieldType, unit?: string | null }
+export type RecordRow = Record<string, CellValue> & { id: string, version: number }
+export type QueryResult = TimeBoundary & { columns: QueryColumn[], rows: Record<string, CellValue>[], plannedIds?: string[] }
+export type Session = { expiresAt: string | null, timeZone: string, currency: string, localAccess?: boolean }

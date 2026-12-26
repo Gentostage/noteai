@@ -1,0 +1,2 @@
+ALTER TABLE "app"."collections" ADD COLUMN "exclude_from_totals_field_id" uuid;--> statement-breakpoint
+ALTER TABLE "app"."collections" ADD CONSTRAINT "collections_exclude_from_totals_field_id_fields_id_fk" FOREIGN KEY ("exclude_from_totals_field_id") REFERENCES "app"."fields"("id") ON DELETE no action ON UPDATE no action;

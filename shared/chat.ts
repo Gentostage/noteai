@@ -1,0 +1,81 @@
+import type { RuleSuggestion } from './rules'
+
+export const replyKinds = ['saved', 'answer', 'clarification'] as const
+export type ReplyKind = typeof replyKinds[number]
+export type StepSummary = { ok: boolean, label: string }
+
+export type ChatScope = { chatId: string, sectionId: string | null }
+export type ChatTransition = { sectionId: string | null, draft: string }
+export type ProposalPart = {
+  sectionId: string
+  name: string
+  draft: string
+  status: 'pending' | 'processing' | 'done' | 'error' | 'clarification' | 'replaced'
+  text?: string
+  chatId?: string
+}
+export type ChatItem = {
+  id: string
+  sectionId: string | null
+  title: string
+  updatedAt: string
+  totalTokens: { tokens: number | null, unknown: boolean }
+  totalCost: CostTotal
+  longChat: boolean
+}
+
+export type TurnUsage = {
+  cost: string | null
+  input: number | null
+  cached: number | null
+  output: number | null
+  durationMs: number | null
+}
+export type ChangeDetail = { label: string, value?: string }
+export type TurnOutcome = { label: string, details: ChangeDetail[], usage?: TurnUsage }
+
+// cost — сумма известных цен в долларах. Отсутствие статистики у старых ходов не равно нулевой цене.
+export type CostTotal = { cost: string | null, unknown: boolean }
+export type JournalEntry = {
+  messageId: string
+  manualGroupId?: string
+  sectionName: string | null
+  text: string
+  createdAt: string
+  day: string
+  outcome: TurnOutcome
+}
+export type JournalPage = {
+  items: JournalEntry[]
+  nextBefore: number | null
+  days: Record<string, CostTotal>
+  month: { start: string, total: CostTotal }
+}
+
+export type MessageItem = {
+  id: string
+  chatId: string
+  transitions?: (ChatTransition & { name: string })[]
+  proposal?: { id: string, parts: ProposalPart[] }
+  ruleSuggestion?: RuleSuggestion
+  needsNewChat?: boolean
+  position: number
+  clientId: string | null
+  role: 'user' | 'assistant'
+  replyTo: string | null
+  text: string
+  status: 'processing' | 'done' | 'error'
+  steps: StepSummary[]
+  changes: string[]
+  outcome?: TurnOutcome
+  undo: 'available' | 'undone' | null
+  createdAt: string
+}
+
+export type MessagePage = { items: MessageItem[], nextBefore: number | null, chat: ChatItem | null }
+export type ChatEvent =
+  | { type: 'text', chatId: string, messageId: string, offset: number, delta: string }
+  | { type: 'step', chatId: string, messageId: string, index: number, step: StepSummary }
+  | { type: 'done', chatId: string, messageId: string, status: 'done' | 'error', text: string }
+  | { type: 'data_changed', chatId?: string, messageId?: string }
+  | { type: 'accepted', chatId: string, messageId: string }

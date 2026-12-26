@@ -1,0 +1,188 @@
+<script setup lang="ts">
+import type { ChatTransition, MessageItem, ProposalPart } from '#shared/chat'
+import { RequestError } from '~/composables/useNoteApi'
+import type { RuleDecision } from '~/composables/useNoteChat'
+
+const props = defineProps<{
+  message: MessageItem
+  retryDisabled: boolean
+  lastChanged: boolean
+  confirmProposal: (proposalId: string) => Promise<void>
+  ruleSectionName?: string
+  decidingRule: boolean
+}>()
+const emit = defineEmits<{
+  retry: [], undone: [], openTransition: [target: ChatTransition & { name: string, chatId?: string }],
+  decideRule: [decision: RuleDecision]
+}>()
+const api = useNoteApi()
+const user = computed(() => props.message.role === 'user')
+const processing = computed(() => props.message.status === 'processing')
+const ruleCard = useTemplateRef('ruleCard')
+const rulePrompt = computed(() => {
+  const suggestion = props.message.ruleSuggestion
+  if (props.message.status !== 'done' || suggestion?.status !== 'pending') return
+  if (suggestion.sectionId === null) return 'Запомнить в профиле?'
+  return props.ruleSectionName ? `Запомнить для «${props.ruleSectionName}»?` : 'Запомнить для раздела?'
+})
+watch(rulePrompt, async (prompt) => {
+  if (prompt || !ruleCard.value?.contains(document.activeElement)) return
+  const message = ruleCard.value.closest<HTMLElement>('[data-message-id]')
+  await nextTick()
+  message?.focus({ preventScroll: true })
+})
+const text = computed(() => {
+  const { status, text, proposal, changes } = props.message
+  if (proposal && !changes.length) return ''
+  if (status !== 'error') return text
+  return text.split('\nУже применено:')[0]!
+    .replace('Задайте OPENAI_API_KEY на сервере для работы помощника.', 'Для работы помощника нужен ключ OpenAI.')
+    .replace('Проверьте AI_PROXY_URL на сервере.', 'Проверьте настройки подключения.')
+    .replace('Ответ модели достиг лимита токенов.', 'Ответ слишком длинный. Уточните запрос.')
+})
+const parts = computed(() => text.value.split(/(\*\*[^*\n]+\*\*)/g))
+const busy = ref(false)
+const error = ref('')
+const confirming = ref(false)
+const confirmError = ref('')
+const canConfirm = computed(() => props.message.proposal?.parts.some(part => part.status === 'pending'))
+const undone = ref(false)
+const expanded = ref(false)
+const canUndo = computed(() => (props.lastChanged || expanded.value) && props.message.undo === 'available' && !undone.value)
+const outcome = computed(() => {
+  const result = props.message.outcome
+  // Сервер уже подтвердил отмену в журнале. Старые ходы могут не войти в свежую страницу.
+  return result && undone.value ? { ...result, label: 'Отменено' } : result
+})
+let undoId: string | undefined
+
+const partLabels = { processing: 'В работе…', done: 'Готово', error: 'Ошибка', clarification: 'Нужно уточнение' }
+function partText(part: ProposalPart) {
+  if (part.status === 'replaced') return part.draft + ' · Заменено'
+  return part.status === 'pending' ? part.draft : part.text || partLabels[part.status]
+}
+
+async function submitProposal() {
+  const proposal = props.message.proposal
+  if (!proposal || !canConfirm.value || confirming.value) return
+  confirming.value = true
+  confirmError.value = ''
+  try {
+    await props.confirmProposal(proposal.id)
+  }
+  catch (e) {
+    confirmError.value = e instanceof RequestError ? e.message : 'Не удалось подтвердить отправку. Повторите попытку.'
+  }
+  finally { confirming.value = false }
+}
+
+async function undo() {
+  if (!props.message.replyTo || busy.value) return
+  busy.value = true
+  error.value = ''
+  undoId ??= newClientId()
+  try {
+    await api('/undo', { method: 'POST', body: { messageId: props.message.replyTo, clientId: undoId } })
+    undone.value = true
+    emit('undone')
+  }
+  catch (e) {
+    error.value = e instanceof RequestError ? e.message : 'Не удалось получить подтверждение отмены. Повторите попытку.'
+  }
+  finally { busy.value = false }
+}
+</script>
+
+<template>
+  <UChatMessage
+    :id="message.id" :role="message.role" :parts="[]" compact variant="naked" :data-message-id="message.id"
+    :data-testid="user ? 'user-message' : 'assistant-message'" :side="user ? 'right' : 'left'"
+    :tabindex="user ? undefined : -1"
+    :ui="{ container: [user ? 'max-w-[89%]' : '', 'pb-0'], body: 'min-w-0 max-w-full' }"
+    class="text-[16px] leading-[1.55] text-highlighted lg:text-[15px]"
+  >
+    <template v-if="user" #body>
+      <p class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap">{{ message.text }}</p>
+    </template>
+    <template v-else #body>
+      <p v-if="processing" role="status" class="truncate text-sm text-muted">
+        {{ message.steps.at(-1)?.label ?? (text ? 'Пишу ответ…' : 'Обрабатываю…') }}
+      </p>
+      <p v-if="text" class="wrap-anywhere whitespace-pre-wrap">
+        <template v-for="(part, index) in parts" :key="index"><strong v-if="index % 2" class="font-semibold">{{ part.slice(2, -2) }}</strong><template v-else>{{ part }}</template></template>
+      </p>
+      <div v-if="!processing && message.proposal" data-testid="chat-proposal">
+        <ul aria-live="polite" class="space-y-1">
+          <li v-for="part in message.proposal.parts" :key="part.sectionId" class="wrap-anywhere" data-testid="chat-proposal-part">
+            <span class="whitespace-pre-wrap">{{ part.name }}: {{ partText(part) }}</span>
+            <template v-if="part.chatId">
+              <span aria-hidden="true"> · </span>
+              <UButton
+                type="button" variant="link" class="min-h-11 px-0 align-baseline"
+                @click="emit('openTransition', { sectionId: part.sectionId, name: part.name, chatId: part.chatId, draft: '' })"
+              >
+                Открыть
+              </UButton>
+            </template>
+          </li>
+        </ul>
+        <UButton v-if="canConfirm" type="button" class="mt-2 min-h-11" :loading="confirming" @click="submitProposal">
+          Отправить
+        </UButton>
+        <p v-if="canConfirm && confirmError" role="alert" class="mt-1 text-sm text-error">{{ confirmError }}</p>
+      </div>
+      <div v-if="!processing && message.transitions?.length" class="flex flex-col items-start">
+        <UButton
+          v-for="(target, index) in message.transitions" :key="index" type="button" variant="link"
+          class="min-h-11 whitespace-normal px-0 text-start wrap-anywhere"
+          @click="emit('openTransition', target)"
+        >
+          {{ target.sectionId === null ? 'На главную' : `Открыть «${target.name}»` }}
+        </UButton>
+      </div>
+      <TurnSummary
+        v-if="!processing && outcome"
+        v-model:open="expanded" :outcome="outcome" aria-live="polite"
+      >
+        <template v-if="canUndo" #actions>
+          <UButton
+            type="button" :loading="busy" color="neutral" variant="link"
+            class="min-h-11 min-w-11 px-0 text-[13px] font-normal text-muted outline-primary hover:text-highlighted" @click="undo"
+          >
+            Отменить
+          </UButton>
+        </template>
+      </TurnSummary>
+      <div
+        v-if="rulePrompt" ref="ruleCard" data-testid="rule-suggestion" :aria-busy="decidingRule || undefined"
+        class="mt-2 max-w-md rounded-xl border border-default px-3.5 pt-3 pb-1.5 text-sm"
+      >
+        <p class="mb-0.5 text-[13px] text-muted">{{ rulePrompt }}</p>
+        <p class="wrap-anywhere whitespace-pre-wrap text-highlighted">{{ message.ruleSuggestion!.text }}</p>
+        <div class="mt-1 flex flex-wrap gap-x-4">
+          <UButton
+            type="button" variant="link" class="min-h-11 px-0"
+            :aria-disabled="decidingRule || undefined" @click="emit('decideRule', 'accept')"
+          >
+            Запомнить
+          </UButton>
+          <UButton
+            type="button" variant="link" color="neutral" class="min-h-11 px-0 text-muted"
+            :aria-disabled="decidingRule || undefined" @click="emit('decideRule', 'decline')"
+          >
+            Не надо
+          </UButton>
+        </div>
+      </div>
+      <UButton
+        v-if="message.status === 'error' && !message.needsNewChat" type="button" variant="link" :disabled="retryDisabled"
+        class="min-h-11 min-w-11 px-0 outline-primary" @click="emit('retry')"
+      >
+        Повторить
+      </UButton>
+      <p v-if="error && canUndo" class="mt-1 text-sm text-error" role="alert">
+        {{ error }}
+      </p>
+    </template>
+  </UChatMessage>
+</template>

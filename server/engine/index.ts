@@ -1,0 +1,295 @@
+import { and, eq, inArray, isNull } from 'drizzle-orm'
+import type { Pool } from 'pg'
+import { z } from 'zod'
+import type { ChatScope } from '../../shared/chat'
+import { removeChartSchema, saveChartSchema, type ChartWrite } from '../../shared/charts'
+import { messageSchema, planSchema } from '../../shared/commands'
+import type { Message, Plan } from '../../shared/commands'
+import { noteWriteSchema } from '../../shared/notes'
+import { widgetPlanSchema, type WidgetPlan } from '../../shared/widgets'
+import { withTransaction } from '../db'
+import type { Tx } from '../db'
+import { catalogState, changeGroups, fields, journal } from '../db/schema'
+import type { Change } from '../db/schema'
+import { execute, type CommandContext } from './commands'
+import { finishEvents } from './event-data'
+import { databaseError, EngineError, parse } from './errors'
+import { authorizeUndoTarget, reverseGroups, type UndoTarget } from './undo'
+import { writeChart } from './charts'
+import { ruleSchema, writeAcceptedRule, writeNote, writeRule } from './rules'
+import { saveNoteEdit, type NoteWrite } from './note-edits'
+import { chatAccess, scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
+import { setupOverview, writeWidgets } from './widgets'
+
+export { listNotes, listRules, readNote } from './rules'
+export { upcoming } from './upcoming'
+export { readHome, readHomeWidgets, homeReader } from './home'
+export { calculate } from './calculate'
+export { listCharts } from './charts'
+export { describeCatalog } from './catalog'
+export { EngineError } from './errors'
+export { runQuery } from './query'
+export { listWidgets, listWidgetTemplates, readOverview } from './widget-views'
+
+export type ChangeContext = Message & { pool: Pool, messageId?: string, timeZone?: string, now?: Date, scope?: ChatScope, retryGroupIds?: string[] }
+
+export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now: Date, access?: ChatAccess) {
+  const refs = new Map<string, string>()
+  const changes: Change[] = []
+  function resolve(id: string) {
+    if (!id.startsWith('$')) return id.toLowerCase()
+    const value = refs.get(id.slice(1))
+    if (!value) throw new EngineError('NOT_FOUND', `Локальная ссылка ${id} ещё не объявлена.`, { ref: id })
+    return value
+  }
+  function bind(ref: string, id: string) {
+    if (refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`)
+    refs.set(ref, id)
+  }
+  const context: CommandContext = {
+    tx, resolve, bind, access, timeZone, now,
+    async run(command) {
+      const result = await execute(context, command)
+      if (Array.isArray(result)) throw new EngineError('DATABASE', 'Ожидался один шаг изменения.')
+      return result
+    },
+  }
+  const createdSectionRefs = new Map<string, number>()
+  const planContext = { ...context, autoEventRoles: true, createdSectionRefs }
+  for (const [index, command] of commands.entries()) {
+    try {
+      const ref = 'ref' in command ? command.ref : undefined
+      if (ref && refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`)
+      const change = await execute(planContext, command).catch(databaseError)
+      if (Array.isArray(change)) changes.push(...change)
+      else {
+        if (ref) {
+          bind(ref, change.after.id)
+          if (command.op === 'createSection') createdSectionRefs.set('$' + ref, 0)
+        }
+        changes.push(change)
+      }
+    }
+    catch (error) {
+      if (error instanceof EngineError) {
+        if (error.code === 'SECTION_REQUIRED') throw error
+        if (error.code === 'SCOPE_VIOLATION') {
+          Object.assign(error.details, { commandIndex: index + 1, command: command.op })
+          throw error
+        }
+        throw new EngineError(error.code, `Команда ${index + 1} (${command.op}). ${error.message}`, {
+          ...error.details, index, op: command.op,
+        })
+      }
+      throw error
+    }
+  }
+  await finishEvents(tx, [changes], timeZone, now, access)
+  await access?.checkSetup(changes)
+  return { changes, refs: Object.fromEntries(refs) }
+}
+
+// В следующем плане того же хода или при повторе модель может снова включить уже внесённую запись.
+// Сравниваем уже разобранные значения, в том числе разрешённые локальные ссылки.
+async function preventDuplicateRows(tx: Tx, changes: Change[], previous: string[]) {
+  const created = changes.filter(c => c.kind === 'record' && !c.before)
+  if (!created.length) return
+  const tableIds = [...new Set(created.flatMap(c => c.parentId ? [c.parentId] : []))]
+  const decimals = await tx.select({ id: fields.id }).from(fields)
+    .where(and(inArray(fields.collectionId, tableIds), eq(fields.type, 'decimal')))
+  const decimalIds = new Set(decimals.map(f => f.id))
+  // PostgreSQL отдаёт numeric строкой с исходным масштабом. Убираем только
+  // дробные нули чисел, сохраняя различие текстовых значений «12» и «12.00».
+  function numberKey(value: string) {
+    return value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
+  }
+  function rowKey(change: Pick<Change, 'parentId' | 'after'>) {
+    if (!('values' in change.after)) return
+    const values = Object.entries(change.after.values).filter(([, value]) => value !== null)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, value]) => {
+        if (value && typeof value === 'object') return [id, value.currency, numberKey(value.amount)]
+        return [id, typeof value === 'string' && decimalIds.has(id) ? numberKey(value) : value]
+      })
+    return JSON.stringify([change.parentId, values])
+  }
+  const rows = await tx.select({ parentId: journal.parentId, after: journal.after }).from(journal)
+    .where(and(inArray(journal.groupId, previous), eq(journal.kind, 'record'), isNull(journal.before)))
+  const known = new Set(rows.map(rowKey))
+  if (created.some(c => known.has(rowKey(c)))) {
+    throw new EngineError('CONFLICT', 'Такая запись уже добавлена в этом ходе. Перечитайте записи и примените только оставшиеся изменения.')
+  }
+}
+
+type VerifyPlan = (tx: Tx, phase: 'before' | 'after') => Promise<void>
+type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan } | { chart: ChartWrite } | { widgets: WidgetPlan }
+  | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | { note: NoteWrite, editId?: string }
+
+// Итог возвращается также при повторе clientId, даже если позже записи изменились.
+function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: Operation) {
+  const allocations = changes.flatMap(({ after }) => 'values' in after && after.allocation ? [after.allocation] : [])
+  const inferredRoles = changes.flatMap(({ after }) => 'inferredRoles' in after && after.inferredRoles
+    ? [{ collectionId: after.id, ...after.inferredRoles }] : [])
+  let note: { id: string, version: number } | undefined
+  if ('note' in operation) {
+    const [entry] = changes
+    if (changes.length !== 1 || entry?.kind !== 'rule' || ('id' in operation.note && operation.note.id !== entry.after.id)) {
+      throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
+    }
+    note = { id: entry.after.id, version: entry.after.version }
+  }
+  return {
+    ...(allocations.length ? { allocations } : {}),
+    ...(inferredRoles.length ? { inferredRoles } : {}),
+    ...(note ? { note } : {}),
+  }
+}
+
+type Applied = { groupId: string, schemaVersion: number, refs: Record<string, string> } & ReturnType<typeof operationResult>
+
+async function apply(context: ChangeContext, operation: Operation): Promise<Applied> {
+  const { pool, messageId, timeZone = 'UTC', now = new Date(), scope } = context
+  const { clientId: requestId, source, expectedSchemaVersion } = parse(messageSchema, {
+    clientId: context.clientId, source: context.source, expectedSchemaVersion: context.expectedSchemaVersion,
+  })
+  return withTransaction(pool, async (tx, currentVersion) => {
+    const access = await chatAccess(tx, scope)
+    if (messageId) await access?.message(messageId)
+    if ('note' in operation && operation.editId) {
+      return saveNoteEdit(tx, operation.note, operation.editId, { requestId, source, schemaVersion: currentVersion, expectedSchemaVersion })
+    }
+    if (access && 'undo' in operation) await authorizeUndoTarget(tx, operation.undo, access)
+    const scopedId = access && !messageId ? `scope:${access.chatId}:${requestId}` : requestId
+    const clientId = 'ruleSuggestionId' in operation ? `rule-suggestion:${operation.ruleSuggestionId}:${requestId}`
+      : 'note' in operation ? `notes:${scopedId}` : scopedId
+    const [previous] = await tx.select().from(changeGroups).where(eq(changeGroups.clientId, clientId))
+    if (previous) {
+      if (access && previous.messageId !== (messageId ?? null)) scopeViolation()
+      if (previous.source !== source || previous.messageId !== (messageId ?? null)
+        || Boolean(previous.undoOf) !== ('undo' in operation)
+        || ('undo' in operation && 'groupId' in operation.undo && operation.undo.groupId !== previous.undoOf)) {
+        throw new EngineError('CONFLICT', 'Этот clientId уже использован для другого сообщения.', { clientId })
+      }
+      const entries = await tx.select().from(journal).where(eq(journal.groupId, previous.id)).orderBy(journal.position)
+      if (access) {
+        const refs = new Set(Object.values(previous.refs))
+        let setupRules: ReadonlyMap<string, string> | undefined
+        if (access.sectionId === null) {
+          if ('commands' in operation) setupRules = setupRuleOwners(entries)
+          else if ('undo' in operation && previous.undoOf) {
+            const original = await tx.select().from(journal).where(eq(journal.groupId, previous.undoOf)).orderBy(journal.position)
+            setupRules = setupRuleOwners(original)
+          }
+        }
+        for (const entry of entries) {
+          if (entry.kind === 'rule') {
+            if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
+          }
+          else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after || 'inferredRoles' in entry.after)) {
+            await access.changeOwner(entry)
+          }
+        }
+      }
+      return { groupId: previous.id, schemaVersion: previous.schemaVersion, refs: previous.refs, ...operationResult(entries, operation) }
+    }
+    if (expectedSchemaVersion !== undefined && expectedSchemaVersion !== currentVersion) {
+      throw new EngineError('CONFLICT', 'Схема изменилась. Перечитайте каталог перед применением плана.', {
+        expected: expectedSchemaVersion, actual: currentVersion,
+      })
+    }
+    let refs: Record<string, string> = {}
+    let batches: { changes: Change[], undoOf?: string }[]
+    if ('undo' in operation) {
+      batches = await reverseGroups(tx, operation.undo, timeZone, access, now)
+      await finishEvents(tx, batches.map(b => b.changes), timeZone, now, access)
+    }
+    else if ('rule' in operation || 'ruleSuggestionId' in operation) {
+      if ('ruleSuggestionId' in operation && (!messageId || !access)) scopeViolation()
+      const change = 'rule' in operation ? await writeRule(tx, operation.rule, access)
+        : await writeAcceptedRule(tx, operation.ruleSuggestionId, messageId!, access!)
+      refs = { rule: change.after.id }
+      batches = [{ changes: [change] }]
+    }
+    else if ('note' in operation) {
+      const change = await writeNote(tx, operation.note, access)
+      refs = { rule: change.after.id }
+      batches = [{ changes: [change] }]
+    }
+    else if ('chart' in operation) {
+      const change = await writeChart(tx, operation.chart, timeZone, access)
+      refs = { chart: change.after.id }
+      batches = [{ changes: [change] }]
+    }
+    else if ('widgets' in operation) {
+      const plan = await writeWidgets(tx, operation.widgets, timeZone, access)
+      refs = plan.refs
+      batches = [plan]
+    }
+    else {
+      await operation.verify?.(tx, 'before')
+      const plan = await runCommands(tx, operation.commands, timeZone, now, access)
+      await operation.verify?.(tx, 'after')
+      if (context.retryGroupIds?.length) await preventDuplicateRows(tx, plan.changes, context.retryGroupIds)
+      await setupOverview(tx, plan.changes, timeZone, !!operation.buildOverview, access)
+      refs = plan.refs
+      batches = [plan]
+    }
+    const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template'].includes(c.kind)))
+    const schemaVersion = affectsSchema ? currentVersion + 1 : currentVersion
+    if (affectsSchema) await tx.update(catalogState).set({ version: schemaVersion }).where(eq(catalogState.id, 1))
+    let groupId = ''
+    for (const batch of batches) {
+      if (!batch.changes.length) continue
+      const [group] = await tx.insert(changeGroups).values({
+        clientId: groupId ? `undo:${groupId}:${batch.undoOf}` : clientId,
+        source, messageId, schemaVersion, refs, undoOf: batch.undoOf,
+      }).returning()
+      groupId ||= group!.id
+      await tx.insert(journal).values(batch.changes.map((change, position) => ({ ...change, groupId: group!.id, position })))
+    }
+    return { groupId, schemaVersion, refs, ...operationResult(batches.flatMap(b => b.changes), operation) }
+  })
+}
+
+export async function applyPlan(commands: unknown, context: ChangeContext & { buildOverview?: boolean }, verify?: VerifyPlan) {
+  return apply(context, { commands: parse(planSchema, commands), buildOverview: context.buildOverview, verify })
+}
+
+export async function changeWidgets(commands: unknown, context: ChangeContext) {
+  return apply(context, { widgets: parse(widgetPlanSchema, commands) })
+}
+
+export async function undoGroup(groupId: string, context: ChangeContext) {
+  return apply(context, { undo: { groupId: parse(z.uuid().toLowerCase(), groupId) } })
+}
+
+export async function undoMessage(messageId: string | undefined, context: ChangeContext) {
+  return apply(context, { undo: { messageId: parse(z.uuid().toLowerCase().optional(), messageId) } })
+}
+
+export async function saveChart(input: unknown, context: ChangeContext) {
+  return apply(context, { chart: parse(saveChartSchema, input) })
+}
+
+export async function removeChart(input: unknown, context: ChangeContext) {
+  return apply(context, { chart: parse(removeChartSchema, input) })
+}
+
+export async function changeRule(input: unknown, context: ChangeContext) {
+  return apply(context, { rule: parse(ruleSchema, input) })
+}
+
+export async function changeNote(input: unknown, context: ChangeContext & { editId?: string }) {
+  const note = parse(noteWriteSchema, input)
+  const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
+  if (editId && (context.scope || context.messageId || 'remove' in note)) {
+    throw new EngineError('VALIDATION', 'Сессия редактирования доступна для ручного создания и обновления записи в памяти.')
+  }
+  const result = await apply(context, { note, editId })
+  return { groupId: result.groupId, id: result.note!.id, version: result.note!.version }
+}
+
+export async function acceptRuleSuggestion(messageId: string, context: ChangeContext) {
+  if (!context.scope || !context.messageId) scopeViolation()
+  return apply(context, { ruleSuggestionId: parse(z.uuid().toLowerCase(), messageId) })
+}

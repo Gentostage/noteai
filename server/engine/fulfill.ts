@@ -1,0 +1,138 @@
+import { sql } from 'drizzle-orm'
+import type { Command } from '../../shared/commands'
+import type { EventSpec } from '../../shared/events'
+import type { FieldValue } from '../../shared/fields'
+import type { Change, Field } from '../db/schema'
+import { checkVersion, getCollection, inUse, listFields } from './catalog'
+import type { CommandContext } from './commands'
+import { numericValue } from './convert-to-computed'
+import { EngineError, parse } from './errors'
+import { fieldTypes } from './field-types'
+import { table } from './names'
+import { loadSchedules, type Schedule } from './obligation-query'
+import { throughNow } from './query/events'
+import { queryCalendar } from './query/filters'
+import { readRecord, writeRecord } from './records'
+
+type Fulfill = Extract<Command, { op: 'fulfill' }>
+type Values = Record<string, FieldValue>
+
+function invalid(message: string): never {
+  throw new EngineError('VALIDATION', message)
+}
+
+function fixedFields(schedules: Schedule[]) {
+  const fixed = new Set<string>()
+  for (const { link, source, actionDate, actionValue, actionLabel, actionEvent } of schedules) {
+    const ids = [link.id, source?.id, actionDate.id, actionValue.id, actionEvent.transfer?.fromFieldId,
+      actionEvent.transfer?.toFieldId, actionEvent.parts?.estimate?.linkFieldId]
+    if (actionLabel?.type === 'link' || actionLabel?.type === 'choice') ids.push(actionLabel.id)
+    for (const id of ids) if (id) fixed.add(id)
+  }
+  return fixed
+}
+
+async function resolveValues(ctx: CommandContext, fields: Map<string, Field>, fixed: Set<string>, input: Values | undefined, arg: string) {
+  const values: Values = {}
+  for (const [key, value] of Object.entries(input ?? {})) {
+    const id = ctx.resolve(key)
+    await ctx.access?.field(id, arg)
+    const field = fields.get(id)
+    if (!field) throw new EngineError('NOT_FOUND', 'Поле недоступно в этой таблице.', { fieldId: id })
+    if (field.computed || fixed.has(id)) invalid('Дата, величина и связи исполнения задаются по исходной строке и параметрам команды.')
+    if (Object.hasOwn(values, id)) invalid('Одно поле указано дважды.')
+    const resolved = typeof value === 'string' && (field.type === 'link' || field.type === 'choice') ? ctx.resolve(value) : value
+    await ctx.access?.value(field, resolved, arg)
+    values[id] = resolved
+  }
+  return values
+}
+
+function numeric(field: Field, input: FieldValue | undefined) {
+  const value = parse(fieldTypes[field.type].schema, input, { field: field.id, type: field.type })
+  if (typeof value === 'number' || typeof value === 'string') return { amount: value, currency: null }
+  if (value && typeof value === 'object') return value
+  invalid('Укажите числовую величину исполнения.')
+}
+
+function withParts(parts: EventSpec['parts'], previous: Values, values: Values, partial: boolean) {
+  if (!parts) return values
+  const { fieldIds, estimate } = parts
+  const flag = estimate?.flagFieldId
+  const wasEstimated = flag !== undefined && previous[flag] === true
+  const estimated = flag !== undefined && (Object.hasOwn(values, flag) ? values[flag] === true : wasEstimated)
+  if (fieldIds.some(id => Object.hasOwn(values, id))) {
+    const complete = fieldIds.every(id => values[id] != null)
+    if (!complete && (partial || wasEstimated)) invalid('Укажите все части исполнения явно.')
+    return complete && flag ? { ...values, [flag]: false } : values
+  }
+  if ((partial && !wasEstimated && fieldIds.some(id => previous[id] != null)) || (wasEstimated && !estimated)) {
+    invalid('Укажите подтверждённое разбиение каждой получившейся строки.')
+  }
+  return estimated ? { ...values, ...Object.fromEntries(fieldIds.map(id => [id, null])) } : values
+}
+
+export async function fulfill(ctx: CommandContext, cmd: Fulfill): Promise<Change[]> {
+  const { tx, resolve, access, timeZone, now } = ctx
+  const collectionId = resolve(cmd.collectionId)
+  const recordId = resolve(cmd.recordId)
+  await access?.collection(collectionId)
+  await access?.record(collectionId, recordId)
+  const collection = await getCollection(tx, collectionId)
+  const schedules = (await loadSchedules(tx, collection.sectionId)).filter(schedule => schedule.link.collectionId === collectionId)
+  if (!schedules.length) invalid('Для таблицы не настроена связь исполнения с обязательством.')
+
+  const fields = await listFields(tx, collectionId)
+  const byId = new Map(fields.map(field => [field.id, field]))
+  const fixed = fixedFields(schedules)
+  const values = await resolveValues(ctx, byId, fixed, cmd.values, 'values')
+  const remainderValues = await resolveValues(ctx, byId, fixed, cmd.remainderValues, 'remainderValues')
+  const original = await readRecord(tx, collectionId, recordId, fields)
+  checkVersion(original, cmd.expectedVersion)
+  const linked = schedules.filter(schedule => typeof original.values[schedule.link.id] === 'string')
+  if (linked.length !== 1) invalid('Для исполнения выберите строку, связанную с одним обязательством.')
+  const { actionDate, actionValue, actionEvent, link, collectionId: targetId } = linked[0]!
+  const obligationId = original.values[link.id] as string
+  await access?.record(targetId, obligationId, 'linkFieldId')
+  if (!await inUse(tx, table(targetId), sql`id = ${obligationId}`)) {
+    throw new EngineError('NOT_FOUND', 'Связанная запись не найдена или удалена.', { recordId: obligationId })
+  }
+
+  const plannedDate = parse(fieldTypes[actionDate.type].schema, original.values[actionDate.id], { field: actionDate.id, type: actionDate.type })
+  const calendar = queryCalendar(timeZone, now)
+  const today = throughNow(actionDate.type, calendar)
+  const dateType = actionDate.type === 'date' ? sql`date` : sql`timestamptz`
+  const date = cmd.date === undefined ? today : sql`${parse(fieldTypes[actionDate.type].schema, cmd.date)}::${dateType}`
+  const planned = numeric(actionValue, original.values[actionValue.id])
+  const confirmed = cmd.amount === undefined ? undefined : numeric(actionValue, cmd.amount)
+  if (confirmed && confirmed.currency !== planned.currency) invalid('Валюта исполнения должна совпадать с валютой исходной строки.')
+  const result = (await tx.execute<{
+    future: boolean, dateAllowed: boolean, date: string, validAmount: boolean, partial: boolean, done: string, rest: string,
+  }>(sql`
+    WITH inputs AS (
+      SELECT ${planned.amount}::numeric AS scheduled, ${confirmed?.amount ?? null}::numeric AS requested
+    ), quantities AS (
+      SELECT scheduled, coalesce(requested, abs(scheduled)) AS done FROM inputs
+    )
+    SELECT ${plannedDate}::${dateType} > ${today} AS future, ${date} <= ${today} AS "dateAllowed", to_json(${date}) AS date,
+      done > 0 AND done <= abs(scheduled) AS "validAmount", done < abs(scheduled) AS partial,
+      trim_scale(sign(scheduled) * done)::text AS done,
+      trim_scale(sign(scheduled) * (abs(scheduled) - done))::text AS rest
+    FROM quantities`)).rows[0]!
+  if (!result.future) throw new EngineError('CONFLICT', 'Срок этой строки уже наступил. Подтверждение доступно для будущей строки.', { recordId })
+  if (!result.dateAllowed) invalid('Дата подтверждения должна быть не позже текущего момента.')
+  if (!result.validAmount) invalid('Величина исполнения должна быть положительной и не превышать исходную величину по модулю.')
+  if (!result.partial && cmd.remainderValues !== undefined) invalid('Поля остатка задаются при частичном исполнении.')
+
+  const confirmedValues = withParts(actionEvent.parts, original.values, values, result.partial)
+  const remainder = result.partial ? withParts(actionEvent.parts, original.values, remainderValues, true) : undefined
+  const signedValue = (amount: string) => numericValue(actionValue.type, amount, planned.currency)
+  const change = await writeRecord(tx, {
+    collectionId, recordId, expectedVersion: original.version,
+    values: { ...confirmedValues, [actionDate.id]: result.date, ...(result.partial && { [actionValue.id]: signedValue(result.done) }) },
+  }, resolve, access)
+  if (!remainder) return [change]
+  return [change, await writeRecord(tx, {
+    collectionId, values: { ...original.values, ...remainder, [actionValue.id]: signedValue(result.rest) },
+  }, resolve, access)]
+}

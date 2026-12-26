@@ -1,0 +1,9 @@
+node_modules/
+.nuxt/
+.output/
+.data/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

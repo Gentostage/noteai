@@ -1,0 +1,297 @@
+import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import type { Pool } from 'pg'
+import { z } from 'zod'
+import type { ChangeDetail, ChatTransition, JournalPage, MessageItem, MessagePage, ProposalPart, StepSummary, TurnOutcome } from '../../shared/chat'
+import { db } from '../db'
+import { changeGroups, chats, journal, messages, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
+import { parse } from '../engine/errors'
+import { isOverviewMaterialization } from '../engine/widgets'
+import { describeEntry } from './change-details'
+import { changeHistory, type Entry } from './change-history'
+import { changeLabel } from './change-summary'
+import { isDestination, replacedParts } from './proposals'
+import { localDay, spending, usageByMessage } from './spending'
+import { readChat } from './threads'
+
+const page = z.strictObject({
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+})
+const labels: Record<string, string> = {
+  describeWidgets: 'Проверил обзор', changeWidgets: 'Настроил обзор',
+  describeCatalog: 'Проверил структуру разделов', runQuery: 'Проверил данные', calculate: 'Выполнил расчёт',
+  readRecipe: 'Проверил команды',
+  applyPlan: 'Сохранил изменения', undo: 'Отменил изменения', saveChart: 'Сохранил график',
+  removeChart: 'Убрал график', listCharts: 'Проверил графики', suggestRule: 'Проверил предложение',
+  searchNotes: 'Проверил память', readNote: 'Прочитал запись в памяти', saveNote: 'Сохранил запись в памяти',
+}
+const failedLabels = new Map([
+  ['searchNotes', 'Не удалось проверить память'], ['readNote', 'Не удалось прочитать запись в памяти'],
+  ['saveNote', 'Не удалось изменить запись в памяти'], ['suggestRule', 'Не удалось предложить запись в памяти'],
+])
+
+function failedStepLabel(result: unknown) {
+  if (result && typeof result === 'object' && 'error' in result) {
+    const { error } = result
+    if (error && typeof error === 'object' && 'details' in error && error.details && typeof error.details === 'object') {
+      const { details } = error
+      const command = 'op' in details ? details.op : 'command' in details ? details.command : undefined
+      if (command === 'trackValue') return 'Не удалось настроить расчёт от отметки'
+      if (command === 'markValue') return 'Не удалось обновить отметку'
+      if (command === 'asTransfer') return 'Не удалось настроить перемещение'
+      if (command === 'setEvent') return 'Не удалось настроить события'
+      if (command === 'setRollupScope') return 'Не удалось изменить условия свода'
+      if (command === 'allocate') return 'Не удалось распределить величину'
+      if (command === 'fulfill') return 'Не удалось подтвердить исполнение'
+      if (command === 'setSectionHome') return 'Не удалось изменить видимость раздела на Главной'
+      if (command === 'moveSection') return 'Не удалось переставить раздел'
+      if (command === 'rememberRule') return 'Не удалось добавить запись в памяти'
+    }
+  }
+  return 'Не удалось выполнить шаг'
+}
+
+type Summary = {
+  changes: string[]
+  undo: MessageItem['undo']
+  onlyNewRules: boolean
+  entries: Entry[]
+  details: ChangeDetail[]
+}
+
+export async function changesByMessage(pool: Pool, ids: string[], timeZone: string, groupId?: string) {
+  const result = new Map<string, Summary>()
+  if (!ids.length) return result
+  const entries = await db(pool).select({
+    kind: journal.kind, before: journal.before, after: journal.after,
+    parentId: journal.parentId, groupPosition: changeGroups.position, position: journal.position,
+    messageId: sql<string>`coalesce(${changeGroups.messageId}, ${changeGroups.id})`, undoOf: changeGroups.undoOf,
+    undone: sql<boolean>`exists(select 1 from app.change_groups u where u.undo_of = ${changeGroups.id})`,
+  }).from(changeGroups).innerJoin(journal, eq(journal.groupId, changeGroups.id))
+    .where(and(or(inArray(changeGroups.messageId, ids), and(isNull(changeGroups.messageId), inArray(changeGroups.id, ids))),
+      groupId ? eq(changeGroups.id, groupId) : undefined))
+    .orderBy(changeGroups.position, journal.position)
+  const rows = entries.filter(row => !('setupStep' in row.after) && !isOverviewMaterialization(row))
+  const history = await changeHistory(pool, rows)
+  for (const row of rows) {
+    const { messageId, kind, undoOf, undone } = row
+    const created = !row.before
+    if (!messageId) continue
+    const summary: Summary = result.get(messageId) ?? {
+      changes: [], undo: 'available', onlyNewRules: true, entries: [], details: [],
+    }
+    summary.onlyNewRules &&= kind === 'rule' && created && !undoOf
+    if (undoOf) summary.undo = null
+    else if (undone) summary.undo = 'undone'
+    const atStep = history(row)
+    const details = describeEntry(row, atStep, timeZone)
+    if (details.length) {
+      summary.entries.push(row)
+      summary.details.push(...details)
+    }
+    // Короткое описание используется также во время обработки и в истории ошибок.
+    const first = details[0]
+    const table = atStep.name(row.parentId)
+    const description = kind === 'record' && created && first
+      ? `Добавил запись «${first.label}»${table ? ' в «' + table + '»' : ''}`
+      : first ? [first.label, first.value].filter(Boolean).join(' ') : 'Данные не изменились'
+    summary.changes.push(description.replaceAll(/\s+/g, ' ').slice(0, 300))
+    result.set(messageId, summary)
+  }
+  return result
+}
+
+export async function summarizeStep(pool: Pool, messageId: string, step: ChatStep, timeZone: string): Promise<StepSummary> {
+  const { name, ok, result } = step
+  if (!ok) return { ok, label: name === 'applyPlan' ? failedStepLabel(result) : failedLabels.get(name) ?? 'Не удалось выполнить шаг' }
+  if (result && typeof result === 'object' && ('alreadyApplied' in result || ('groupId' in result && result.groupId === ''))) {
+    return { ok, label: 'Проверил уже применённые изменения' }
+  }
+  if ((name === 'applyPlan' || name === 'changeWidgets' || name === 'saveNote') && result && typeof result === 'object'
+    && 'groupId' in result && typeof result.groupId === 'string' && result.groupId) {
+    const summary = (await changesByMessage(pool, [messageId], timeZone, result.groupId)).get(messageId)
+    const label = name === 'saveNote' ? summary?.details[0]?.label : summary?.changes[0]
+    if (label) return { ok, label }
+  }
+  return { ok, label: labels[name] ?? 'Готово' }
+}
+
+async function outcomes(pool: Pool, ids: string[], timeZone: string) {
+  const [summaries, usage] = await Promise.all([changesByMessage(pool, ids, timeZone), usageByMessage(pool, ids)])
+  const results = new Map<string, TurnOutcome>()
+  for (const id of ids) {
+    const summary = summaries.get(id)
+    results.set(id, { label: changeLabel(summary?.entries ?? []), details: summary?.details ?? [], usage: usage.get(id) })
+  }
+  return { summaries, results }
+}
+
+async function turnPage(pool: Pool, { before, limit }: z.infer<typeof page>, chatId: string) {
+  // Курсор идёт по ходам, чтобы вопрос и ответ не попадали на разные страницы.
+  const rows = await db(pool).select({
+    id: messages.id, position: messages.position, text: messages.text, createdAt: messages.createdAt,
+  }).from(messages)
+    .where(and(eq(messages.role, 'user'), before ? lt(messages.position, before) : undefined, eq(messages.chatId, chatId)))
+    .orderBy(desc(messages.position)).limit(limit + 1)
+  const turns = rows.slice(0, limit)
+  return { turns, ids: turns.map(row => row.id), nextBefore: rows.length > limit ? turns[limit - 1]!.position : null }
+}
+
+export async function journalPage(pool: Pool, input: unknown, timeZone: string, now = new Date()): Promise<JournalPage> {
+  const { limit, before } = parse(page, input)
+  // Один курсор для двух независимых последовательностей. Ручную правку
+  // представляет её группа, независимо от количества автосохранений.
+  const { rows } = await db(pool).execute<{
+    id: string, text: string, createdAt: Date | string, sectionName: string | null, cursor: number, manual: boolean
+  }>(sql`
+    with entries as not materialized (
+      select m.id, m.text, m.created_at as "createdAt", s.name as "sectionName",
+        m.position::bigint * 2 as cursor, false as manual
+      from ${messages} m join ${chats} c on c.id = m.chat_id left join ${sections} s on s.id = c.section_id
+      where m.role = 'user' and m.status <> 'processing'
+      union all
+      select g.id, coalesce(nullif(j.after->>'title', ''), 'Запись в памяти'), g.created_at,
+        coalesce(s.name, 'Профиль'), g.position::bigint * 2 + 1, true
+      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind = 'rule'
+        left join ${sections} s on s.id = (j.after->>'sectionId')::uuid
+      where g.message_id is null and g.undo_of is null
+    )
+    select * from entries
+    ${before ? sql`where ("createdAt", cursor) < (select "createdAt", cursor from entries where cursor = ${before})` : sql``}
+    order by "createdAt" desc, cursor desc limit ${limit + 1}
+  `)
+  const turns = rows.slice(0, limit).map(row => ({ ...row, createdAt: new Date(row.createdAt) }))
+  const nextBefore = rows.length > limit ? Number(turns[limit - 1]!.cursor) : null
+  const days = turns.map(row => localDay(row.createdAt, timeZone))
+  const [{ summaries, results }, totals] = await Promise.all([
+    outcomes(pool, turns.map(row => row.id), timeZone), spending(pool, days, timeZone, now),
+  ])
+  return {
+    items: turns.map((row, i) => ({
+      messageId: row.id, text: row.text, sectionName: row.sectionName,
+      ...(row.manual && summaries.get(row.id)?.undo === 'available' && { manualGroupId: row.id }),
+      createdAt: row.createdAt.toISOString(), day: days[i]!, outcome: results.get(row.id)!,
+    })),
+    nextBefore, ...totals,
+  }
+}
+
+const messagesPage = page.extend({ chatId: z.uuid().optional() })
+
+type Links = { id: string, openMain: boolean, openSectionId: string | null, transitions: ChatTransition[] }
+
+// Подписи отделены от неизменного текста предложения. Переименование раздела,
+// завершение дочернего хода и отмена видны при повторном чтении всей страницы.
+async function pageLinks(pool: Pool, rows: Links[], timeZone: string) {
+  const links = new Map<string, Pick<MessageItem, 'transitions' | 'proposal'>>()
+  const targets = new Map<string, ChatTransition[]>()
+  for (const row of rows) {
+    if (row.transitions.length) targets.set(row.id, row.transitions)
+    else if (row.openMain || row.openSectionId) {
+      targets.set(row.id, [{ sectionId: row.openMain ? null : row.openSectionId, draft: '' }])
+    }
+  }
+  if (!targets.size) return links
+  const ids = [...new Set([...targets.values()].flat().flatMap(t => t.sectionId ?? []))]
+  const database = db(pool)
+  const proposalIds = [...targets.keys()]
+  const [names, deliveries, replaced] = await Promise.all([
+    database.select().from(sections).where(inArray(sections.id, ids)),
+    database.select({
+      proposalId: proposalDeliveries.proposalId, sectionId: proposalDeliveries.sectionId, error: proposalDeliveries.error,
+      messageId: proposalDeliveries.messageId, chatId: chats.id, status: messages.status,
+      kind: messages.resultKind, text: messages.text,
+    }).from(proposalDeliveries).leftJoin(messages, eq(messages.replyTo, proposalDeliveries.messageId))
+      .leftJoin(chats, and(eq(chats.id, messages.chatId), eq(chats.archived, false)))
+      .where(inArray(proposalDeliveries.proposalId, proposalIds)),
+    replacedParts(database, proposalIds),
+  ])
+  const bySection = new Map(names.map(row => [row.id, row]))
+  const byPart = new Map(deliveries.map(row => [row.proposalId + '/' + row.sectionId, row]))
+  const summaries = await changesByMessage(pool, deliveries.flatMap(row => row.messageId ?? []), timeZone)
+  for (const [id, items] of targets) {
+    const parts: ProposalPart[] = []
+    const transitions = []
+    for (const target of items) {
+      const section = target.sectionId ? bySection.get(target.sectionId) : undefined
+      if (!isDestination(target)) {
+        if (!target.sectionId || (section && !section.archived)) {
+          transitions.push({ ...target, name: section?.name ?? 'Главная' })
+        }
+        continue
+      }
+      const key = id + '/' + target.sectionId
+      const delivery = byPart.get(key)
+      const part: ProposalPart = { ...target, name: section?.name ?? 'Раздел', status: 'pending' }
+      if (!delivery && replaced.has(key)) part.status = 'replaced'
+      else if (delivery?.messageId) {
+        if (section && !section.archived && delivery.chatId) part.chatId = delivery.chatId
+        if (delivery.status === 'error' || delivery.kind === 'clarification') {
+          part.status = delivery.status === 'error' ? 'error' : 'clarification'
+          part.text = delivery.text ?? undefined
+        }
+        else if (delivery.status === 'done') {
+          part.status = 'done'
+          const label = changeLabel(summaries.get(delivery.messageId)?.entries ?? [])
+          part.text = label[0]!.toLowerCase() + label.slice(1)
+        }
+        else part.status = 'processing'
+      }
+      else if (delivery?.error || !section || section.archived) {
+        part.status = 'error'
+        part.text = delivery?.error ?? 'Раздел в архиве.'
+      }
+      parts.push(part)
+    }
+    links.set(id, {
+      transitions: transitions.length ? transitions : undefined,
+      proposal: parts.length ? { id, parts } : undefined,
+    })
+  }
+  return links
+}
+
+export async function messagePage(pool: Pool, input: unknown, timeZone: string): Promise<MessagePage> {
+  const { chatId, ...cursor } = parse(messagesPage, input)
+  const chat = await readChat(pool, chatId)
+  if (!chat) return { chat, items: [], nextBefore: null }
+  const { turns, ids, nextBefore } = await turnPage(pool, cursor, chat.id)
+  if (!turns.length) return { chat, items: [], nextBefore: null }
+  const rows = await db(pool).select({
+    id: messages.id, chatId: messages.chatId, clientId: messages.clientId, text: messages.text, status: messages.status,
+    openMain: messages.openMain, openSectionId: messages.openSectionId, transitions: messages.transitions, needsNewChat: messages.needsNewChat,
+    suggestion: {
+      title: ruleSuggestions.title, text: ruleSuggestions.text, sectionId: ruleSuggestions.sectionId,
+      status: ruleSuggestions.status, enabled: ruleSuggestions.enabled,
+    },
+    role: messages.role, replyTo: messages.replyTo, position: messages.position, createdAt: messages.createdAt,
+    confirmed: sql<boolean>`${messages.steps} @> '[{"name":"confirmProposal","ok":true}]'::jsonb`,
+    // В старых шагах хранятся готовые подписи. Меняем только системные формулировки.
+    steps: sql<StepSummary[]>`coalesce((select jsonb_agg(jsonb_build_object(
+      'ok', (s->>'ok')::boolean, 'label', coalesce(case
+        when s->>'name' = 'searchNotes' and s->>'label' = 'Проверил заметки' then ${labels.searchNotes}
+        when s->>'name' = 'readNote' and s->>'label' = 'Прочитал заметку' then ${labels.readNote}
+        when s->>'name' = 'saveNote' and s->>'label' = 'Сохранил заметку' then ${labels.saveNote}
+        when s->>'name' = 'applyPlan' then regexp_replace(s->>'label', '^Добавил заметку(?= |$)', 'Добавил запись в памяти')
+        else s->>'label' end, 'Проверил данные')))
+      from jsonb_array_elements(${messages.steps}) s), '[]'::jsonb)`,
+  }).from(messages).leftJoin(ruleSuggestions, eq(ruleSuggestions.messageId, messages.id))
+    .where(and(eq(messages.chatId, chat.id), or(inArray(messages.id, ids), inArray(messages.replyTo, ids)))).orderBy(messages.position)
+  const [{ summaries, results }, links] = await Promise.all([outcomes(pool, ids, timeZone), pageLinks(pool, rows, timeZone)])
+  return {
+    chat,
+    items: rows.map(({ openMain: _main, openSectionId: _section, transitions: _targets, confirmed, suggestion, ...row }) => {
+      const summary = row.replyTo ? summaries.get(row.replyTo) : undefined
+      const link = links.get(row.id)
+      const forwardingOnly = !summary && (confirmed || link?.proposal)
+      return {
+        ...row, createdAt: row.createdAt.toISOString(),
+        ...link,
+        ruleSuggestion: summary?.undo === 'undone' ? undefined : suggestion ?? undefined,
+        outcome: row.replyTo && row.status !== 'processing' && !forwardingOnly ? results.get(row.replyTo) : undefined,
+        changes: summary?.changes ?? [], undo: row.status === 'processing' ? null : summary?.undo ?? null,
+      }
+    }),
+    nextBefore,
+  }
+}

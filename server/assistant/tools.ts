@@ -1,0 +1,158 @@
+import { z } from 'zod'
+import type { ChatScope } from '../../shared/chat'
+import { removeChartSchema, saveChartSchema } from '../../shared/charts'
+import { commandSchema, planSchema } from '../../shared/commands'
+import { querySchema } from '../../shared/query'
+import { widgetPlanSchema } from '../../shared/widgets'
+import {
+  applyPlan, calculate, changeWidgets, describeCatalog, EngineError, listCharts, listWidgets, listWidgetTemplates,
+  readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, type ChangeContext,
+} from '../engine'
+import { parse } from '../engine/errors'
+import { calculationSchema } from '../engine/calculate'
+import { readNotePage, readNoteSchema, saveNote, saveNoteSchema, searchNotes, searchNotesSchema } from './notes'
+import { offerRule, suggestRuleSchema, type OfferRule } from './rule-suggestions'
+import { smallDirectories } from './directories'
+import { confirmSchema, dispatchProposal, type Forwarded } from './proposals'
+import type { ToolCall, ToolSpec } from './provider'
+import { obligationsGuide, trackingGuide } from './recipes'
+import { widgetGuide } from './widget-guide'
+
+type ToolContext = ChangeContext & { now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule }
+const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setSectionHome', 'moveSection'] as const
+const compactValues = z.looseObject({}).optional()
+
+export function compactCatalog(catalog: Awaited<ReturnType<typeof describeCatalog>>) {
+  const { schemaVersion, sections, collections } = catalog
+  return {
+    schemaVersion,
+    sections: sections.map(({ id, name, hiddenOnHome }) => ({ id, name, hiddenOnHome: hiddenOnHome ?? false })),
+    collections: collections.map(({ id, sectionId, name, event }) => ({ id, sectionId, name, ...(event ? { event } : {}) })),
+  }
+}
+
+async function catalogDetails({ sectionId }: { sectionId?: string }, ctx: ToolContext) {
+  const catalog = await describeCatalog({ pool: ctx.pool, scope: ctx.scope, sectionId })
+  if (!ctx.scope.sectionId && !sectionId && catalog.sections.length > 1) return compactCatalog(catalog)
+  return { ...catalog, directories: await smallDirectories(ctx.pool, catalog, ctx.timeZone ?? 'UTC', ctx.scope) }
+}
+
+// Один локальный тип может встречаться в сотне команд. Сокращаем только
+// имена определений JSON Schema и соответствующие ссылки, сохраняя все ограничения.
+function shortReferences(schema: Record<string, unknown>) {
+  if (!schema.definitions || typeof schema.definitions !== 'object') return schema
+  const refs = new Map<string, string>()
+  schema.definitions = Object.fromEntries(Object.entries(schema.definitions).map(([name, value], i) => {
+    const key = 's' + i
+    refs.set('#/definitions/' + name, '#/definitions/' + key)
+    return [key, value]
+  }))
+  return JSON.parse(JSON.stringify(schema, (key, value) =>
+    key === '$ref' && typeof value === 'string' ? refs.get(value) ?? value : value)) as Record<string, unknown>
+}
+
+function tool<T>(name: string, description: string, schema: z.ZodType<T>, write: boolean,
+  execute: (input: T, context: ToolContext) => Promise<unknown>, modelSchema: z.ZodType = schema) {
+  const parameters = z.toJSONSchema(modelSchema, {
+    io: 'input', target: 'draft-7', reused: 'ref',
+    override({ jsonSchema }) {
+      // UUID встречается почти в каждом аргументе. Сервер по-прежнему проверяет полный формат через Zod.
+      if (jsonSchema.format === 'uuid') delete jsonSchema.pattern
+    },
+  })
+  delete parameters.$schema
+  return {
+    spec: { name, description, parameters: shortReferences(parameters) },
+    write,
+    invoke: (input: unknown, context: ToolContext) => execute(parse(schema, input), context),
+  }
+}
+
+const tools = [
+  tool('readRecipe', 'Техническая справка о командах.',
+    z.strictObject({ mechanics: z.enum(['tracking', 'obligations']) }), false,
+    async ({ mechanics }) => ({ mechanics, guide: mechanics === 'tracking' ? trackingGuide : obligationsGuide })),
+  tool('calculate', 'Десятичные строки, результат в value. subtract = left минус right. scale округляет до N знаков.',
+    calculationSchema, false, calculate),
+  tool('searchNotes', 'Поиск в памяти. sectionId:null — общая.', searchNotesSchema, false, searchNotes),
+  tool('readNote', 'Текст по id. Продолжение с offset=nextOffset.', readNoteSchema, false, readNotePage),
+  tool('saveNote', 'Один вызов на запись в памяти. Создай по title и text. Правь по id и expectedVersion. remove удаляет. После saved:true не повторяй.', saveNoteSchema, true, saveNote),
+  tool('suggestRule', 'Предложить запись в памяти. sectionId:null — общая.', suggestRuleSchema, false, offerRule),
+  tool('describeCatalog', 'Каталог и справочники. На Главной укажи sectionId.',
+    z.strictObject({ sectionId: z.uuid().toLowerCase().optional() }), false, catalogDetails),
+  tool('runQuery', 'Записи или агрегаты. via — ID ссылки. movements:true разворачивает обе стороны для суммы или детализации по fromFieldId.',
+    querySchema, false, runQuery),
+  tool('applyPlan', 'Настройки и записи атомарно. На Главной только настройки и начальные имена справочников. С createSection добавь rememberRule.',
+    z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
+    ({ commands, expectedSchemaVersion }, ctx) => applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true }),
+    z.strictObject({
+      // Подробности сложных действий даны в инструкциях и readRecipe. Сервер валидирует полный planSchema.
+      commands: z.array(z.union([
+        ...commandSchema.options.filter(({ shape }) => !describedOperations.some(op => op === shape.op.value)).map((command) => {
+          const { shape } = command
+          if ('event' in shape) return z.strictObject({ ...shape, event: z.looseObject({}).nullable() })
+          if ('targets' in shape) {
+            const target = shape.targets.element.shape
+            return z.strictObject({ ...shape, targets: z.array(z.strictObject({ ...target, values: compactValues })).min(1) })
+          }
+          if ('remainderValues' in shape) {
+            return z.strictObject({ ...shape, date: z.string().optional(), values: compactValues, remainderValues: compactValues })
+          }
+          return command
+        }),
+        z.looseObject({ op: z.enum(describedOperations) }),
+      ])).min(1),
+      expectedSchemaVersion: z.int().nonnegative().optional(),
+    })),
+  tool('describeWidgets', 'Виджеты и команды настройки. Без sectionId на Главной — её видимые карточки.',
+    z.strictObject({ sectionId: z.uuid().toLowerCase().optional() }), false, async (input, ctx) => {
+      const sectionId = input.sectionId ?? ctx.scope.sectionId
+      if (!sectionId) {
+        const widgets = await readHomeWidgets(ctx)
+        return { guide: widgetGuide, widgets: widgets.map(({ id, sectionId, title, version, pinned }) => ({ id, sectionId, title, version, pinned })) }
+      }
+      const [widgets, templates] = await Promise.all([
+        listWidgets({ ...ctx, sectionId }), listWidgetTemplates({ ...ctx, sectionId }),
+      ])
+      return { guide: widgetGuide, widgets, templates }
+    }),
+  tool('changeWidgets', 'Настроить обзор или Главную командами из describeWidgets.',
+    z.strictObject({ commands: widgetPlanSchema }), true, ({ commands }, ctx) => changeWidgets(commands, ctx),
+    z.strictObject({ commands: z.array(z.record(z.string(), z.unknown())) })),
+  tool('confirmProposal', 'По явному согласию на Главной отправить предыдущее предложение из proposalId.',
+    confirmSchema, false, async ({ proposalId }, ctx) => {
+      if (!ctx.messageId) throw new EngineError('CONFLICT', 'Подтверждение возможно только в новом сообщении.')
+      const { forwarded, sent, failed } = await dispatchProposal(ctx.pool, proposalId, { scope: ctx.scope, messageId: ctx.messageId })
+      ctx.forwarded?.(forwarded)
+      return { sent, failed }
+    }),
+  tool('undo', 'Отмена сообщения в этом чате. На Главной только настройки. По умолчанию последнее.',
+    z.strictObject({ messageId: z.uuid().optional() }), true, ({ messageId }, ctx) => undoMessage(messageId, ctx)),
+  tool('listCharts', 'Получить список сохранённых графиков.', z.strictObject({}), false, (_, ctx) => listCharts(ctx)),
+  tool('saveChart', 'Сохранить график. Для изменения существующего передать chartId и полную новую конфигурацию.',
+    saveChartSchema, true, saveChart, saveChartSchema.extend({
+      query: z.record(z.string(), z.unknown()).describe('Полные аргументы runQuery с теми же ключами.'),
+    })),
+  tool('removeChart', 'Убрать сохранённый график.', removeChartSchema, true, removeChart),
+]
+
+export const specs: ToolSpec[] = tools.map(t => t.spec)
+
+export function isWriteTool(name: string): boolean {
+  return tools.some(tool => tool.spec.name === name && tool.write)
+}
+
+export async function callTool(call: ToolCall, context: ToolContext) {
+  const entry = tools.find(t => t.spec.name === call.name)
+  if (!entry) throw new EngineError('VALIDATION', 'Неизвестный инструмент.')
+  let args: unknown
+  try {
+    args = JSON.parse(call.arguments)
+  }
+  catch {
+    throw new EngineError('VALIDATION', 'Аргументы инструмента должны быть объектом JSON.')
+  }
+  const result = await entry.invoke(args, context)
+  const unchanged = result && typeof result === 'object' && 'groupId' in result && result.groupId === ''
+  return { result, changed: entry.write && !unchanged }
+}

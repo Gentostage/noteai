@@ -1,0 +1,76 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+@import "@fontsource-variable/onest";
+
+@theme {
+  --font-sans: "Onest Variable", system-ui, sans-serif;
+  --shadow-2xs: 0 0 #0000;
+  --shadow-xs: 0 0 #0000;
+  --shadow-sm: 0 0 #0000;
+  --shadow-md: 0 0 #0000;
+  --shadow-lg: 0 0 #0000;
+  --shadow-xl: 0 0 #0000;
+  --shadow-2xl: 0 0 #0000;
+}
+
+:root {
+  --ui-radius: 0.375rem;
+  --ui-bg: #fff;
+  --ui-bg-muted: #f6f7fa;
+  --ui-bg-elevated: #f1f3f7;
+  --ui-border: #e4e7ed;
+  --ui-text-highlighted: #171d2b;
+  --ui-text: #343c4b;
+  --ui-text-muted: #697385;
+  --ui-text-dimmed: #71798a;
+  --ui-primary: #2264df;
+}
+
+:root:not(.dark) :is(.workspace-main, .notes-pane) {
+  --ui-text-muted: #5e697d;
+  --ui-text-dimmed: #626e81;
+  --ui-error: #b42432;
+}
+
+.dark {
+  --ui-bg: #191919;
+  --ui-bg-muted: #101113;
+  --ui-bg-elevated: #242527;
+  --ui-border: #313237;
+  --ui-text-highlighted: #f6f7fa;
+  --ui-text: #e1e3e8;
+  --ui-text-muted: #a0a5b0;
+  --ui-text-dimmed: #949aa6;
+  --ui-primary: #75aafa;
+}
+
+body {
+  margin: 0;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+button:enabled, [role="tab"], [role="menuitem"] {
+  cursor: pointer;
+}
+
+:where(button, [role="tab"], [role="menuitem"], [role="option"], [role="combobox"], input:not([type="hidden"], [type="checkbox"]:disabled)) {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+}
+
+:where(button, [role="tab"], [role="menuitem"], [role="option"], [role="combobox"]):focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -2px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-border-accented) transparent;
+}
+
+@media (max-width: 1023px) {
+  input, textarea, select {
+    font-size: 16px;
+  }
+}

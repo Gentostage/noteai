@@ -1,0 +1,140 @@
+import { sql, type SQL } from 'drizzle-orm'
+import type { TimeBoundary, EventSpec } from '../../../shared/events'
+import type { Tx } from '../../db'
+import type { readCatalog } from '../catalog'
+import type { EventTable } from '../obligation-query'
+import { EngineError } from '../errors'
+import { column, currencyColumn, table } from '../names'
+import type { RowQuery } from './computed'
+import type { queryCalendar } from './filters'
+import { baseAlias, type QuerySource } from './source'
+
+export type QueryCalendar = ReturnType<typeof queryCalendar> & {
+  page?: {
+    catalog: Awaited<ReturnType<typeof readCatalog>>
+    tables: Map<string, EventTable>
+  }
+  before?: { collectionId: string, dateFieldId: string, date: string, at: string, createdAt: string, id: string }
+}
+
+export function throughNow(type: string, calendar: QueryCalendar) {
+  const instant = sql`${calendar.now}::timestamptz`
+  return type === 'date' ? sql`(${instant} AT TIME ZONE ${calendar.timeZone})::date` : instant
+}
+
+export function registerClock(calendar: QueryCalendar, collectionId: string, dateId: string, type: string) {
+  const bound = throughNow(type, calendar)
+  const obligation = calendar.page?.tables.get(collectionId)?.meta.event?.obligation
+  if (!calendar.before && !calendar.clocks.has(collectionId)) {
+    const next = type === 'datetime'
+      ? sql`SELECT min(${column(dateId)}) ${obligation ? sql`+ interval '1 millisecond'` : sql``} AS instant FROM ${table(collectionId)}
+            WHERE NOT deleted AND ${column(dateId)} ${obligation ? sql`>=` : sql`>`} ${bound}`
+      : sql`SELECT NULL::timestamptz AS instant`
+    calendar.clocks.set(collectionId, next)
+  }
+}
+
+export async function timeSelection(
+  query: RowQuery, event: EventSpec | null, source: QuerySource, calendar: QueryCalendar, grouped: boolean, saved: boolean,
+) {
+  // У прежних сводов режим отсутствует. Назначение даты таблице не должно менять их историю.
+  const mode = query.timeline ?? (!saved && grouped && event?.dateFieldId ? 'current' : 'all')
+  const cutoff = saved ? calendar.before : undefined
+  const dateId = event?.dateFieldId ?? ((query.timeline || cutoff) && query.sinceLast?.dateFieldId)
+  if (!dateId) {
+    if (mode !== 'all') throw new EngineError('VALIDATION', 'Укажите дату действия в настройке событий таблицы.')
+    return
+  }
+  const date = await source.resolve({ fieldId: dateId })
+  const bound = throughNow(date.metadata.type, calendar)
+  const planned = sql`${date.value} > ${bound}`
+  registerClock(calendar, query.collectionId, dateId, date.metadata.type)
+  function beforeBoundary(value: SQL, createdAt: SQL, id: SQL) {
+    if (!cutoff) return sql`${value} <= ${bound}`
+    const dateOnly = date.metadata.type === 'date'
+    if (cutoff.collectionId === query.collectionId && cutoff.dateFieldId === dateId) {
+      const type = dateOnly ? sql`date` : sql`timestamptz`
+      return sql`(${value}, ${createdAt}, ${id}) < (${cutoff.date}::${type}, ${cutoff.createdAt}::timestamptz, ${cutoff.id}::uuid)`
+    }
+    const instant = dateOnly ? sql`(${value}::timestamp AT TIME ZONE ${calendar.timeZone})` : value
+    return sql`${instant} < ${cutoff.at}::timestamptz`
+  }
+  const upperBound = mode === 'current' || cutoff !== undefined
+  const rowBefore = beforeBoundary(date.value, sql`${baseAlias}.created_at`, sql`${baseAlias}.id`)
+  return {
+    planned,
+    markerFilter: upperBound ? sql`AND ${beforeBoundary(column(dateId), sql`created_at`, sql`id`)}` : undefined,
+    filter: mode === 'future' ? (upperBound ? sql`${planned} AND ${rowBefore}` : planned)
+      : upperBound ? sql`(${date.value} IS NULL OR ${rowBefore})` : undefined,
+  }
+}
+
+export function refreshBoundary(tx: Tx, calendar: QueryCalendar, always: true): Promise<Required<TimeBoundary>>
+export function refreshBoundary(tx: Tx, calendar: QueryCalendar): Promise<TimeBoundary>
+export async function refreshBoundary(tx: Tx, calendar: QueryCalendar, always = false): Promise<TimeBoundary> {
+  if (!calendar.clocks.size && !always) return {}
+  const midnight = sql`SELECT (date_trunc('day', ${calendar.now}::timestamptz AT TIME ZONE ${calendar.timeZone})
+    + interval '1 day') AT TIME ZONE ${calendar.timeZone} AS instant`
+  const { rows } = await tx.execute<{ at: string }>(sql`
+    SELECT to_timestamp(ceil(extract(epoch FROM min(instant)) * 1000) / 1000) AS at FROM (${sql.join([midnight, ...calendar.clocks.values()], sql` UNION ALL `)}) AS boundaries
+  `)
+  return { serverNow: calendar.now, nextChangeAt: new Date(rows[0]!.at).toISOString() }
+}
+
+export async function afterBaseline(
+  baseline: NonNullable<RowQuery['baseline']>, owner: { collectionId: string, recordId: SQL }, dateFieldId: string,
+  calendar: QueryCalendar, source: QuerySource,
+) {
+  const date = await source.resolve({ fieldId: dateFieldId })
+  const at = sql`baseline.${column(baseline.atFieldId)}`
+  const after = date.metadata.type === 'date'
+    ? sql`(${date.value}, ${baseAlias}.created_at) > ((${at} AT TIME ZONE ${calendar.timeZone})::date, ${at})`
+    : sql`${date.value} > ${at}`
+  return sql`EXISTS (
+    SELECT 1 FROM ${table(owner.collectionId)} AS baseline
+    WHERE baseline.id = ${owner.recordId} AND NOT baseline.deleted
+      AND baseline.${column(baseline.valueFieldId)} IS NOT NULL AND ${after}
+  )`
+}
+
+export function incomingValue(value: SQL, received: SQL, loss: SQL) {
+  return sql`coalesce(${received}, -${value}::numeric - ${loss})`
+}
+
+// Стороны существуют только в запросе свода. Сама запись, её версия и дата остаются одними.
+export async function movementJoin(query: RowQuery, event: EventSpec | null, source: QuerySource) {
+  if (!query.movements) return { join: sql``, measures: false }
+  if (!event?.transfer || !event.valueFieldId) {
+    throw new EngineError('VALIDATION', 'Для двух направлений сначала настройте перемещения в исходной таблице.')
+  }
+  const { fromFieldId, toFieldId, receivedFieldId, lossFieldId, unitFieldId } = event.transfer
+  const { metadata } = await source.resolve({ fieldId: event.valueFieldId })
+  const value = sql`${baseAlias}.${column(metadata.id)}`
+  const from = sql`${baseAlias}.${column(fromFieldId)}`
+  const to = sql`${baseAlias}.${column(toFieldId)}`
+  const loss = lossFieldId ? sql`coalesce(${baseAlias}.${column(lossFieldId)}, 0)` : sql`0`
+  const received = receivedFieldId ? sql`${baseAlias}.${column(receivedFieldId)}` : sql`NULL`
+  const units = receivedFieldId ? (await source.resolve({ fieldId: receivedFieldId })).metadata.unit : metadata.unit
+  const measures = metadata.type !== 'money' && (!!unitFieldId || metadata.unit !== units)
+  let joins = sql``
+  let unit = metadata.type === 'money' ? sql`${baseAlias}.${currencyColumn(metadata.id)}` : sql`${metadata.unit}::text`
+  let otherUnit = metadata.type === 'money'
+    ? receivedFieldId ? sql`coalesce(${baseAlias}.${currencyColumn(receivedFieldId)}, ${unit})` : unit
+    : sql`${units}::text`
+  if (measures && unitFieldId) {
+    const target = table((await source.resolve({ fieldId: fromFieldId })).metadata.targetCollectionId!)
+    joins = sql`LEFT JOIN ${target} src ON src.id = ${from} LEFT JOIN ${target} dst ON dst.id = ${to}`
+    unit = sql`src.${column(unitFieldId)}`
+    otherUnit = sql`dst.${column(unitFieldId)}`
+  }
+  if (query.aggregates.some(agg => agg.op !== 'sum' || !('field' in agg)
+    || agg.field.fieldId !== metadata.id || agg.field.via)) {
+    throw new EngineError('INVALID_AGGREGATE', 'В двух направлениях суммируйте только основную величину события.')
+  }
+  const join = sql`${joins} CROSS JOIN LATERAL (
+    SELECT ${from} AS owner_id, ${value} AS amount, ${unit} AS unit
+    UNION ALL SELECT ${to}, ${incomingValue(value, received, loss)}, ${otherUnit}
+    WHERE ${to} IS NOT NULL
+  ) AS sides`
+  return { join, measures }
+}

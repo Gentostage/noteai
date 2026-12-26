@@ -1,0 +1,275 @@
+import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import type { SQL } from 'drizzle-orm'
+import type { Pool } from 'pg'
+import { z } from 'zod'
+import type { ChatScope } from '../../shared/chat'
+import type { EventSpec } from '../../shared/events'
+import type { ComputedField } from '../../shared/commands'
+import { withTransaction, type Tx } from '../db'
+import { collections, fields, options, relations, sections } from '../db/schema'
+import type { CatalogObject, Change, Field } from '../db/schema'
+import { checkQueryDependencies } from './query-dependencies'
+import { EngineError, parse } from './errors'
+import { checkEventField, checkEventRemoval, validateEventSpec } from './event-config'
+import { column, relationTable, table } from './names'
+import { chatAccess, isScopeViolation, type ChatAccess } from './scope'
+
+const entities = { section: sections, collection: collections, field: fields, option: options, relation: relations }
+export type CatalogKind = keyof typeof entities
+
+function active<T extends CatalogObject>(value: T | undefined, label: string, id: string, archived = false): T {
+  if (!value || (!archived && value.archived)) {
+    throw new EngineError('NOT_FOUND', `${label}. Объект не найден или в архиве.`, { id })
+  }
+  return value
+}
+
+export async function getSection(tx: Tx, id: string, archived = false) {
+  const [row] = await tx.select().from(sections).where(eq(sections.id, id))
+  return active(row, 'Раздел', id, archived)
+}
+
+export async function getCollection(tx: Tx, id: string, archived = false) {
+  const [row] = await tx.select().from(collections).where(eq(collections.id, id))
+  const collection = active(row, 'Таблица', id, archived)
+  await getSection(tx, collection.sectionId)
+  return collection
+}
+
+export async function getField(tx: Tx, id: string, archived = false) {
+  const [row] = await tx.select().from(fields).where(eq(fields.id, id))
+  const field = active(row, 'Поле', id, archived)
+  await getCollection(tx, field.collectionId)
+  return field
+}
+
+export async function getRelation(tx: Tx, id: string, archived = false) {
+  const [row] = await tx.select().from(relations).where(eq(relations.id, id))
+  const relation = active(row, 'Тип связи', id, archived)
+  await getCollection(tx, relation.sourceCollectionId)
+  await getCollection(tx, relation.targetCollectionId)
+  return relation
+}
+
+async function getOption(tx: Tx, id: string, archived = false) {
+  const [row] = await tx.select().from(options).where(eq(options.id, id))
+  const option = active(row, 'Вариант выбора', id, archived)
+  await getField(tx, option.fieldId)
+  return option
+}
+
+export function listFields(tx: Tx, collectionId: string) {
+  return tx.select().from(fields).where(and(eq(fields.collectionId, collectionId), eq(fields.archived, false))).orderBy(fields.position)
+}
+
+export function incomingLinks(tx: Tx, collectionId: string) {
+  return tx.select().from(fields).where(and(eq(fields.targetCollectionId, collectionId), eq(fields.archived, false))).orderBy(fields.position)
+}
+
+export function collectionRelations(tx: Tx, collectionId: string) {
+  return tx.select().from(relations).where(and(eq(relations.archived, false),
+    or(eq(relations.sourceCollectionId, collectionId), eq(relations.targetCollectionId, collectionId))))
+}
+
+export function dependency(reason: string, id: string): never {
+  throw new EngineError('DEPENDENCY', reason, { id })
+}
+
+export async function inUse(tx: Tx, target: SQL, condition: SQL = sql`true`) {
+  const result = await tx.execute(sql`select 1 from ${target} where not deleted and (${condition}) limit 1`)
+  return result.rows.length > 0
+}
+
+async function checkCollectionArchive(tx: Tx, id: string, undoCreation: boolean, scope = new Set([id]), access?: ChatAccess, sectionId?: string) {
+  await checkQueryDependencies(tx, 'collection', id, scope, access, sectionId)
+  const field = (await incomingLinks(tx, id)).find(link => !scope.has(link.collectionId))
+  if (field) {
+    await access?.collection(field.collectionId)
+    dependency(`С этой таблицей связан столбец «${field.name}».`, field.id)
+  }
+  const relation = (await collectionRelations(tx, id)).find(link =>
+    undoCreation || !scope.has(link.sourceCollectionId) || !scope.has(link.targetCollectionId),
+  )
+  if (relation) {
+    await access?.entity('relation', relation.id)
+    dependency(`Используется связь «${relation.name}».`, relation.id)
+  }
+  if (undoCreation && ((await listFields(tx, id)).length || await inUse(tx, table(id)))) {
+    dependency('После создания таблицы в неё добавили столбцы или записи.', id)
+  }
+}
+
+async function checkFieldArchive(tx: Tx, field: Field, undoCreation: boolean) {
+  await checkEventField(tx, field.id)
+  const collection = await getCollection(tx, field.collectionId)
+  if (collection.titleFieldId === field.id) {
+    dependency(`«${field.name}» служит названием записи. Сначала смените поле-название.`, field.id)
+  }
+  if (collection.excludeFromTotalsFieldId === field.id) {
+    dependency(`«${field.name}» исключает записи из итогов. Сначала снимите это назначение.`, field.id)
+  }
+  if (!field.computed && (undoCreation || field.type === 'link')
+    && await inUse(tx, table(field.collectionId), sql`${column(field.id)} is not null`)) {
+    dependency(`Поле «${field.name}» используется в записях.`, field.id)
+  }
+  if (undoCreation && field.type === 'choice') {
+    const [option] = await tx.select().from(options).where(and(eq(options.fieldId, field.id), eq(options.archived, false)))
+    if (option) dependency('После создания поля добавлен вариант выбора.', option.id)
+  }
+}
+
+async function checkFieldRestore(tx: Tx, field: Field) {
+  if (field.type !== 'link' && field.type !== 'choice') return
+  if (field.targetCollectionId) await getCollection(tx, field.targetCollectionId)
+  // Пока поле было скрыто, запись могли восстановить без проверки его старых значений.
+  const value = sql`src.${column(field.id)}`
+  const target = field.targetCollectionId
+    ? sql`select 1 from ${table(field.targetCollectionId)} where id = ${value} and not deleted`
+    : sql`select 1 from ${options} where id = ${value} and field_id = ${field.id} and not archived`
+  if (await inUse(tx, sql`${table(field.collectionId)} src`, sql`${value} is not null and not exists (${target})`)) {
+    dependency(`В поле «${field.name}» осталась ссылка на удалённую запись или вариант выбора.`, field.id)
+  }
+}
+
+async function checkArchive(tx: Tx, kind: CatalogKind, object: CatalogObject, undoCreation: boolean, access?: ChatAccess) {
+  const id = object.id
+  if (kind !== 'collection') await checkQueryDependencies(tx, kind, id, undefined, access)
+  switch (kind) {
+    case 'section': {
+      const children = await tx.select().from(collections).where(and(eq(collections.sectionId, id), eq(collections.archived, false)))
+      if (undoCreation && children.length) dependency('После создания раздела в нём появились таблицы.', id)
+      const scope = new Set(children.map(c => c.id))
+      for (const child of children) await checkCollectionArchive(tx, child.id, false, scope, access, id)
+      break
+    }
+    case 'collection':
+      await checkCollectionArchive(tx, id, undoCreation, undefined, access)
+      break
+    case 'field':
+      await checkFieldArchive(tx, object as Field, undoCreation)
+      break
+    case 'relation':
+      if (await inUse(tx, relationTable(id))) dependency('Сначала разорвите связи между записями.', id)
+      break
+    case 'option': {
+      const field = await getField(tx, (object as typeof options.$inferSelect).fieldId)
+      if (await inUse(tx, table(field.collectionId), sql`${column(field.id)} = ${id}`)) {
+        dependency('Вариант выбора используется в записях.', id)
+      }
+    }
+  }
+}
+
+export function checkVersion(current: { id: string, version: number }, expected?: number) {
+  if (expected !== undefined && expected !== current.version) {
+    throw new EngineError('CONFLICT', 'Объект изменился после указанной версии. Обновите данные.', {
+      id: current.id, expected, actual: current.version,
+    })
+  }
+}
+
+const readers = { section: getSection, collection: getCollection, field: getField, option: getOption, relation: getRelation }
+
+type CatalogPatch = {
+  name?: string, archived?: boolean, titleFieldId?: string | null, excludeFromTotalsFieldId?: string | null
+  event?: EventSpec | null, computed?: ComputedField, hiddenOnHome?: boolean, position?: number
+}
+
+export async function changeCatalog(
+  tx: Tx, kind: CatalogKind, id: string, patch: CatalogPatch,
+  undo?: { expectedVersion?: number, creation: boolean }, access?: ChatAccess,
+): Promise<Change> {
+  const before = await readers[kind](tx, id, !!undo)
+  checkVersion(before, undo?.expectedVersion)
+  if ('event' in patch && 'event' in before) {
+    if (patch.event && !before.archived) await validateEventSpec(tx, id, patch.event, access)
+    if (before.event) await checkEventRemoval(tx, id, before.event, patch.event ?? null)
+  }
+  if (patch.titleFieldId) {
+    const field = await getField(tx, patch.titleFieldId)
+    if (kind !== 'collection' || field.collectionId !== id || field.type === 'link' || field.computed) {
+      throw new EngineError('VALIDATION', 'Выберите для названия обычный столбец той же таблицы без связи с другими записями.')
+    }
+  }
+  if (patch.excludeFromTotalsFieldId) {
+    const field = await getField(tx, patch.excludeFromTotalsFieldId)
+    if (kind !== 'collection' || field.collectionId !== id || field.type !== 'boolean' || field.computed) {
+      throw new EngineError('VALIDATION', 'Для исключения из итогов выберите столбец «Да/нет» этого справочника.')
+    }
+  }
+  if (patch.archived) await checkArchive(tx, kind, before, undo?.creation ?? false, access)
+  if (kind === 'field' && before.archived && patch.archived === false) await checkFieldRestore(tx, before as Field)
+  const entity = entities[kind]
+  const update = { ...patch, version: before.version + 1 }
+  await tx.update(entity).set(update).where(eq(entity.id, id))
+  // При возврате таблицы её столбцы доступны для проверки только после снятия архивного признака.
+  if (before.archived && patch.event) await validateEventSpec(tx, id, patch.event, access)
+  return { kind, parentId: null, before, after: { ...before, ...update } }
+}
+
+export async function moveSection(tx: Tx, sectionId: string, beforeId: string | null, expectedVersion?: number): Promise<Change[]> {
+  const rows = await tx.select().from(sections).where(eq(sections.archived, false)).orderBy(sections.position, sections.id)
+  const source = rows.find(row => row.id === sectionId)
+  if (!source) throw new EngineError('NOT_FOUND', 'Раздел не найден или в архиве.', { sectionId })
+  checkVersion(source, expectedVersion)
+  const order = rows.filter(row => row.id !== sectionId)
+  const index = beforeId ? order.findIndex(row => row.id === beforeId) : order.length
+  if (index < 0) throw new EngineError('NOT_FOUND', 'Раздел для перестановки не найден или в архиве.', { beforeId })
+  order.splice(index, 0, source)
+  const moved = order.flatMap((before, i) => {
+    const position = rows[i]!.position
+    if (before.position === position) return []
+    const after = { ...before, position, version: before.version + 1 }
+    const snapshot = before.id === sectionId ? after : { ...after, setupStep: true }
+    return [{ kind: 'section', parentId: null, before, after: snapshot } satisfies Change]
+  })
+  if (!moved.length) throw new EngineError('VALIDATION', 'Раздел уже находится на этом месте.')
+  const pairs = moved.map(({ after }) => sql`(${after.id}::uuid, ${after.position}::int)`)
+  await tx.execute(sql`update ${sections} s set position = p.pos, version = s.version + 1
+    from (values ${sql.join(pairs, sql`, `)}) p(id, pos) where s.id = p.id`)
+  return moved
+}
+
+export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAccess, sectionId?: string) {
+  const requested = sectionId === undefined ? undefined : parse(z.uuid().toLowerCase(), sectionId)
+  if (requested) access?.section(requested)
+  const visible = requested ?? access?.sectionId
+  const activeSections = await tx.select().from(sections)
+    .where(and(eq(sections.archived, false), visible ? eq(sections.id, visible) : undefined)).orderBy(sections.position, sections.id)
+  const activeCollections = await tx.select().from(collections)
+    .where(and(eq(collections.archived, false), inArray(collections.sectionId, activeSections.map(s => s.id))))
+    .orderBy(collections.position)
+  const collectionIds = new Set(activeCollections.map(c => c.id))
+  const candidates = await tx.select().from(fields)
+    .where(and(eq(fields.archived, false), inArray(fields.collectionId, [...collectionIds]))).orderBy(fields.position)
+  const activeFields: Field[] = []
+  for (const field of candidates) {
+    if (access?.sectionId && field.computed) {
+      try {
+        await access.computed(field.computed)
+      }
+      catch (error) {
+        if (isScopeViolation(error)) continue
+        throw error
+      }
+    }
+    activeFields.push(access?.sectionId && field.targetCollectionId && !collectionIds.has(field.targetCollectionId)
+      ? { ...field, targetCollectionId: null } : field)
+  }
+  const fieldIds = new Set(activeFields.map(f => f.id))
+  const activeOptions = await tx.select().from(options)
+    .where(and(eq(options.archived, false), inArray(options.fieldId, [...fieldIds]))).orderBy(options.position)
+  const activeRelations = await tx.select().from(relations)
+    .where(and(eq(relations.archived, false), inArray(relations.sourceCollectionId, [...collectionIds]),
+      inArray(relations.targetCollectionId, [...collectionIds])))
+    .orderBy(relations.position)
+  return {
+    schemaVersion, sections: activeSections, collections: activeCollections,
+    fields: activeFields, options: activeOptions, relations: activeRelations,
+  }
+}
+
+export function describeCatalog({ pool, scope, sectionId }: { pool: Pool, scope?: ChatScope, sectionId?: string }) {
+  return withTransaction(pool, async (tx, schemaVersion) =>
+    readCatalog(tx, schemaVersion, await chatAccess(tx, scope), sectionId), 'read')
+}
