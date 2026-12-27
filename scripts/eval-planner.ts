@@ -22,9 +22,9 @@ async function verifyCreatedEntries(pool: Pool, turn: DialogueTurn, rows: Planne
   const changes = await changesForTurn(pool, turn.messageId)
   ok(changes.length === rows.length && rows.every(row => !row.archived && row.createdBy === 'ai' && row.version === 1
     && changes.some(change => change.kind === 'entry' && change.before === null && change.after.id === row.id)),
-  'Журнал должен подтверждать создание только ожидаемых записей ежедневника')
+  'Журнал должен подтверждать создание только ожидаемых записей')
   ok(turn.reply?.resultKind === 'saved' && turn.reply.transitions.length === 0,
-    'Запись в ежедневнике должна сохраниться в этом чате без пересылки')
+    'Запись должна сохраниться в этом чате без пересылки')
 }
 
 function toolResults(turn: DialogueTurn, name: string) {
@@ -41,19 +41,20 @@ function acknowledgesNoSignal(text: string) {
 
 const mainScenario: DialogueScenario = {
   dialogue: 'planner-main',
-  name: 'Заметка в ежедневнике с Главной',
+  name: 'Постоянная заметка с Главной',
   phrases: ['Запиши заметку: ключ от реквизиторской лежит в зелёной коробке.'],
   stepNames: ['Запись заметки с Главной'],
   readOnly: [],
   async verify(pool, index, turns, note) {
     const rows = await db(pool).select().from(entries)
     const [entry] = rows
-    ok(rows.length === 1 && entry && entry.parentId === null && entry.labelSectionId === null && entry.done === null
+    ok(rows.length === 1 && entry?.area === 'notes' && entry.parentId === null
+      && entry.labelSectionId === null && entry.done === null && entry.expiresAt === null
       && entry.startDate === null && entry.startAt === null
       && [/ключ/iu, /реквизиторск/iu, /зел[её]н/iu, /коробк/iu].every(word => word.test(entryText(entry))),
-    'С Главной должна появиться одна заметка о ключе в зелёной коробке без даты и метки')
+    'С Главной должна появиться одна постоянная запись о ключе в разделе «Заметки»')
     await verifyCreatedEntries(pool, turns[index]!, [entry])
-    note('В ежедневнике появилась заметка о ключе. Пересылка не потребовалась.')
+    note('В разделе «Заметки» появилась постоянная запись о ключе без пересылки.')
   },
 }
 

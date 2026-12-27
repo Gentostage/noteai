@@ -3,10 +3,11 @@ import type { ComputedField } from './commands'
 import type { Query } from './query'
 import type { chartTypes } from './charts'
 import type { EventSpec, TimeBoundary } from './events'
+import type { EntryArea } from './planner'
 
 type Entity = { id: string, version: number, position: number, archived: boolean }
 type NamedEntity = Entity & { name: string }
-export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean, builtin?: 'planner' | null }
+export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean, builtin?: EntryArea | null }
 export type CollectionMeta = NamedEntity & { sectionId: string, titleFieldId: string | null, excludeFromTotalsFieldId?: string | null, event?: EventSpec | null }
 export type FieldMeta = NamedEntity & {
   collectionId: string
@@ -22,6 +23,7 @@ export type Catalog = {
   schemaVersion: number
   sections: SectionMeta[]
   planner?: SectionMeta
+  notes?: SectionMeta
   collections: CollectionMeta[]
   fields: FieldMeta[]
   options: OptionMeta[]

@@ -36,7 +36,7 @@ export type DialogueScenario = {
     | 'events-money' | 'events-supply' | 'events-hours' | 'events-existing' | 'events-dialogue' | 'events-followups' | 'events-missing-date'
     | 'home-hide' | 'home-restore' | 'home-first' | 'home-pin' | 'home-unpin'
     | 'rules-new-money' | 'rules-new-training' | 'rules-new-reading' | 'rules-behavior' | 'rules-suggestion' | 'rules-upcoming' | 'notes-lifecycle'
-    | 'planner-main' | 'planner-chat' | 'planner-section'
+    | 'planner-main' | 'planner-chat' | 'planner-section' | 'notebook'
     | 'formula-linked' | 'formula-ratio'
     | 'deadlines-new' | 'deadlines-existing' | 'deadlines-transfers'
     | 'goals'

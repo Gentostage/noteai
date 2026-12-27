@@ -1,4 +1,7 @@
+import type { EntryArea } from '#shared/planner'
+
 export type EntryTarget = {
+  area?: EntryArea, title?: string
   id?: string, parentId?: string, day?: string, startAt?: string, endAt?: string, draftKey?: string, focusChildId?: string
 }
 type Page = {
@@ -23,7 +26,7 @@ export function usePlannerPages(area: Ref<string | null>, focusMenu: () => void)
 
   function identify(id: string, draftKey: string) {
     if (!page.value?.target || window.history.state?.[historyKey]?.key !== page.value.key) return
-    page.value = { ...page.value, target: { id, draftKey } }
+    page.value = { ...page.value, target: { id, draftKey, area: page.value.target.area } }
     window.history.replaceState({ ...window.history.state, [historyKey]: page.value }, '')
   }
 
@@ -64,5 +67,8 @@ export function usePlannerPages(area: Ref<string | null>, focusMenu: () => void)
     const { [historyKey]: _page, ...rest } = window.history.state
     window.history.replaceState(rest, '')
   })
-  return { page, show, identify, pop, reset, back: () => window.history.back() }
+  function root() {
+    if (page.value) window.history.go(-page.value.depth)
+  }
+  return { page, show, identify, pop, reset, root, back: () => window.history.back() }
 }

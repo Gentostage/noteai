@@ -37,7 +37,7 @@ const day = parseDate(key)
 function item(id: string, period: Partial<EntryPeriod>, parentId: string | null = null): PlannerCalendarEntry {
   return {
     kind: 'entry', contextLabel: parentId,
-    entry: { ...emptyPeriod, ...period, id, parentId, title: id, done: null, preview: '', labelSectionId: null,
+    entry: { ...emptyPeriod, ...period, id, parentId, area: 'planner', updatedAt: key, title: id, done: null, preview: '', labelSectionId: null,
       position: 0, expiresAt: null, version: 1, childCount: 0, taskCount: 0, doneCount: 0 },
   }
 }

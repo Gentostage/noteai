@@ -10,18 +10,21 @@ const props = defineProps<{
   timeZone: string
   expanded?: boolean
   tree?: boolean
+  updatedLabel?: (updatedAt: string) => string
 }>()
 const emit = defineEmits<{ open: [id: string], changed: [], toggle: [] }>()
 const { mark, pending } = useEntryAction(() => emit('changed'))
 const title = computed(() => entryTitle(props.entry))
-const label = computed(() => props.sections.find(section => section.id === props.entry.labelSectionId)?.name
+const note = computed(() => props.entry.area === 'notes')
+const label = computed(() => note.value ? '' : props.sections.find(section => section.id === props.entry.labelSectionId)?.name
   || (props.entry.title ? notePreviewText(props.entry.preview, props.entry.title) : ''))
-const period = computed(() => calendarPeriod(props.entry, calendarTime(props.timeZone)))
+const period = computed(() => note.value ? '' : calendarPeriod(props.entry, calendarTime(props.timeZone)))
+const updated = computed(() => props.updatedLabel?.(props.entry.updatedAt))
 </script>
 
 <template>
-  <div class="flex min-h-11 items-center gap-1 border-b border-default" data-testid="planner-row">
-    <span v-if="entry.done === null && !(tree && entry.childCount)" aria-hidden="true" class="-ms-3 w-11 shrink-0 text-center text-xs text-muted">–</span>
+  <div class="flex min-h-11 items-center gap-1" :class="(!note || updated) && 'border-b border-default'" data-testid="planner-row">
+    <span v-if="note && tree && !entry.childCount" aria-hidden="true" class="w-7 shrink-0" />
     <UCheckbox
       v-if="entry.done !== null" :model-value="entry.done" :disabled="pending"
       :aria-label="'Выполнено, ' + title" class="-ms-3" :ui="plannerCheck"
@@ -35,16 +38,17 @@ const period = computed(() => calendarPeriod(props.entry, calendarTime(props.tim
         <span class="line-clamp-2" :class="entry.done ? 'text-muted line-through' : 'text-highlighted'">{{ title }}</span>
         <span v-if="label" class="block truncate text-[13px] text-muted">{{ label }}</span>
       </span>
-      <span v-if="period || entry.taskCount" class="max-w-[40%] shrink-0 text-end text-[13px] text-muted tabular-nums">
+      <time v-if="updated" :datetime="entry.updatedAt" class="shrink-0 text-end text-[13px] text-muted">{{ updated }}</time>
+      <span v-else-if="!note && (period || entry.taskCount)" class="max-w-[40%] shrink-0 text-end text-[13px] text-muted tabular-nums">
         <span v-if="period">{{ period }}</span>
         <span v-if="entry.taskCount" class="block">{{ entry.doneCount }} из {{ entry.taskCount }}</span>
       </span>
     </button>
     <UButton
       v-if="tree && entry.childCount" color="neutral" variant="ghost" class="size-11 shrink-0 justify-center px-0 text-muted"
-      :class="entry.done === null ? 'order-first -ms-3' : '-me-2'"
+      :class="entry.done === null ? 'order-first -ms-4' : '-me-2'"
       :aria-expanded="expanded" :aria-label="(expanded ? 'Свернуть ' : 'Развернуть ') + title"
-      :icon="expanded ? 'i-lucide-minus' : 'i-lucide-plus'" :ui="{ leadingIcon: 'size-3.5' }" @click="emit('toggle')"
-    />
+      @click="emit('toggle')"
+    ><span aria-hidden="true">{{ expanded ? '▾' : '▸' }}</span></UButton>
   </div>
 </template>

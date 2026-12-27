@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { ChatScope } from '../../shared/chat'
+import type { EntryArea } from '../../shared/planner'
 import type { Command, ComputedField } from '../../shared/commands'
 import { formulaFields } from '../../shared/formula'
 import type { QueryField } from '../../shared/query'
@@ -31,7 +32,7 @@ export async function chatAccess(tx: Tx, scope?: ChatScope) {
     const [section] = await tx.select({ archived: sections.archived, builtin: sections.builtin }).from(sections)
       .where(eq(sections.id, chat.sectionId))
     if (!section || section.archived) scopeViolation()
-    if (section.builtin === 'planner') return new ChatAccess(tx, chat.id, chat.sectionId, true)
+    if (section.builtin) return new ChatAccess(tx, chat.id, chat.sectionId, section.builtin)
   }
   return new ChatAccess(tx, chat.id, chat.sectionId)
 }
@@ -70,10 +71,19 @@ export class ChatAccess {
   private readonly checking = new Set<string>()
   private readonly checked = new Set<string>()
 
-  constructor(private readonly tx: Tx, readonly chatId: string, readonly sectionId: string | null, readonly planner = false) {}
+  constructor(private readonly tx: Tx, readonly chatId: string, readonly sectionId: string | null, readonly entryArea?: EntryArea) {}
 
   get entrySection() {
-    return this.planner ? null : this.sectionId
+    return this.entryArea ? null : this.sectionId
+  }
+
+  entryFilter() {
+    if (this.entryArea) return eq(entries.area, this.entryArea)
+    if (this.entrySection) return eq(entries.labelSectionId, this.entrySection)
+  }
+
+  requireArea(area: EntryArea) {
+    if (this.entryArea && this.entryArea !== area) scopeViolation()
   }
 
   entryLabel(label: string | null) {
@@ -81,9 +91,9 @@ export class ChatAccess {
   }
 
   async entry(id: string, argument = 'id') {
-    if (!this.entrySection) return
+    if (!this.sectionId) return
     const [row] = await this.tx.select({ id: entries.id }).from(entries)
-      .where(and(eq(entries.id, id), eq(entries.labelSectionId, this.entrySection)))
+      .where(and(eq(entries.id, id), this.entryFilter()))
     if (!row) this.reject(id, argument)
   }
 
@@ -289,6 +299,8 @@ export class ChatAccess {
   async changeOwner({ kind, parentId, before, after }: Change, setupRules?: ReadonlyMap<string, string>) {
     if (kind === 'entry') {
       if (!('labelSectionId' in after) || (before && !('labelSectionId' in before))) scopeViolation()
+      if (after.area) this.requireArea(after.area)
+      if (before?.area) this.requireArea(before.area)
       this.entryLabel(after.labelSectionId)
       if (before) this.entryLabel(before.labelSectionId)
       return this.entry(after.id)

@@ -1,8 +1,9 @@
-import { entryCheckedLines, entryLines, type EntryCommand, type EntryDetail, type EntryExtension, type EntryItem, type EntryResult } from '#shared/planner'
+import { entryCheckedLines, entryLines, type EntryArea, type EntryBinding, type EntryCommand, type EntryDetail, type EntryExtension, type EntryItem, type EntryResult } from '#shared/planner'
 import { useDocumentDrafts, type DocumentDraft } from './useDocumentDrafts'
 
 export type EntryFields = Pick<EntryItem, 'title' | 'body' | 'startDate' | 'endDate' | 'startAt' | 'endAt' | 'done' | 'checkedLines'>
-type EntryContext = Pick<EntryItem, 'parentId' | 'labelSectionId' | 'expiresAt'>
+  & { links?: EntryBinding[] }
+type EntryContext = Pick<EntryItem, 'area' | 'parentId' | 'labelSectionId' | 'expiresAt'>
 type EntryChange = EntryFields & Extract<EntryCommand, { op: 'create' | 'update' }>
 type Pending = { clientId: string, commands: [EntryChange, ...EntryExtension['command'][]] }
 export type EntryDraft = DocumentDraft<EntryFields, EntryItem, Pending, EntryContext>
@@ -11,12 +12,13 @@ const empty: EntryFields = {
   title: '', body: '', startDate: null, endDate: null, startAt: null, endAt: null, done: null, checkedLines: null,
 }
 
-function fields({ title, body, startDate, endDate, startAt, endAt, done, checkedLines }: EntryFields): EntryFields {
-  return { title: title.trim(), body, startDate, endDate, startAt, endAt, done, checkedLines: checkedLines && [...checkedLines] }
+function fields({ title, body, startDate, endDate, startAt, endAt, done, checkedLines, links }: EntryFields): EntryFields {
+  return { title: title.trim(), body, startDate, endDate, startAt, endAt, done, checkedLines: checkedLines && [...checkedLines],
+    ...(links?.length && { links }) }
 }
 
-function context({ parentId, labelSectionId, expiresAt }: EntryContext) {
-  return { parentId, labelSectionId, expiresAt }
+function context({ area, parentId, labelSectionId, expiresAt }: EntryContext) {
+  return { area, parentId, labelSectionId, expiresAt }
 }
 
 function sameChecks(left: number[] | null, right: number[] | null) {
@@ -29,6 +31,8 @@ export function entryDirty({ values, base, pending, conflict }: EntryDraft) {
     || values.startDate !== base.startDate || values.endDate !== base.endDate
     || values.startAt !== base.startAt || values.endAt !== base.endAt || values.done !== base.done
     || !sameChecks(values.checkedLines, base.checkedLines)
+    || (values.links ?? []).length !== (base.links ?? []).length
+    || !!values.links?.some((link, index) => link.at !== base.links?.[index]?.at || link.targetId !== base.links?.[index]?.targetId)
 }
 
 export function entryValidation({ title, body, startDate, endDate, startAt, endAt }: EntryFields) {
@@ -50,7 +54,7 @@ export function useEntryDrafts() {
     const values = fields(draft.values)
     const command: EntryChange = draft.id && draft.version !== undefined
       ? { op: 'update', id: draft.id, expectedVersion: draft.version, ...values }
-      : { op: 'create', parentId: draft.parentId, ...(!draft.parentId && { labelSectionId: draft.labelSectionId }), ...values }
+      : { op: 'create', area: draft.area, parentId: draft.parentId, ...(!draft.parentId && { labelSectionId: draft.labelSectionId }), ...values }
     return { clientId: newUuid(), commands: [command] }
   }
   const store = useDocumentDrafts<EntryFields, EntryItem, Pending, EntryContext>({
@@ -72,8 +76,8 @@ export function useEntryDrafts() {
     writtenFields: pending => fields(pending.commands[0]),
   })
 
-  function begin(parentId: string | null, entry?: EntryItem, initial?: Partial<EntryFields>, labelSectionId: string | null = null) {
-    return store.begin(entry ? context(entry) : { parentId, labelSectionId, expiresAt: null }, entry, initial)
+  function begin(parentId: string | null, entry?: EntryItem, initial?: Partial<EntryFields>, area: EntryArea = 'planner') {
+    return store.begin(entry ? context(entry) : { area, parentId, labelSectionId: null, expiresAt: null }, entry, initial)
   }
 
   function update(draft: EntryDraft, patch: Partial<EntryFields>) {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { SectionMeta } from '#shared/model'
-import { entryTitle, type EntryCommand } from '#shared/planner'
+import { entryTitle, type EntryArea, type EntryCommand } from '#shared/planner'
 
 const props = defineProps<{
   mode: 'parent' | 'order' | 'label'
+  area: EntryArea
   id: string
   parentId: string | null
   version: number
@@ -16,7 +17,7 @@ const emit = defineEmits<{ save: [command: EntryCommand], close: [], extend: [] 
 const { text, query } = usePlannerSearch()
 const { items, loading, failed, more, fetchPage } = useEntryList(() => {
   if (props.mode === 'label') return
-  const filter: Record<string, string> = { list: 'tree' }
+  const filter: Record<string, string> = { list: 'tree', area: props.area }
   if (props.mode === 'order') filter.parentId = props.parentId ?? 'root'
   if (query.value) filter.query = query.value
   return filter

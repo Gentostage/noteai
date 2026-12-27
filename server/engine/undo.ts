@@ -161,7 +161,8 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
       await access?.changeOwner(entry, setupRules)
       // Между шагами одного сообщения могла пройти чужая правка. Внутри цепочки
       // сверяем исходные версии из журнала, поскольку отмена уже повысила текущую.
-      const key = [entry.kind === 'chart' ? 'widget' : entry.kind, entry.kind === 'rule' ? null : entry.parentId, entry.after.id].join('/')
+      const owner = entry.kind === 'rule' || entry.kind === 'entry' ? null : entry.parentId
+      const key = [entry.kind === 'chart' ? 'widget' : entry.kind, owner, entry.after.id].join('/')
       const next = versions.get(key)
       if (next !== undefined && next !== entry.after.version) {
         throw new EngineError('CONFLICT', 'Между шагами сообщения объект изменён отдельно.', { id: entry.after.id })

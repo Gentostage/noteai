@@ -19,7 +19,7 @@ const emit = defineEmits<{
 }>()
 const tab = defineModel<string>('tab', { required: true })
 const day = defineModel<string>('day', { required: true })
-const tabs = [{ label: 'Календарь', value: 'calendar' }, { label: 'Заметки', value: 'notes' }]
+const tabs = [{ label: 'Календарь', value: 'calendar' }, { label: 'Дела', value: 'tasks' }]
 const controls = useTemplateRef('controls')
 defineExpose({ focusMenu: () => controls.value?.focusMenu() })
 </script>
@@ -42,7 +42,7 @@ defineExpose({ focusMenu: () => controls.value?.focusMenu() })
               @open="emit('open', { id: $event })" @create="emit('open', $event)" @changed="emit('changed')"
             />
             <PlannerNotes
-              v-if="item.value === 'notes' && tab === 'notes'" :sections="sections" :time-zone="timeZone"
+              v-if="item.value === 'tasks' && tab === 'tasks'" :sections="sections" :time-zone="timeZone"
               :drafts="drafts" :revision="revision" @open="emit('open', $event)" @changed="emit('changed')"
             />
           </template>

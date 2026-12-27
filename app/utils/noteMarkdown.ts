@@ -17,7 +17,7 @@ export function notePreviewText(text: string, title?: string) {
   return preview === title?.replace(/\s+/g, ' ').trim() ? '' : preview
 }
 
-function linkHref(address: string) {
+export function linkHref(address: string) {
   if (!/^https?:\/\//i.test(address) || address.includes('\\')) return
   try {
     const url = new URL(address)

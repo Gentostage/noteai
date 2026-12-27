@@ -43,6 +43,8 @@ export async function clearExpiredEntries({ pool, timeZone, now = new Date() }: 
           archived = true, version = version + 1
         where expires_at is not null and cleared_at is null and ${archiveUntil(timeZone)} <= ${at}::timestamptz
         returning id
+      ), unlinked as (
+        delete from app.entry_links where source_id in (select id from expired)
       ), cleared as (
         select id::text as id, jsonb_build_object('title', '', 'body', '', 'checkedLines', null, 'clearedAt', ${at}::text) as mask
         from expired

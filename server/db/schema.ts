@@ -13,6 +13,7 @@ import type { CellValue, ChartMeta } from '../../shared/model'
 import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widgets'
 import { replyKinds, type ChatTransition } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
+import { entryAreas, type EntryBinding } from '../../shared/planner'
 import type { ModelPricing } from '../assistant/pricing'
 
 export const app = pgSchema('app')
@@ -40,7 +41,7 @@ export const sections = app.table('sections', {
   ...namedObject(),
   position: integer().generatedByDefaultAsIdentity(),
   hiddenOnHome: boolean('hidden_on_home').notNull().default(false),
-  builtin: text({ enum: ['planner'] }).unique(),
+  builtin: text({ enum: entryAreas }).unique(),
 }, t => [
   uniqueIndex('active_section_name').on(sql`lower(${t.name})`).where(sql`not ${t.archived} and ${t.builtin} is null`),
 ])
@@ -48,6 +49,7 @@ export const sections = app.table('sections', {
 const instant = (name: string) => timestamp(name, { withTimezone: true, mode: 'string' })
 export const entries = app.table('entries', {
   id: uuid().primaryKey().defaultRandom(),
+  area: text({ enum: entryAreas }).notNull().default('planner').references(() => sections.builtin),
   parentId: uuid('parent_id').references((): AnyPgColumn => entries.id),
   position: integer().generatedByDefaultAsIdentity(),
   title: text().notNull().default(''),
@@ -74,11 +76,25 @@ export const entries = app.table('entries', {
   check('entry_done', sql`(${t.done} is true) = (${t.doneAt} is not null)`),
   check('entry_length', sql`char_length(${t.body}) <= 100000 and char_length(${t.title}) <= 300`),
   check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
+  check('entry_area', sql`${t.area} = 'planner' or (${t.area} = 'notes'
+    and ${t.startDate} is null and ${t.startAt} is null and ${t.endDate} is null and ${t.endAt} is null
+    and ${t.done} is null and ${t.doneAt} is null and ${t.checkedLines} is null
+    and ${t.expiresAt} is null and ${t.clearedAt} is null)`),
+  index('entry_area_order').on(t.area, t.position, t.id).where(sql`not ${t.archived}`),
   index('entry_children').on(t.parentId, t.position).where(sql`not ${t.archived}`),
   index('entry_dates').on(t.startDate).where(sql`not ${t.archived} and ${t.startDate} is not null`),
   index('entry_times').on(t.startAt).where(sql`not ${t.archived} and ${t.startAt} is not null`),
   index('entry_expiry').on(t.expiresAt).where(sql`${t.expiresAt} is not null and ${t.clearedAt} is null`),
   index('entry_search').using('gin', sql`to_tsvector('russian'::regconfig, ${t.title} || ' ' || ${t.body})`).where(sql`not ${t.archived}`),
+])
+
+export const entryLinks = app.table('entry_links', {
+  sourceId: uuid('source_id').notNull().references(() => entries.id),
+  at: integer().notNull(),
+  targetId: uuid('target_id').references(() => entries.id),
+}, t => [
+  primaryKey({ columns: [t.sourceId, t.at] }),
+  index('entry_links_target').on(t.targetId),
 ])
 
 export const collections = app.table('collections', {
@@ -323,7 +339,7 @@ export type Rule = typeof rules.$inferSelect
 export type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
-export type PlannerEntry = typeof entries.$inferSelect
+export type PlannerEntry = typeof entries.$inferSelect & { links?: EntryBinding[] }
 export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }
 export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot)
   & { goalResults?: GoalView[] }

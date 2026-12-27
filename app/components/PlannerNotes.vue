@@ -23,9 +23,9 @@ watch([items, clock], () => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-[880px] pt-3">
+  <div class="pt-3">
     <QuickNotes
-      v-show="!text" :items="items" :time-zone="timeZone"
+      v-show="!text" :items="items" :time-zone="timeZone" in-tasks
       @open="emit('open', { id: $event })" @changed="emit('changed')"
     />
     <UButton v-if="!text && (failed || more)" variant="link" :loading="loading" @click="fetchPage(!failed)">

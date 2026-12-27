@@ -50,7 +50,7 @@ function readDatedEntries(tx: Tx, calendar: QueryCalendar, dates: ReturnType<typ
     .leftJoin(totals, eq(totals.parentId, entries.id))
     .leftJoin(parent, and(eq(parent.id, entries.parentId), activeEntry(parent, calendar.now)))
     .leftJoin(sections, and(eq(sections.id, entries.labelSectionId), eq(sections.archived, false)))
-    .where(and(activeEntry(entries, calendar.now), filter))
+    .where(and(eq(entries.area, 'planner'), activeEntry(entries, calendar.now), filter))
 }
 
 export async function readPlannerUpcoming(

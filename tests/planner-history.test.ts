@@ -22,7 +22,7 @@ beforeAll(async () => {
 
 function snapshot(title: string, fields: Partial<PlannerEntry> = {}): PlannerEntry {
   return {
-    id: randomUUID(), title, body: '', parentId: null, labelSectionId: null, position: 1,
+    id: randomUUID(), area: 'planner', title, body: '', parentId: null, labelSectionId: null, position: 1,
     done: null, doneAt: null, startDate: null, endDate: null, startAt: null, endAt: null,
     expiresAt: null, checkedLines: null, clearedAt: null, version: 1, archived: false,
     createdBy: 'user', createdAt: timestamp, updatedAt: timestamp, ...fields,
@@ -82,7 +82,7 @@ it('показывает две записи ежедневника под от�
   expect(page.items.find(row => row.messageId === messageId)?.outcome).toEqual(reply?.outcome)
   expect(page.days['2026-04-05']).toEqual({ cost: '0.0007', unknown: false })
   expect(await summarizeStep(pool, messageId, { name: 'changeEntries', ok: false }, timeZone))
-    .toEqual({ ok: false, label: 'Не удалось изменить ежедневник' })
+    .toEqual({ ok: false, label: 'Не удалось изменить записи' })
 })
 
 it('отдельно считает записи ежедневника, таблицы и памяти в одном итоге', () => {

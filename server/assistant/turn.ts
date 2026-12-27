@@ -75,10 +75,10 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
     previousAttempts(pool, scope.chatId, message.clientId), declinedRules(pool, scope),
   ])
   const rules = ruleContext(visibleRules)
-  const planner = catalog.planner?.id === scope.sectionId
-  const tools = planner ? plannerSpecs : specs
+  const builtin = scope.sectionId && (catalog.planner ?? catalog.notes)?.builtin
+  const tools = builtin === 'notes' ? plannerSpecs.filter(spec => spec.name !== 'periodSummary') : builtin ? plannerSpecs : specs
   const backToHome = (): ModelReply => ({
-    kind: 'answer', text: planner ? 'Откройте Главную.' : `Это не про «${catalog.sections[0]?.name ?? 'этот раздел'}».`,
+    kind: 'answer', text: builtin ? 'Откройте Главную.' : `Это не про «${catalog.sections[0]?.name ?? 'этот раздел'}».`,
     transitions: [{ sectionId: null, draft: message.text }],
   })
   const applied = previous.map(({ groupId, schemaVersion, refs }) => ({ groupId, schemaVersion, refs }))
@@ -87,7 +87,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   const completed = new Map<string, object>()
   for (const { clientId, ...result } of previous) completed.set(clientId.slice(clientId.lastIndexOf(':') + 1), result)
   const alreadyApplied = applied.length ? applied : undefined
-  const data = turnData(timeZone, now, turn.currency, scope.sectionId, planner ? {
+  const data = turnData(timeZone, now, turn.currency, scope.sectionId, builtin ? {
+    area: builtin,
     rules, declinedRules: declined, alreadyApplied,
     labels: await db(pool).select({ id: sections.id, name: sections.name }).from(sections)
       .where(and(isNull(sections.builtin), eq(sections.archived, false))).orderBy(sections.position),
@@ -99,7 +100,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   })
   // До появления usage используем верхнюю оценку по байтам UTF-8. Новый чат поможет
   // только тогда, когда данные и последнее сообщение помещаются сами по себе.
-  const baseSize = (planner ? plannerSize : staticSize) + Buffer.byteLength(data)
+  const baseSize = (builtin ? plannerSize : staticSize) + Buffer.byteLength(data)
   if (baseSize + Buffer.byteLength(message.text) + 16 > maxContextSize) {
     throw new ModelError('Для этого сообщения слишком велики каталог и память. Сократите их или выберите другой раздел.')
   }
@@ -107,7 +108,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   if (baseSize + historySize > maxContextSize) throw new ContextLimitError()
   signal.throwIfAborted()
   const session = provider.start({
-    instructions: planner ? plannerInstructions : instructions, data, history, tools,
+    instructions: builtin ? plannerInstructions : instructions, data, history, tools,
     beginRequest: trackModelRequests(pool, message.id),
   })
   let results: ToolResult[] = []
@@ -216,8 +217,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       let changed = false
       let extensionQuestion: string | undefined
       try {
-        if (planner && !tools.some(t => t.name === call.name)) {
-          throw new EngineError('SCOPE_VIOLATION', 'В ежедневнике доступны только его записи, итоги, память и отмена.')
+        if (builtin && !tools.some(t => t.name === call.name)) {
+          throw new EngineError('SCOPE_VIOLATION', 'Эта команда недоступна во встроенном разделе.')
         }
         const key = callKey(call)
         const prior = key ? completed.get(key) : undefined

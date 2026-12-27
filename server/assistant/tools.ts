@@ -8,7 +8,7 @@ import { upcomingSchema } from '../../shared/upcoming'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
   applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listGoals, listWidgets, listWidgetTemplates,
-  readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
+  findEntryLinks, readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
 import { calculationSchema } from '../engine/calculate'
@@ -74,12 +74,15 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
 }
 
 const tools = [
-  tool('findEntries', 'Ежедневник. Поиск по всем записям, включая подзаписи.',
-    findEntriesSchema, false, (args, ctx) => findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
+  tool('findEntries', 'Поиск. list:titles — заголовки обеих областей для ссылок.',
+    z.union([findEntriesSchema, z.strictObject({ list: z.literal('titles'), query: z.string().optional(), offset: cursor })]),
+    false, (args, ctx) => args.list === 'titles' ? findEntryLinks({ query: args.query, offset: args.offset }, ctx)
+      : findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
     z.strictObject({
+      area: z.enum(['planner', 'notes']).optional(),
       query: z.string().optional(), from: z.string().optional(), to: z.string().optional(),
       state: z.enum(['open', 'done', 'note']).optional(), labelSectionId: z.string().nullable().optional(),
-      parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive']).optional(), offset: cursor,
+      parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive', 'titles']).optional(), offset: cursor,
     })),
   tool('readEntry', 'Запись, путь, дети. Продолжение по nextOffset и nextChildOffset.',
     z.strictObject({ id: z.uuid(), offset: cursor, childOffset: cursor }), false, async ({ id, offset = 0, childOffset = 0 }, ctx) => {
@@ -92,7 +95,7 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'Атомарно. create: ref?, title, body?, parentId?, labelSectionId?, quick?. Иначе id, expectedVersion. update: поля, append, extendMinutes, shiftDays или shiftMinutes. move: parentId (null в корень), beforeId?. mark: done. keep снимает срок у быстрой заметки, restore из архива.',
+  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?. Иначе id, expectedVersion. update: поля, append, replace:{from,to} или linkTo:ID. move: parentId (null в корень), beforeId?. mark: done. keep убирает срок, restore из архива.',
     z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
     z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
   tool('readRecipe', 'Справка о командах.',
@@ -112,7 +115,7 @@ const tools = [
     querySchema, false, runQuery),
   tool('upcoming', 'Сроки и остатки в «Ближайшем».', upcomingSchema, false,
     (input, ctx) => upcoming(input, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })),
-  tool('periodSummary', 'Итоги. «Как прошла неделя» — previous:true. on — дата периода. Короткий вывод с датами, строки покажет экран.',
+  tool('periodSummary', 'Итоги. «Как прошла неделя» — previous:true. on — дата периода. При sign сравни + и − отдельно. Короткий вывод с датами, строки покажет экран.',
     periodSummarySchema, false, periodSummary),
   tool('applyPlan', 'Настройки и записи атомарно. На Главной только настройки и начальные имена справочников. С createSection добавь rememberRule.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,

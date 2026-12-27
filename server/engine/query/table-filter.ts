@@ -47,7 +47,7 @@ function sumFields({ meta, fields }: EventTable, sectionTables: EventTable[]) {
   return [...fields.values()].filter(field => !field.computed && !hidden.has(field.id) && field.aggregates.includes('sum'))
 }
 
-export function prepareTableTotals(table: EventTable, sectionTables: EventTable[], eligible: SQL[]) {
+export function prepareTableTotals(table: EventTable, sectionTables: EventTable[], eligible: SQL[], bySign = false) {
   const columns: SQL[] = []
   const measures = sumFields(table, sectionTables).map((field, index) => {
     const amount = sql.identifier(`total_amount_${index}`)
@@ -66,9 +66,12 @@ export function prepareTableTotals(table: EventTable, sectionTables: EventTable[
     sums = sql`coalesce((
       SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'fieldId', field_id, 'amount', amount, 'currency', currency, 'unit', unit
+        ${bySign ? sql`, 'positive', positive, 'negative', negative` : sql``}
       )) ORDER BY position, field_id, currency)
       FROM (
         SELECT field_id, position, sum(amount)::text AS amount, currency, unit
+          ${bySign ? sql`, (sum(amount) FILTER (WHERE amount > 0))::text AS positive,
+            (sum(amount) FILTER (WHERE amount < 0))::text AS negative` : sql``}
         FROM source_rows
         CROSS JOIN LATERAL (VALUES ${sql.join(measures, sql`, `)}) AS measures(field_id, position, amount, currency, unit)
         WHERE amount IS NOT NULL ${eligible.length ? sql`AND total_eligible` : sql``}

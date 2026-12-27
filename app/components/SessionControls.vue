@@ -88,7 +88,7 @@ const items = computed(() => {
       { label: 'Память', onSelect: () => { openingScreen = 'memory' } },
       ...(section.builtin === 'planner'
         ? [{ label: 'Архив быстрых заметок', onSelect: () => { openingScreen = 'archive' } }]
-        : props.overviewEditing ? [] : [{ label: 'Настроить обзор', onSelect: startOverviewEditing }]),
+        : section.builtin || props.overviewEditing ? [] : [{ label: 'Настроить обзор', onSelect: startOverviewEditing }]),
     ])
   }
   if (collection && sortFields) {

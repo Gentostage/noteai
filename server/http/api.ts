@@ -8,7 +8,7 @@ import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
 import {
   applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
-  plannerCalendar, readEntry, readGoal, readNote, readOverview, removeChart,
+  findEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readOverview, removeChart,
   runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
@@ -161,6 +161,10 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         case 'GET /api/messages': return await chat.list(getQuery(event))
         case 'GET /api/journal': return await journalPage(pool, getQuery(event), timeZone)
         case 'GET /api/planner/calendar': return await plannerCalendar(getQuery(event), { pool, timeZone })
+        case 'GET /api/planner/links': {
+          const query = parse(z.strictObject({ query: z.string().optional(), offset: z.coerce.number().optional() }), getQuery(event))
+          return await findEntryLinks(query, { pool })
+        }
         case 'GET /api/planner/entries': {
           const query = parse(entriesQuery, getQuery(event))
           if ('id' in query) return await readEntry(query.id, { pool, timeZone })

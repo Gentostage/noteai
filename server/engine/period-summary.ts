@@ -34,7 +34,10 @@ export const periodSummarySchema = z.strictObject({
 type Input = z.infer<typeof periodSummarySchema>
 type Window = { from: string, to: string, through?: string }
 type Comparison = { current: Window, previous: Window }
-type Totals = { collectionId: string, current: QueryTotals, previous: QueryTotals }
+type Sign = 'positive' | 'negative'
+type Amount = QueryTotals['sums'][number]
+type SignedTotals = { count: number, sums: (Amount & Partial<Record<Sign, string>>)[] }
+type Totals = { collectionId: string, current: SignedTotals, previous: SignedTotals }
 export type PeriodSummary = Awaited<ReturnType<typeof periodSummary>>
 
 const steps = { day: { days: 1 }, week: { weeks: 1 }, month: { months: 1 }, year: { years: 1 } }
@@ -75,7 +78,7 @@ async function actionTotals(tx: Tx, catalog: Map<string, EventTable>, calendar: 
     if (!meta.event?.dateFieldId || meta.event.obligation) continue
     const { date, filters } = await actionSource(tx, catalog, item, calendar, ordinary.get(meta.id))
     const at = (range: Window) => contains(date!.value, range, calendar.timeZone, date!.metadata.type === 'date')
-    const { columns, statement } = prepareTableTotals(item, bySection.get(meta.sectionId)!, [])
+    const { columns, statement } = prepareTableTotals(item, bySection.get(meta.sectionId)!, [], true)
     const summary = (pick: SQL) => sql`(WITH source_rows AS (SELECT * FROM actions WHERE ${pick}) ${statement})`
     const current = at(windows.current)
     const previous = at(windows.previous)
@@ -89,8 +92,19 @@ async function actionTotals(tx: Tx, catalog: Map<string, EventTable>, calendar: 
   const rows = queries.length ? (await tx.execute<Totals>(sql.join(queries, sql` UNION ALL `))).rows : []
   return Map.groupBy(rows.map(({ collectionId, current, previous }) => {
     const { meta, fields } = catalog.get(collectionId)!
-    const named = ({ count, sums }: QueryTotals) => ({
-      count, sums: sums.map(sum => ({ ...sum, name: fields.get(sum.fieldId)!.name })),
+    // Направление должно совпадать у сравниваемых строк, даже если знак сменился между периодами.
+    const key = (sum: Amount) => sum.fieldId + '/' + (sum.currency ?? '')
+    const pairs = Map.groupBy([...current.sums, ...previous.sums], key)
+    const named = ({ count, sums }: SignedTotals) => ({
+      count, sums: sums.flatMap(({ positive, negative, ...sum }): (Amount & { name: string, sign?: Sign })[] => {
+        const name = fields.get(sum.fieldId)!.name
+        const pair = pairs.get(key(sum))!
+        if (!pair.some(s => s.positive) || !pair.some(s => s.negative)) return [{ ...sum, name }]
+        return [
+          ...positive ? [{ ...sum, name, amount: positive, sign: 'positive' as const }] : [],
+          ...negative ? [{ ...sum, name, amount: negative, sign: 'negative' as const }] : [],
+        ]
+      }),
     })
     return { collectionId, name: meta.name, current: named(current), previous: named(previous) }
   }), row => catalog.get(row.collectionId)!.meta.sectionId)

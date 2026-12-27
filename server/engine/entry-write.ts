@@ -1,9 +1,10 @@
-import { and, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm'
-import { entryCheckedLines, entryLines, type EntryCommand } from '../../shared/planner'
+import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { entryCheckedLines, entryLines, type EntryArea, type EntryCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
 import { quickExpiry } from './entry-life'
+import { linkTitle, syncEntryLinks } from './entry-links'
 import { entryPeriod, shiftedPeriod, type EntryShift } from './entry-time'
 import { checkEntryTree } from './entry-tree'
 import { activeEntry, archiveUntil } from './entry-read'
@@ -19,11 +20,10 @@ function invalid(message: string): never {
 }
 
 async function current(tx: Tx, id: string, access?: ChatAccess) {
-  const [row] = await tx.select().from(entries).where(and(eq(entries.id, id),
-    access?.entrySection ? eq(entries.labelSectionId, access.entrySection) : undefined))
+  const [row] = await tx.select().from(entries).where(and(eq(entries.id, id), access?.entryFilter()))
   if (!row) {
-    if (access?.entrySection) scopeViolation()
-    throw new EngineError('NOT_FOUND', 'Запись в ежедневнике не найдена.')
+    if (access?.sectionId) scopeViolation()
+    throw new EngineError('NOT_FOUND', 'Запись не найдена.')
   }
   if (row.clearedAt) throw new EngineError('CONFLICT', 'Срок хранения быстрой заметки истёк. Восстановить её нельзя.')
   return row
@@ -46,9 +46,19 @@ async function writable(tx: Tx, id: string, { now, timeZone }: Clock, access?: C
 function values(cmd: Content, before: Row | null) {
   const title = cmd.title ?? before?.title ?? ''
   let body = cmd.body ?? before?.body ?? ''
-  if (cmd.op === 'update' && cmd.append !== undefined) {
-    if (cmd.body !== undefined) invalid('Для дополнения выберите append без замены текста.')
-    body += (body && !body.endsWith('\n') && !cmd.append.startsWith('\n') ? '\n' : '') + cmd.append
+  if (cmd.op === 'update' && (cmd.append !== undefined || cmd.replace)) {
+    if (cmd.replace) {
+      const { from, to } = cmd.replace
+      const start = body.indexOf(from)
+      if (start < 0 || body.indexOf(from, start + 1) !== -1) {
+        invalid('Нужен один точный фрагмент. Перечитайте запись и укажите текст вместе с соседними словами.')
+      }
+      body = body.slice(0, start) + to + body.slice(start + from.length)
+    }
+    else {
+      const lineBreak = body.match(/\r\n?|\n/)?.[0] ?? '\n'
+      body += (body && !/[\r\n]$/.test(body) && !/^[\r\n]/.test(cmd.append!) ? lineBreak : '') + cmd.append
+    }
     if (Array.from(body).length > 100000) invalid('Текст записи должен содержать не более 100 000 символов.')
   }
   if (!title && !body.trim()) invalid('Укажите заголовок или текст записи.')
@@ -66,7 +76,15 @@ function values(cmd: Content, before: Row | null) {
   return { title, body, done, checkedLines }
 }
 
+function checkArea(area: EntryArea, row: Partial<Row>) {
+  if (area === 'notes' && (row.startDate || row.startAt || row.endDate || row.endAt
+    || row.done != null || row.checkedLines || row.expiresAt)) {
+    invalid('В заметках нет дат, дел и сроков хранения. Сначала уберите их у записи и её подзаписей или оставьте ветку в ежедневнике.')
+  }
+}
+
 async function save(tx: Tx, before: Row, patch: Partial<Row>, now: Date) {
+  checkArea(patch.area ?? before.area, { ...before, ...patch })
   const [after] = await tx.update(entries).set({ ...patch, version: before.version + 1, updatedAt: now.toISOString() })
     .where(eq(entries.id, before.id)).returning()
   return after!
@@ -95,11 +113,15 @@ function journalRow(parentId: string, before: Row | null, after: Row, technical 
   return { kind: 'entry', parentId, before, after: technical ? Object.assign({}, after, { setupStep: true }) : after }
 }
 
-async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<Partial<Row>, 'labelSectionId' | 'archived'>,
+async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<Partial<Row>, 'labelSectionId' | 'archived' | 'area'>,
   { now, timeZone }: Clock, access?: ChatAccess, shift?: EntryShift) {
   if (!ids.length) return []
   const before = await tx.select().from(entries).where(inArray(entries.id, ids))
-  for (const row of before) access?.entryLabel(row.labelSectionId)
+  for (const row of before) {
+    access?.entryLabel(row.labelSectionId)
+    access?.requireArea(row.area)
+    if (patch.area) checkArea(patch.area, row)
+  }
   const originals = new Map(before.map(row => [row.id, row]))
   const common = { ...patch, updatedAt: now.toISOString(), version: sql`version + 1` }
   if (!shift) {
@@ -121,7 +143,7 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
   return after.map(row => journalRow(section, originals.get(row.id)!, row))
 }
 
-async function reposition(tx: Tx, section: string, row: Row, parentId: string | null, beforeId: string | null,
+async function reposition(tx: Tx, section: string, area: EntryArea, row: Row, parentId: string | null, beforeId: string | null,
   now: Date, access?: ChatAccess) {
   const changes: Change[] = []
   if (!beforeId) {
@@ -131,7 +153,7 @@ async function reposition(tx: Tx, section: string, row: Row, parentId: string | 
   await access?.entry(beforeId, 'beforeId')
   const rows = await tx.select({ id: entries.id, position: entries.position }).from(entries).where(and(
     activeEntry(entries, now.toISOString()), parentId ? eq(entries.parentId, parentId) : isNull(entries.parentId),
-    access?.entrySection ? eq(entries.labelSectionId, access.entrySection) : undefined,
+    eq(entries.area, area), access?.entryFilter(),
   )).orderBy(entries.position, entries.id)
   const others = rows.filter(r => r.id !== row.id)
   const index = others.findIndex(r => r.id === beforeId)
@@ -159,9 +181,7 @@ async function reposition(tx: Tx, section: string, row: Row, parentId: string | 
 export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Clock, access?: ChatAccess) {
   const { now, timeZone } = clock
   const at = now.toISOString()
-  const [planner] = await tx.select({ id: sections.id }).from(sections).where(eq(sections.builtin, 'planner'))
-  if (!planner) throw new EngineError('NOT_FOUND', 'Ежедневник не найден. Примените миграции.')
-  const section = planner.id
+  const builtin = await tx.select({ id: sections.id, area: sections.builtin }).from(sections).where(isNotNull(sections.builtin))
   const changes: Change[] = []
   const refs = new Map<string, string>()
   function resolve(value: string) {
@@ -176,17 +196,26 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     const parentId = cmd.op === 'create' || cmd.op === 'move'
       ? cmd.parentId ? resolve(cmd.parentId) : null : before?.parentId ?? null
     const parent = parentId ? await writable(tx, parentId, clock, access) : null
+    const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area ?? parent?.area ?? access?.entryArea ?? 'planner'
+    access?.requireArea(area)
+    if (parent && parent.area !== area) invalid('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
+    const section = builtin.find(row => row.area === area)?.id
+    if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
     if (parent?.expiresAt) invalid('Сначала нажмите «Оставить» у быстрой заметки, затем добавляйте подзаписи.')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)
+    let links = 'links' in cmd ? cmd.links?.map(link => ({ ...link, targetId: resolve(link.targetId) })) : undefined
     if (cmd.op === 'create') {
       if (cmd.ref && refs.has(cmd.ref)) invalid('Имя локальной ссылки уже занято.')
+      if (cmd.quick && area === 'notes') invalid('Быстрые записи со сроком хранения доступны только в ежедневнике.')
       const data = { ...values(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
+      checkArea(area, data)
       const [after] = await tx.insert(entries).values({
-        ...data, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
+        ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
         expiresAt: cmd.quick && !parentId ? quickExpiry(data, now, timeZone) : null, doneAt: data.done ? at : null,
       }).returning()
       if (cmd.ref) refs.set(cmd.ref, after!.id)
+      await syncEntryLinks(tx, null, after!, at, links, access)
       changes.push(journalRow(section, null, after!))
       return
     }
@@ -198,15 +227,30 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       if (parentId === before.id || (parentId && (await descendants(tx, before.id)).includes(parentId))) {
         invalid('Нельзя перенести запись в саму себя или в её подзапись.')
       }
-      const moved = await reposition(tx, section, before, parentId, cmd.beforeId ? resolve(cmd.beforeId) : null, now, access)
+      checkArea(area, before)
+      const moved = await reposition(tx, section, area, before, parentId, cmd.beforeId ? resolve(cmd.beforeId) : null, now, access)
       extra.push(...moved.changes)
-      patch = { parentId, position: moved.position, labelSectionId: label }
+      patch = { area, parentId, position: moved.position, labelSectionId: label }
     }
     if (cmd.op === 'update') {
       if (!Object.keys(cmd).some(key => !['op', 'id', 'expectedVersion'].includes(key))) invalid('Укажите, что изменить.')
+      if ([cmd.body, cmd.append, cmd.replace, cmd.linkTo].filter(value => value !== undefined).length > 1) {
+        invalid('Для текста выберите одно действие: append, replace, linkTo или body.')
+      }
+      if (access && area === 'notes' && cmd.body !== undefined) {
+        invalid('Сохраните остальной текст заметки. Для дополнения используйте append, для замены фрагмента — replace:{from,to}.')
+      }
+      let data = cmd
+      if (cmd.linkTo) {
+        const targetId = resolve(cmd.linkTo)
+        const title = await linkTitle(tx, targetId, at, access)
+        data = { ...cmd, append: `[[${title}]]` }
+        const text = before.body.replace(/\r\n?/g, '\n')
+        links = [...(links ?? []), { at: text.length + (text && !text.endsWith('\n') ? 1 : 0), targetId }]
+      }
       const timing = entryPeriod(cmd, before, timeZone)
       shift = timing.shift
-      patch = { ...values(cmd, before), ...timing.period, labelSectionId: label }
+      patch = { ...values(data, before), ...timing.period, labelSectionId: label }
     }
     if (cmd.op === 'mark') patch.done = cmd.done
     if (cmd.op === 'delete') patch.archived = true
@@ -215,12 +259,17 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     if (before.expiresAt && !patch.archived) {
       patch.expiresAt = cmd.op === 'keep' || parentId ? null : quickExpiry({ ...before, ...patch }, now, timeZone, cmd.op === 'restore')
     }
-    if (patch.archived || before.labelSectionId !== label || shift) {
+    if (patch.archived || before.labelSectionId !== label || before.area !== area || shift) {
       const ids = await descendants(tx, before.id)
-      const cascade = patch.archived ? { archived: true } : before.labelSectionId !== label ? { labelSectionId: label } : {}
+      const cascade = patch.archived ? { archived: true } : {
+        ...(before.labelSectionId !== label && { labelSectionId: label }),
+        ...(before.area !== area && { area }),
+      }
       extra.push(...await changeBranch(tx, section, ids, cascade, clock, access, shift))
     }
-    changes.push(journalRow(section, before, await save(tx, before, patch, now)), ...extra)
+    const after = await save(tx, before, patch, now)
+    if (cmd.op === 'update') await syncEntryLinks(tx, before, after, at, links, access)
+    changes.push(journalRow(section, before, after), ...extra)
   }
   for (const [index, command] of commands.entries()) {
     try { await run(command) }
@@ -235,13 +284,18 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
 
 export async function restoreEntry(tx: Tx, change: Change, expectedVersion?: number, access?: ChatAccess, now = new Date()) {
   const { before, after, parentId } = change
-  if (!parentId || !('body' in after) || (before && !('body' in before))) throw new EngineError('DATABASE', 'Повреждён журнал ежедневника.')
+  if (!parentId || !('body' in after) || (before && !('body' in before))) throw new EngineError('DATABASE', 'Повреждена запись в журнале.')
   const row = await current(tx, after.id, access)
   checkVersion(row, expectedVersion)
   if (before) {
     access?.entryLabel(before.labelSectionId)
     if (before.parentId) await access?.entry(before.parentId, 'parentId')
   }
-  const saved = await save(tx, row, before ?? { archived: true }, now)
-  return journalRow(parentId, row, saved)
+  const { links, ...patch } = before ?? { archived: true }
+  const saved = await save(tx, row, patch, now)
+  if (before) await syncEntryLinks(tx, row, saved, now.toISOString(), links, access, links !== undefined)
+  if (saved.area === after.area) return journalRow(parentId, row, saved)
+  // При переносе и для старых снимков без area владельца определяет восстановленная запись.
+  const [target] = await tx.select({ id: sections.id }).from(sections).where(eq(sections.builtin, saved.area))
+  return journalRow(target!.id, row, saved)
 }

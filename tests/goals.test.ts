@@ -89,7 +89,10 @@ it('считает меры одной таблицы, отделяет валю
   expect((await readOverview({ ...context(), sectionId: r.section })).goals).toEqual(items)
   const { sections } = await periodSummary({ period: 'month', sectionId: r.section }, context())
   expect(sections).toMatchObject([{ count: 4, previousCount: 0, goals: items, actions: [{
-    current: { count: 4, sums: [{ currency: 'EUR', amount: '-70.01' }, { currency: 'USD', amount: '-11' }] },
+    current: { count: 4, sums: [
+      { currency: 'EUR', sign: 'positive', amount: '30' }, { currency: 'EUR', sign: 'negative', amount: '-100.01' },
+      { currency: 'USD', amount: '-11' },
+    ] },
     previous: { count: 0, sums: [] },
   }] }])
 })

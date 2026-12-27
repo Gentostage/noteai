@@ -7,13 +7,16 @@ import { entries, sections } from '../server/db/schema'
 import { listNotes, undoGroup } from '../server/engine'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
 
-it('пустая база и повторный запуск миграций создают ровно один ежедневник', async () => {
+it('пустая база и повторный запуск миграций создают по одному встроенному разделу', async () => {
   await withTemporaryDatabase(async (pool) => {
     const database = db(pool)
-    const [planner] = await database.select().from(sections)
-    expect(planner).toMatchObject({ name: 'Ежедневник', builtin: 'planner', archived: false })
+    const builtins = await database.select().from(sections).orderBy(sections.builtin)
+    expect(builtins).toMatchObject([
+      { name: 'Заметки', builtin: 'notes', archived: false },
+      { name: 'Ежедневник', builtin: 'planner', archived: false },
+    ])
     await migrate(database, { migrationsFolder: './drizzle' })
-    expect(await database.select().from(sections)).toEqual([planner])
+    expect(await database.select().from(sections).orderBy(sections.builtin)).toEqual(builtins)
     expect(await database.select().from(entries)).toEqual([])
   })
 })
@@ -45,21 +48,22 @@ it('сохраняет одноимённый раздел и историю, п
     for (const migration of files.slice(14)) await pool.query(migration.sql.join('\n'))
     const database = db(pool)
     const all = await database.select().from(sections)
-    expect(all).toHaveLength(2)
+    expect(all).toHaveLength(3)
     expect(all).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: sectionId, name: 'Ежедневник', builtin: null, archived: false, version: 7 }),
       expect.objectContaining({ name: 'Ежедневник', builtin: 'planner', archived: false }),
+      expect.objectContaining({ name: 'Заметки', builtin: 'notes', archived: false }),
     ]))
     expect((await pool.query('select section_id, name from app.collections')).rows)
       .toEqual([{ section_id: sectionId, name: 'Проекты' }])
     const migrated = await database.select().from(entries).orderBy(entries.position)
     expect(migrated).toMatchObject([
-      { id: noteId, title: 'Линии', labelSectionId: sectionId, body: text, createdBy: 'ai' },
-      { id: profileId, title: 'План', labelSectionId: null, body: 'Дизайн', createdBy: 'user' },
+      { id: noteId, title: 'Линии', labelSectionId: sectionId, body: text, createdBy: 'ai', area: 'notes' },
+      { id: profileId, title: 'План', labelSectionId: null, body: 'Дизайн', createdBy: 'user', area: 'notes' },
     ])
     expect(await listNotes({ pool, sectionId })).toMatchObject({ total: 1, items: [{ enabled: true, title: 'Убирать пустые' }] })
     await expect(undoGroup(groupId!, { pool, clientId: randomUUID(), source: 'Старая отмена' }))
-      .rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('перенесена в ежедневник') })
+      .rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('перенесена') })
     expect(await history()).toEqual(original)
     expect(await database.select().from(entries).orderBy(entries.position)).toEqual(migrated)
     await expect(pool.query("insert into app.sections(name) values ('ЕЖЕДНЕВНИК')")).rejects.toMatchObject({ code: '23505' })

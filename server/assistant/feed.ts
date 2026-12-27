@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChangeDetail, ChatTransition, JournalPage, MessageItem, MessagePage, ProposalPart, StepSummary, TurnOutcome } from '../../shared/chat'
+import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { db } from '../db'
 import { changeGroups, chats, journal, messages, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { parse } from '../engine/errors'
@@ -26,14 +27,14 @@ const labels: Record<string, string> = {
   applyPlan: 'Сохранил изменения', undo: 'Отменил изменения', saveChart: 'Сохранил график',
   removeChart: 'Убрал график', listCharts: 'Проверил графики', suggestRule: 'Проверил предложение',
   searchNotes: 'Проверил память', readNote: 'Прочитал запись в памяти', saveNote: 'Сохранил запись в памяти',
-  findEntries: 'Проверил ежедневник', readEntry: 'Прочитал запись в ежедневнике', changeEntries: 'Изменил ежедневник',
+  findEntries: 'Проверил записи', readEntry: 'Прочитал запись', changeEntries: 'Изменил записи',
 }
 const failedLabels = new Map([
   ['periodSummary', 'Не удалось подвести итоги'],
   ['searchNotes', 'Не удалось проверить память'], ['readNote', 'Не удалось прочитать запись в памяти'],
   ['saveNote', 'Не удалось изменить запись в памяти'], ['suggestRule', 'Не удалось предложить запись в памяти'],
-  ['findEntries', 'Не удалось проверить ежедневник'], ['readEntry', 'Не удалось прочитать запись в ежедневнике'],
-  ['changeEntries', 'Не удалось изменить ежедневник'],
+  ['findEntries', 'Не удалось проверить записи'], ['readEntry', 'Не удалось прочитать запись'],
+  ['changeEntries', 'Не удалось изменить записи'],
 ])
 
 function failedStepLabel(result: unknown) {
@@ -110,10 +111,10 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
     }
     result.set(messageId, summary)
   }
-  // Короткое описание может попасть в сохранённый ответ. Текст ежедневника читается из снимков.
+  // Короткое описание может попасть в сохранённый ответ. Текст записей читается из снимков.
   for (const summary of result.values()) {
-    const plannerChanges = summary.entries.filter(row => row.kind === 'entry')
-    if (plannerChanges.length) summary.changes.push(changeLabel(plannerChanges))
+    const entryChanges = summary.entries.filter(row => row.kind === 'entry')
+    if (entryChanges.length) summary.changes.push(changeLabel(entryChanges))
   }
   return result
 }
@@ -130,6 +131,16 @@ export async function summarizeStep(pool: Pool, messageId: string, step: ChatSte
     const summary = (await changesByMessage(pool, [messageId], timeZone, result.groupId)).get(messageId)
     const label = name === 'saveNote' ? summary?.details[0]?.label : summary?.changes[0]
     if (label) return { ok, label }
+  }
+  if (name === 'findEntries') {
+    const items = (result as EntryPage | undefined)?.items
+    if (items?.length && items.every(entry => entry.area === 'notes')) return { ok, label: 'Проверил заметки' }
+    if (items?.length && items.every(entry => entry.area === 'planner')) return { ok, label: 'Проверил ежедневник' }
+  }
+  if (name === 'readEntry') {
+    const area = (result as EntryDetail | undefined)?.entry?.area
+    if (area === 'notes') return { ok, label: 'Прочитал заметку' }
+    if (area === 'planner') return { ok, label: 'Прочитал запись в ежедневнике' }
   }
   const report = name === 'periodSummary' ? periodReport(result as PeriodSummary, timeZone) : undefined
   return { ok, label: labels[name] ?? 'Готово', ...(report?.length && { report }) }
@@ -172,9 +183,12 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
       select g.id, case
           when j.kind = 'goal' then j.after->>'name'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
+          when j.kind = 'entry' and j.after->>'area' = 'notes' then coalesce(nullif(j.after->>'title', ''), 'Заметка')
           when j.kind = 'entry' then coalesce(nullif(j.after->>'title', ''), 'Запись в ежедневнике')
           else coalesce(nullif(j.after->>'title', ''), 'Запись в памяти') end,
-        g.created_at, coalesce(s.name, case when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
+        g.created_at, coalesce(s.name, case
+          when j.kind = 'entry' and j.after->>'area' = 'notes' then 'Заметки'
+          when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
         g.position::bigint * 2 + 1, true
       from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal')
         left join ${sections} s on s.id = case when j.kind = 'entry' then j.parent_id else (j.after->>'sectionId')::uuid end

@@ -3,7 +3,8 @@ import { currencySymbol, formatDecimal } from '../../shared/format'
 import type { PeriodSummary } from '../engine/period-summary'
 
 type Sum = PeriodSummary['sections'][number]['actions'][number]['current']['sums'][number]
-const key = (sum: Sum) => sum.fieldId + '/' + (sum.currency ?? '')
+const key = (sum: Sum) => [sum.fieldId, sum.currency, sum.sign].join('/')
+const amountOf = (sum?: Sum) => (sum?.sign === 'positive' ? '+' : '') + formatDecimal(sum?.amount ?? 0)
 const unit = (value: { currency?: string | null, unit?: string | null }) => {
   const suffix = value.currency ? currencySymbol(value.currency) : value.unit
   return suffix ? '\u00a0' + suffix : ''
@@ -21,9 +22,10 @@ export function periodReport(summary: PeriodSummary, timeZone: string): PeriodRe
       const before = new Map(previous.sums.map(s => [key(s), s]))
       const now = new Map(current.sums.map(s => [key(s), s]))
       for (const [id, sum] of new Map([...now, ...before])) {
-        const amount = formatDecimal(now.get(id)?.amount ?? 0)
-        const was = formatDecimal(before.get(id)?.amount ?? 0)
-        rows.push({ label: sum.name, value: `${amount}${unit(sum)}, было ${was}` })
+        const amount = amountOf(now.get(id))
+        const was = amountOf(before.get(id))
+        const label = sum.sign ? `${sum.name} (${sum.sign === 'positive' ? '+' : '−'})` : sum.name
+        rows.push({ label, value: `${amount}${unit(sum)}, было ${was}` })
       }
     }
     for (const goal of section.goals) {

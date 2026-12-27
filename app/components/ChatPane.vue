@@ -10,6 +10,7 @@ const props = defineProps<{
   canCollapse: boolean
   home?: boolean
   planner?: boolean
+  notebook?: boolean
   sectionName?: string
   sections: SectionMeta[]
   example?: string
@@ -40,8 +41,10 @@ const sectionNames = computed(() => new Map(props.sections.map(section => [secti
 const replyNotice = ref('')
 const anchors = new Map<string, { id: string, offset: number }>()
 const title = computed(() => props.state?.details?.title ?? (props.planner ? 'Чат ежедневника'
+  : props.notebook ? 'Чат заметок'
   : props.home ? 'Чат Главной' : props.sectionName ? 'Чат · ' + props.sectionName : 'Чат'))
 const placeholder = computed(() => props.planner ? 'Запишите в ежедневник…'
+  : props.notebook ? 'Запишите в заметки…'
   : props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
 const compactHome = computed(() => props.home && props.collapsed)
 const homeNotice = computed(() => {

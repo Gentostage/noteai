@@ -8,7 +8,7 @@ import { entryLines } from '../../shared/planner'
 import type { Field, FormulaChange, GoalSnapshot, PlannerEntry, RecordSnapshot } from '../db/schema'
 import { chartMeta } from '../engine/charts'
 import type { Entry, History } from './change-history'
-import { changeAction } from './change-summary'
+import { changeAction, entryArea } from './change-summary'
 
 const object = {
   section: 'раздел', collection: 'таблицу', field: 'столбец', option: 'вариант',
@@ -66,13 +66,17 @@ function noteTransition(from: string, to: string) {
   return transition(noteExcerpt(from, at), noteExcerpt(to, at))
 }
 
-function describePlannerEntry(after: PlannerEntry, before: PlannerEntry | null, action: ReturnType<typeof changeAction>,
+const entrySectionNames = { planner: 'Ежедневник', notes: 'Заметки' }
+
+function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, action: ReturnType<typeof changeAction>,
   history: History, timeZone: string): ChangeDetail[] {
+  const area = entryArea(after)
+  const note = area === 'notes'
   const cleared = Boolean(after.clearedAt || before?.clearedAt)
   const title = cleared ? '' : after.title || before?.title
   const name = title ? ` «${noteExcerpt(title)}»` : ''
-  const caption = `запись в ежедневнике${name}`
-  const subject = `записи в ежедневнике${name}`
+  const caption = (note ? 'заметку' : 'запись в ежедневнике') + name
+  const subject = (note ? 'заметки' : 'записи в ежедневнике') + name
   const label = action === 'keep' ? `Оставил ${caption} без срока хранения` : `${verbs[action]} ${caption}`
   if (cleared) return [{ label, value: 'Текст быстрой заметки очищен' }]
 
@@ -80,14 +84,17 @@ function describePlannerEntry(after: PlannerEntry, before: PlannerEntry | null, 
   const date = (day: string | null, instant: string | null) => day
     ? formatCell(day, { type: 'date', unit: null }, timeZone)
     : formatCell(instant, { type: 'datetime', unit: null }, timeZone)
-  const parent = (id: string | null) => id ? history.name(id) ?? 'Запись без названия' : 'В корне ежедневника'
+  const parent = (id: string | null) => id
+    ? history.name(id) ?? (note ? 'Заметка без названия' : 'Запись без названия')
+    : note ? 'В корне заметок' : 'В корне ежедневника'
   const section = (id: string | null) => id ? history.name(id) ?? 'Раздел без названия' : 'Без метки'
   const start = date(after.startDate, after.startAt)
   const end = date(after.endDate, after.endAt)
   if (!before || action === 'delete' || action === 'restore') {
     const value = [
       after.body && noteExcerpt(after.body), after.done !== null && status(after.done),
-      after.parentId && `В записи «${parent(after.parentId)}»`, after.labelSectionId && `Метка «${section(after.labelSectionId)}»`,
+      after.parentId && `${note ? 'В заметке' : 'В записи'} «${parent(after.parentId)}»`,
+      after.labelSectionId && `Метка «${section(after.labelSectionId)}»`,
       start !== '—' && `Начало ${start}`, end !== '—' && `Конец ${end}`,
     ].filter(Boolean).join(' · ')
     return [{ label, value: value || undefined }]
@@ -95,7 +102,7 @@ function describePlannerEntry(after: PlannerEntry, before: PlannerEntry | null, 
 
   const details: ChangeDetail[] = []
   if (before.title !== after.title) {
-    details.push({ label: 'Название записи в ежедневнике', value: noteTransition(before.title || '—', after.title || '—') })
+    details.push({ label: note ? 'Название заметки' : 'Название записи в ежедневнике', value: noteTransition(before.title || '—', after.title || '—') })
   }
   if (before.body !== after.body) {
     details.push({ label: `Текст ${subject}`, value: noteTransition(before.body || '—', after.body || '—') })
@@ -113,8 +120,13 @@ function describePlannerEntry(after: PlannerEntry, before: PlannerEntry | null, 
     if (removed.length) details.push({ label: `Снял отметки с пунктов ${subject}`, value: noteExcerpt(removed.join('\n')) })
   }
   if (action === 'move') {
-    const value = before.parentId !== after.parentId ? transition(parent(before.parentId), parent(after.parentId)) : undefined
-    details.push({ label, value })
+    const from = entryArea(before)
+    if (from !== area) {
+      details.push({ label: `Переместил запись${name}`, value: transition(entrySectionNames[from], entrySectionNames[area]) })
+    } else {
+      const value = before.parentId !== after.parentId ? transition(parent(before.parentId), parent(after.parentId)) : undefined
+      details.push({ label, value })
+    }
   }
   if (before.labelSectionId !== after.labelSectionId) {
     details.push({ label: `Метка ${subject}`, value: transition(section(before.labelSectionId), section(after.labelSectionId)) })
@@ -164,7 +176,7 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
   const verb = verbs[action]
 
   if ('expiresAt' in after) {
-    return describePlannerEntry(after, before && 'expiresAt' in before ? before : null, action, history, timeZone)
+    return describeTreeEntry(after, before && 'expiresAt' in before ? before : null, action, history, timeZone)
   }
   if ('targets' in after) {
     const value = goalAmount(after)

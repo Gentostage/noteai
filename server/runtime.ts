@@ -5,6 +5,7 @@ import { openAIProvider } from './assistant/openai'
 import { assertLocalAccessHost } from './auth/local-access'
 import { createApi } from './http/api'
 import { clearExpiredEntries } from './engine/entry-life'
+import { indexLegacyLinks } from './engine/entry-links'
 
 function createRuntime() {
   assertLocalAccessHost()
@@ -40,6 +41,7 @@ function createRuntime() {
     let logged = false
     while (!shutdown.signal.aborted) {
       try {
+        await indexLegacyLinks(pool)
         await chat.start()
         if (!shutdown.signal.aborted) {
           void expireQuickNotes()

@@ -4,7 +4,8 @@ import { RequestError } from '~/composables/useNoteApi'
 import { hasPhoneNumber, notePreviewText } from '~/utils/noteMarkdown'
 import { quickNoteDaysLeft } from '~/utils/quickNote'
 
-const props = defineProps<{ items: EntryPreview[], timeZone: string }>()
+const props = defineProps<{ items: EntryPreview[], timeZone: string, inTasks?: boolean }>()
+const inputLabel = computed(() => props.inTasks ? 'Быстрая запись' : 'Быстрая заметка')
 const emit = defineEmits<{ open: [id: string], changed: [] }>()
 const api = useNoteApi()
 const hintId = useId()
@@ -69,11 +70,11 @@ function onEnter(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section aria-label="Быстрые заметки" data-testid="quick-notes" class="min-w-0 rounded-2xl bg-default px-3">
-    <form class="flex min-w-0 items-start gap-1" :aria-busy="draft.busy" @submit.prevent="save">
+  <section aria-label="Быстрые заметки" data-testid="quick-notes" class="min-w-0" :class="!inTasks && 'rounded-2xl bg-default px-3'">
+    <form class="flex min-w-0 items-start gap-1" :class="inTasks && 'rounded-lg bg-default px-2 ring ring-inset ring-default'" :aria-busy="draft.busy" @submit.prevent="save">
       <UTextarea
         v-model="draft.body" :rows="1" :maxrows="5" autoresize variant="none" :readonly="draft.busy"
-        aria-label="Быстрая заметка" :aria-describedby="hintId" placeholder="Быстрая заметка…" enterkeyhint="send"
+        :aria-label="inputLabel" :aria-describedby="hintId" :placeholder="inputLabel + '…'" enterkeyhint="send"
         data-testid="quick-note-input" class="min-w-0 flex-1"
         :ui="{ base: 'min-h-11 resize-none px-1 py-3 leading-5 focus-visible:outline-2 focus-visible:outline-primary' }"
         @keydown.enter="onEnter"
@@ -91,13 +92,14 @@ function onEnter(event: KeyboardEvent) {
     <ul v-if="rows.length" class="divide-y divide-default border-t border-default">
       <li
         v-for="row in rows" :key="row.id"
-        class="relative isolate grid min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] items-baseline gap-x-2 py-2 text-sm hover:bg-muted"
+        class="relative isolate grid min-h-11 items-baseline gap-x-2 py-2 text-sm hover:bg-muted"
+        :class="inTasks ? 'grid-cols-[minmax(0,1fr)_auto]' : 'grid-cols-[1rem_minmax(0,1fr)_auto]'"
       >
         <button
           type="button" class="absolute inset-0 w-full rounded-sm" :aria-label="`Открыть заметку «${row.title}»`"
           data-testid="quick-note-open" @click="emit('open', row.id)"
         />
-        <span aria-hidden="true" class="text-center text-dimmed">–</span>
+        <span v-if="!inTasks" aria-hidden="true" class="text-center text-dimmed">–</span>
         <span class="min-w-0 wrap-anywhere text-highlighted">
           <PhoneText :text="row.title" />
           <PhoneText v-if="row.subtitle" :text="row.subtitle" class="block text-[13px] text-muted" />

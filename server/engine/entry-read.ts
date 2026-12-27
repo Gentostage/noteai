@@ -7,7 +7,8 @@ import { entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type E
 import { withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
 import { EngineError, parse } from './errors'
-import { chatAccess, scopeViolation, type ChatAccess } from './scope'
+import { entryRelations } from './entry-links'
+import { chatAccess, scopeViolation } from './scope'
 
 type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
 
@@ -24,6 +25,7 @@ function instant(t: AnyPgColumn) {
 }
 
 export const entryPreviewColumns = {
+  area: entries.area, updatedAt: entries.updatedAt,
   id: entries.id, parentId: entries.parentId, position: entries.position,
   title: entries.title, preview: sql<string>`left(${entries.body}, 180)`,
   labelSectionId: entries.labelSectionId, done: entries.done,
@@ -50,10 +52,6 @@ export function entryCounts(totals: ReturnType<typeof countedEntries>) {
   }
 }
 
-function area(access?: ChatAccess) {
-  return access?.entrySection ? eq(entries.labelSectionId, access.entrySection) : undefined
-}
-
 function available(now: string, timeZone: string, archive: boolean) {
   return archive
     ? and(eq(entries.archived, false), lte(entries.expiresAt, now), sql`${archiveUntil(timeZone)} > ${now}::timestamptz`)
@@ -76,13 +74,17 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
   const at = now.toISOString()
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
+    if (filter.area) access?.requireArea(filter.area)
+    const area = filter.area ?? (scope ? undefined : 'planner')
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
     const text = sql`${entries.title} || ' ' || ${entries.body}`
     const start = sql`coalesce(${entries.startDate}, (${entries.startAt} AT TIME ZONE ${timeZone})::date)`
     const end = sql`coalesce(${entries.endDate}, (${entries.endAt} AT TIME ZONE ${timeZone})::date, ${start})`
+    const order = list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)]
+      : query && area === 'notes' ? [desc(sql`lower(${entries.title}) = lower(${query})`)] : []
     const items = await entryPreviews(tx, at).where(and(
-      available(at, timeZone, list === 'archive'), area(access),
+      available(at, timeZone, list === 'archive'), access?.entryFilter(), area ? eq(entries.area, area) : undefined,
       list === 'quick' ? isNotNull(entries.expiresAt) : list === 'tree' ? isNull(entries.expiresAt) : undefined,
       labelSectionId === null ? isNull(entries.labelSectionId) : labelSectionId ? eq(entries.labelSectionId, labelSectionId) : undefined,
       parentId === null ? isNull(entries.parentId) : parentId ? eq(entries.parentId, parentId) : undefined,
@@ -90,7 +92,7 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
       query ? or(sql`to_tsvector('russian', ${text}) @@ plainto_tsquery('russian', ${query})`,
         sql`strpos(lower(${text}), lower(${query})) > 0`) : undefined,
       from ? sql`${end} >= ${from}::date` : undefined, to ? sql`${start} <= ${to}::date` : undefined,
-    )).orderBy(...(list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)] : []), entries.position, entries.id)
+    )).orderBy(...order, entries.position, entries.id)
       .offset(offset).limit(limit + 1)
     return { items: items.slice(0, limit), more: items.length > limit }
   }, 'read')
@@ -106,11 +108,11 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
       ...entryPreviewColumns, ...entryCounts(totals),
       checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt),
     }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id)).where(and(
-      eq(entries.id, entryId), area(access), or(available(at, timeZone, false), available(at, timeZone, true)),
+      eq(entries.id, entryId), access?.entryFilter(), or(available(at, timeZone, false), available(at, timeZone, true)),
     ))
     if (!entry) {
-      if (access?.entrySection) scopeViolation()
-      throw new EngineError('NOT_FOUND', 'Запись в ежедневнике не найдена или удалена.')
+      if (access?.sectionId) scopeViolation()
+      throw new EngineError('NOT_FOUND', 'Запись не найдена или удалена.')
     }
     const path: EntryDetail['path'] = []
     if (entry.parentId) {
@@ -128,8 +130,9 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
       }
     }
     const children: EntryPreview[] = entry.childCount ? await entryPreviews(tx, at)
-      .where(and(eq(entries.parentId, entryId), area(access), activeEntry(entries, at)))
+      .where(and(eq(entries.parentId, entryId), access?.entryFilter(), activeEntry(entries, at)))
       .orderBy(entries.position, entries.id) : []
-    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children }
+    const related = scope ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
+    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, ...related }
   }, 'read')
 }

@@ -94,7 +94,7 @@ export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string
   const shortened = new Set<string>()
   for (const { kind, before, after } of changes) {
     if (kind !== 'entry' || !('body' in after) || (before && !('body' in before))) continue
-    const location = !before || before.parentId !== after.parentId || before.archived !== after.archived
+    const location = !before || before.parentId !== after.parentId || before.area !== after.area || before.archived !== after.archived
     const time = !before || newBounds(before, after)
     if (location || time || before?.labelSectionId !== after.labelSectionId || before?.expiresAt !== after.expiresAt) roots.add(after.id)
     if (location) relocated.add(after.id)
@@ -107,7 +107,7 @@ export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string
   }
   if (!roots.size) return
   const rows = await tx.select({
-    id: entries.id, parentId: entries.parentId, version: entries.version, labelSectionId: entries.labelSectionId,
+    id: entries.id, area: entries.area, parentId: entries.parentId, version: entries.version, labelSectionId: entries.labelSectionId,
     startDate: entries.startDate, endDate: entries.endDate, startAt: entries.startAt, endAt: entries.endAt,
     expiresAt: entries.expiresAt, title: sql<string>`coalesce(nullif(${entries.title}, ''), left(${entries.body}, 80))`,
   }).from(entries).where(and(eq(entries.archived, false), sql`${entries.id} in (
@@ -129,6 +129,9 @@ export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string
     let id = row.parentId
     for (let depth = 1; id; depth++) {
       const parent = byId.get(id)
+      if (parent && parent.area !== row.area) {
+        throw new EngineError('DEPENDENCY', 'Подзаписи должны быть в одном разделе с родителем. Сначала верните родителя в прежний раздел.')
+      }
       if (!parent || depth >= 5 || parent.expiresAt || parent.labelSectionId !== row.labelSectionId) {
         throw new EngineError('DEPENDENCY', 'Проверьте подзаписи. Нужен доступный родитель с той же меткой, без циклов и не более пяти уровней.')
       }

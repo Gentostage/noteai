@@ -127,7 +127,7 @@ async function writableRule(tx: Tx, id: string, expectedVersion?: number, access
   if (before.sectionId) await getSection(tx, before.sectionId)
   if (before.archived && !before.enabled) {
     const [moved] = await tx.select({ id: entries.id }).from(entries).where(eq(entries.id, before.id))
-    if (moved) throw new EngineError('CONFLICT', 'Запись перенесена в ежедневник. Измените её там. Прежнюю правку памяти отменить нельзя.')
+    if (moved) throw new EngineError('CONFLICT', 'Запись перенесена из памяти. Прежнюю правку памяти отменить нельзя.')
   }
   checkVersion(before, expectedVersion)
   return before

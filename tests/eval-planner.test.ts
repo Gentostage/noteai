@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { evalSelection } from '../scripts/eval-cases'
+import { notebookScenario } from '../scripts/eval-notebook'
 import { plannerScenarios } from '../scripts/eval-planner'
 import { runEvaluation } from '../scripts/eval-runner'
 import type { ModelProvider } from '../server/assistant/provider'
@@ -30,7 +31,7 @@ it('проверяет прямое сохранение заметки с Гл�
       return {
         async step({ results }) {
           if (results.length) return { ...saved, calls: [] }
-          return change({ op: 'create', title: 'Ключ от реквизиторской', body: 'Лежит в зелёной коробке.' })
+          return change({ op: 'create', area: 'notes', title: 'Ключ от реквизиторской', body: 'Лежит в зелёной коробке.' })
         },
       }
     },
@@ -38,6 +39,45 @@ it('проверяет прямое сохранение заметки с Гл�
   const [result] = await runEvaluation({ provider, scenarios: [main] })
   expect(result).toMatchObject({ passed: true, steps: ['passed'] })
   expect(result?.transcript?.turns[0]?.checks).toContain('Инструменты changeEntries=ok.')
+})
+
+it('проверяет шесть фраз про постоянную заметку, ссылку и запись на завтра по данным PostgreSQL', async () => {
+  const { phrases } = notebookScenario
+  let turn = 0
+  let id = ''
+  const provider: ModelProvider = {
+    start({ data, history }) {
+      const current = turn++
+      const state = JSON.parse(data)
+      if (current === 0 || current === 5) expect(state.sectionId).toBeNull()
+      else expect(state.area).toBe('notes')
+      expect(history.at(-1)?.content).toBe(phrases[current])
+      return {
+        async step({ results }) {
+          const [result] = results
+          const edit = { op: 'update', id, expectedVersion: current } as const
+          if (!result) {
+            if (current === 0) return change({
+              op: 'create', area: 'notes', title: 'Материалы для макета', body: 'Фетр лежит в белом конверте.',
+            })
+            if (current === 1) return change({ ...edit, append: 'Калька лежит у окна.' })
+            if (current === 2) return change({ ...edit, replace: { from: 'белом', to: 'синем' } })
+            if (current === 3) return call('findEntries', { list: 'titles', query: 'Собрать макет' })
+            if (current === 4) return call('findEntries', { query: 'фетр' })
+            return change({ op: 'create', area: 'planner', title: 'Созвон', startAt: '2026-12-28T15:00' })
+          }
+          const output = JSON.parse(result.output)
+          expect(output.error).toBeUndefined()
+          if (current === 0) id = output.entries[0].id
+          if (result.id === 'findEntries' && current === 3) return change({ ...edit, linkTo: output.items[0].id })
+          if (current === 4) return { calls: [], reply: { kind: 'answer', text: 'Материалы для макета.' } }
+          return { ...saved, calls: [] }
+        },
+      }
+    },
+  }
+  const [result] = await runEvaluation({ provider, scenarios: [notebookScenario] })
+  expect(result?.steps, JSON.stringify(result?.transcript?.turns.map(row => row.checks))).toEqual(phrases.map(() => 'passed'))
 })
 
 it.each([

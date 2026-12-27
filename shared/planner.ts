@@ -1,5 +1,9 @@
 import { z } from 'zod'
 
+export const entryAreas = ['planner', 'notes'] as const
+export type EntryArea = typeof entryAreas[number]
+const area = z.enum(entryAreas).optional()
+
 export type EntryPeriod = {
   startDate: string | null
   endDate: string | null
@@ -9,6 +13,8 @@ export type EntryPeriod = {
 
 export type EntryPreview = EntryPeriod & {
   id: string
+  area: EntryArea
+  updatedAt: string
   title: string
   preview: string
   parentId: string | null
@@ -29,10 +35,17 @@ export type EntryItem = EntryPreview & {
   doneAt: string | null
   createdBy: 'user' | 'ai'
 }
+export type EntryBinding = { at: number, targetId: string }
+export type EntryLink = { at: number, targetId: string | null, title: string | null, area: EntryArea | null }
+export type EntrySuggestion = { id: string, title: string, path: string[], area: EntryArea }
+export type EntrySuggestions = { items: EntrySuggestion[], more: boolean }
+export type EntryBacklink = { id: string, title: string, area: EntryArea, excerpt: string }
 export type EntryDetail = {
   entry: EntryItem
   path: { id: string, title: string }[]
   children: EntryPreview[]
+  links: EntryLink[]
+  backlinks: EntryBacklink[]
 }
 export type EntryPage = { items: EntryPreview[], more: boolean }
 export type EntryReceipt = { id: string, version: number }
@@ -49,6 +62,7 @@ const time = z.union([
   z.iso.datetime({ local: true, offset: true, precision: -1 }),
 ])
 const content = {
+  links: z.array(z.strictObject({ at: z.int().nonnegative(), targetId: entryId })).max(20000).optional(),
   title: z.string().trim().max(300).optional(),
   body: z.string().refine(value => Array.from(value).length <= 100000, {
     message: 'Текст записи должен содержать не более 100 000 символов.',
@@ -63,17 +77,19 @@ const content = {
 
 export const entryCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({
-    op: z.literal('create'), ref: ref.optional(), parentId: entryId.nullable().optional(),
+    op: z.literal('create'), area, ref: ref.optional(), parentId: entryId.nullable().optional(),
     quick: z.boolean().optional(), ...content,
   }),
   z.strictObject({
     op: z.literal('update'), ...target, ...content, append: z.string().min(1).optional(),
+    replace: z.strictObject({ from: z.string().min(1), to: z.string() }).optional(),
+    linkTo: entryId.optional(),
     extendMinutes: z.int().positive().optional(),
     shiftDays: z.int().min(-maxDayShift).max(maxDayShift).optional(),
     shiftMinutes: z.int().optional(),
   }),
   z.strictObject({
-    op: z.literal('move'), ...target, parentId: entryId.nullable(), beforeId: entryId.nullable().optional(),
+    op: z.literal('move'), ...target, area, parentId: entryId.nullable(), beforeId: entryId.nullable().optional(),
     labelSectionId: uuid.nullable().optional(),
   }),
   z.strictObject({ op: z.literal('mark'), ...target, done: z.boolean() }),
@@ -90,6 +106,7 @@ export type EntryExtension = {
 }
 
 export const findEntriesSchema = z.strictObject({
+  area,
   query: z.string().trim().max(300).optional(),
   from: day.optional(), to: day.optional(),
   labelSectionId: uuid.nullable().optional(),
