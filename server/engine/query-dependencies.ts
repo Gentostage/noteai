@@ -1,10 +1,10 @@
 import { and, eq, isNotNull } from 'drizzle-orm'
 import { formulaFields } from '../../shared/formula'
 import type { Tx } from '../db'
-import { fields, widgets } from '../db/schema'
+import { fields, goals, widgets } from '../db/schema'
 import type { CatalogKind } from './catalog'
 import { EngineError } from './errors'
-import { computedQuery, queryFieldIds, type RowQuery } from './query/computed'
+import { computedQuery, goalRows, queryFieldIds, type RowQuery } from './query/computed'
 import type { ChatAccess } from './scope'
 
 export async function checkQueryDependencies(
@@ -47,6 +47,15 @@ export async function checkQueryDependencies(
       { id, widgetId: widget.id, ...(graph && { chartId: widget.id }) })
   }
   if (kind === 'relation') return
+  if (kind !== 'record') {
+    const activeGoals = await tx.select().from(goals).where(eq(goals.archived, false))
+    const goal = activeGoals.find(g => g.sectionId !== archivedSection && dependsOn(goalRows(g.query)))
+    if (goal) {
+      access?.section(goal.sectionId)
+      throw new EngineError('DEPENDENCY', `Сначала уберите цель «${goal.name}», которая использует эти данные.`,
+        { id, goalId: goal.id })
+    }
+  }
   const computed = await tx.select({
     id: fields.id, name: fields.name, collectionId: fields.collectionId, definition: fields.computed,
   }).from(fields).where(and(eq(fields.archived, false), isNotNull(fields.computed)))

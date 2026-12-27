@@ -5,7 +5,7 @@ import { formulaFields } from '../../shared/formula'
 import type { QueryField } from '../../shared/query'
 import type { WidgetMeta } from '../../shared/widgets'
 import type { Tx } from '../db'
-import { chats, collections, entries, fields, messages, options, relations, rules, sections, widgets, widgetTemplates } from '../db/schema'
+import { chats, collections, entries, fields, goals, messages, options, relations, rules, sections, widgets, widgetTemplates } from '../db/schema'
 import type { Change } from '../db/schema'
 import type { CatalogKind } from './catalog'
 import { EngineError } from './errors'
@@ -307,8 +307,8 @@ export class ChatAccess {
       }
       return
     }
-    if (kind === 'chart' || kind === 'widget' || kind === 'template') {
-      const source = kind === 'template' ? widgetTemplates : widgets
+    if (kind === 'chart' || kind === 'widget' || kind === 'template' || kind === 'goal') {
+      const source = kind === 'template' ? widgetTemplates : kind === 'goal' ? goals : widgets
       const [row] = await this.tx.select({ sectionId: source.sectionId }).from(source).where(eq(source.id, after.id))
       if (!row) scopeViolation()
       return this.section(row.sectionId)

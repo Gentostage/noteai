@@ -5,7 +5,7 @@ import type { EventSpec } from '../../shared/events'
 import type { FieldValue } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
 import { entryLines } from '../../shared/planner'
-import type { Field, FormulaChange, PlannerEntry, RecordSnapshot } from '../db/schema'
+import type { Field, FormulaChange, GoalSnapshot, PlannerEntry, RecordSnapshot } from '../db/schema'
 import { chartMeta } from '../engine/charts'
 import type { Entry, History } from './change-history'
 import { changeAction } from './change-summary'
@@ -13,7 +13,7 @@ import { changeAction } from './change-summary'
 const object = {
   section: 'раздел', collection: 'таблицу', field: 'столбец', option: 'вариант',
   relation: 'тип связи', edge: 'связь', chart: 'график', rule: 'запись в памяти', record: 'запись',
-  widget: 'виджет', template: 'шаблон', entry: 'запись в ежедневнике',
+  widget: 'виджет', template: 'шаблон', entry: 'запись в ежедневнике', goal: 'цель',
 }
 const verbs = {
   add: 'Добавил', edit: 'Изменил', delete: 'Удалил', archive: 'Перенёс в архив', restore: 'Восстановил',
@@ -22,6 +22,12 @@ const verbs = {
 const chartNames = { number: 'Число', line: 'Линия', bar: 'Столбцы', table: 'Таблица' }
 const sizes = { small: 'Маленький', medium: 'Средний', wide: 'Широкий', full: 'Во всю ширину' }
 const transition = (from: string, to: string) => `${from} → ${to}`
+
+function goalAmount({ targets, currency, unit }: GoalSnapshot) {
+  const amount = targets.at(-1)?.amount
+  if (currency && amount !== undefined) return formatCell({ amount, currency }, { type: 'money', unit: null })
+  return formatCell(amount, { type: 'decimal', unit })
+}
 
 function changedRows(field: Field, rows: FormulaChange['rows']) {
   return rows.flatMap((row, i) => row.changed ? [{
@@ -160,6 +166,13 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
   if ('expiresAt' in after) {
     return describePlannerEntry(after, before && 'expiresAt' in before ? before : null, action, history, timeZone)
   }
+  if ('targets' in after) {
+    const value = goalAmount(after)
+    if (action === 'edit' && before && 'targets' in before) {
+      return [{ label: `Изменил число цели «${after.name}»`, value: transition(goalAmount(before), value) }]
+    }
+    return [{ label: `${verb} ${object.goal} «${after.name}»`, value }]
+  }
 
   function columns(row: RecordSnapshot) {
     return Object.keys(row.values).map(history.field)
@@ -274,7 +287,7 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
     return details
   }
   if ('query' in after) {
-    if (action === 'edit' && before && 'query' in before) {
+    if (action === 'edit' && before && 'query' in before && 'title' in before) {
       const details: ChangeDetail[] = []
       if (before.title !== after.title) details.push({ label: 'Название графика', value: transition(before.title, after.title) })
       if (before.sectionId !== after.sectionId) {

@@ -217,7 +217,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       let extensionQuestion: string | undefined
       try {
         if (planner && !tools.some(t => t.name === call.name)) {
-          throw new EngineError('SCOPE_VIOLATION', 'В ежедневнике доступны только записи, память и отмена.')
+          throw new EngineError('SCOPE_VIOLATION', 'В ежедневнике доступны только его записи, итоги, память и отмена.')
         }
         const key = callKey(call)
         const prior = key ? completed.get(key) : undefined

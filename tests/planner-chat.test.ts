@@ -8,6 +8,7 @@ import { plannerSpecs, specs } from '../server/assistant/tools'
 import { db } from '../server/db'
 import { messages } from '../server/db/schema'
 import { applyPlan, changeEntries, describeCatalog, findEntries, readEntry } from '../server/engine'
+import type { PeriodSummary } from '../server/engine/period-summary'
 import { useTestDatabase } from './database'
 
 const pool = useTestDatabase()
@@ -98,11 +99,45 @@ it('сокращает контекст и отклоняет незаявлен
   expect(errors.length).toBeGreaterThan(0)
   expect(errors.every(code => code === 'SCOPE_VIOLATION')).toBe(true)
   expect(inputs[0]!.tools).toEqual(plannerSpecs)
-  expect(plannerSpecs.map(t => t.name).sort()).toEqual(['changeEntries', 'findEntries', 'readEntry', 'readNote', 'saveNote', 'searchNotes', 'suggestRule', 'undo'])
+  expect(plannerSpecs.map(t => t.name).sort()).toEqual([
+    'changeEntries', 'findEntries', 'periodSummary', 'readEntry', 'readNote', 'saveNote', 'searchNotes', 'suggestRule', 'undo',
+  ])
   expect(JSON.stringify(plannerSpecs).length).toBeLessThan(JSON.stringify(specs).length / 2)
   expect(inputs[0]!.data).not.toContain('Скрытая таблица')
   expect(inputs[0]!.data).toContain('Миниатюры')
   expect((await describeCatalog({ pool })).collections.filter(c => c.sectionId === refs.s)).toHaveLength(1)
+})
+
+it('чат ежедневника подводит итоги своих дел без доступа к таблицам и целям раздела даже по ID', async () => {
+  const { planner } = await describeCatalog({ pool })
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Проект', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Замеры', ref: 'c' },
+    { op: 'addField', collectionId: '$c', type: 'date', name: 'День', ref: 'date' },
+    { op: 'setEvent', collectionId: '$c', event: { dateFieldId: '$date' } },
+    { op: 'createGoal', name: 'Результаты', query: { collectionId: '$c', aggregate: 'count' },
+      direction: 'atLeast', period: 'day', target: 2 },
+    { op: 'createRecord', collectionId: '$c', values: { $date: '2032-04-01' } },
+  ], context())
+  await changeEntries([
+    { op: 'create', title: 'Проверить', done: true, labelSectionId: refs.s },
+    { op: 'create', title: 'Сверить список', startDate: '2032-04-01', done: false },
+  ], context())
+  const outputs: unknown[] = []
+  start(() => ({ async step({ results }) {
+    if (results[0]) outputs.push(JSON.parse(results[0].output))
+    if (!outputs.length) return call('periodSummary', { period: 'day', sectionId: refs.s })
+    if (outputs.length === 1) return call('periodSummary', { period: 'day' })
+    return finish('answer', 'Одно дело выполнено.')
+  } }))
+  const reply = await send(planner!.id, 'Как прошёл день?')
+  expect(reply.status).toBe('done')
+  expect(outputs).toMatchObject([
+    { error: { code: 'SCOPE_VIOLATION' } },
+    { sections: [], planner: { done: 1 }, upcoming: expect.arrayContaining([expect.objectContaining({ label: 'Сверить список' })]) },
+  ])
+  expect((outputs[1] as PeriodSummary).upcoming.every(item => item.sectionId === planner!.id)).toBe(true)
+  expect(JSON.stringify(outputs)).not.toMatch(/Результаты|Замеры/)
 })
 
 it('обрабатывает время приложения и дополнение через поиск, не складирует текст в шагах чата', async () => {

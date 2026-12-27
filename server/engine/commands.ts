@@ -4,6 +4,7 @@ import { collections, fields, options, relations, sections } from '../db/schema'
 import type { Change } from '../db/schema'
 import { allocate } from './allocate'
 import { fulfill } from './fulfill'
+import { createGoal, changeGoal } from './goals'
 import { asTransfer } from './as-transfer'
 import { markValue, trackValue } from './track-value'
 import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, moveSection } from './catalog'
@@ -31,10 +32,9 @@ export type CommandContext = {
 type Context = CommandContext & { autoEventRoles?: boolean, createdSectionRefs?: Map<string, number> }
 type Registry = { [K in keyof Commands]: (context: Context, command: Commands[K]) => Promise<Change | Change[]> }
 
-async function resolveComputed({ tx, resolve, access }: Context, input: RollupField): Promise<RollupField> {
-  const { sinceLast } = input
+async function resolveFilters({ tx, resolve, access }: Context, input: RollupField['filters']) {
   const filters: RollupField['filters'] = []
-  for (const filter of input.filters) {
+  for (const filter of input) {
     const field = {
       fieldId: resolve(filter.field.fieldId),
       via: filter.field.via && resolve(filter.field.via),
@@ -53,6 +53,13 @@ async function resolveComputed({ tx, resolve, access }: Context, input: RollupFi
     }
     filters.push({ ...filter, field })
   }
+  return filters
+}
+
+async function resolveComputed(context: Context, input: RollupField): Promise<RollupField> {
+  const { tx, resolve, access } = context
+  const { sinceLast } = input
+  const filters = await resolveFilters(context, input.filters)
   const sourceCollectionId = resolve(input.sourceCollectionId)
   await access?.collection(sourceCollectionId, 'sourceCollectionId')
   const { event } = await getCollection(tx, sourceCollectionId)
@@ -110,6 +117,16 @@ async function writeWithExclusion(ctx: CommandContext, cmd: Commands['createReco
 }
 
 const registry: Registry = {
+  async createGoal(context, cmd) {
+    const { resolve } = context
+    const { collectionId, fieldId, filters } = cmd.query
+    return createGoal(context, { ...cmd, query: {
+      ...cmd.query, collectionId: resolve(collectionId), fieldId: fieldId && resolve(fieldId),
+      filters: await resolveFilters(context, filters),
+    } })
+  },
+  setGoalTarget: changeGoal,
+  removeGoal: changeGoal,
   trackValue, markValue, asTransfer,
   async createSection({ tx }, cmd) {
     const [section] = await tx.insert(sections).values({ name: cmd.name }).returning()
@@ -267,6 +284,9 @@ const registry: Registry = {
 
 async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: Command) {
   switch (cmd.op) {
+    case 'createGoal':
+      await access.collection(resolve(cmd.query.collectionId))
+      break
     case 'createSection':
       if (access.sectionId !== null) scopeViolation()
       break

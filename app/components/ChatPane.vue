@@ -344,6 +344,11 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
 </template>
 
 <style scoped>
+:deep(textarea:placeholder-shown), :deep(textarea::placeholder) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .fade-top {
   mask-image: linear-gradient(transparent, black 20px);
 }

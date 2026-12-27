@@ -12,6 +12,7 @@ const forms: Record<Kind, [string, string, string, 'm' | 'f' | 'n']> = {
   relation: ['тип связи', 'типа связи', 'типов связи', 'm'],
   edge: ['связь', 'связи', 'связей', 'f'],
   chart: ['график', 'графика', 'графиков', 'm'],
+  goal: ['цель', 'цели', 'целей', 'f'],
   widget: ['виджет', 'виджета', 'виджетов', 'm'],
   template: ['шаблон', 'шаблона', 'шаблонов', 'm'],
   rule: ['запись в памяти', 'записи в памяти', 'записей в памяти', 'f'],
@@ -51,7 +52,7 @@ export function changeAction({ kind, before, after }: Entry): Action {
     if (before.body === after.body && marks) return marks > 0 ? 'mark' : 'unmark'
     return 'edit'
   }
-  if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule'].includes(kind) ? 'delete' : 'archive'
+  if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule', 'goal'].includes(kind) ? 'delete' : 'archive'
   return hidden(before) ? 'restore' : 'edit'
 }
 

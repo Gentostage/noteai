@@ -7,21 +7,23 @@ import { querySchema } from '../../shared/query'
 import { upcomingSchema } from '../../shared/upcoming'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
-  applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listWidgets, listWidgetTemplates,
+  applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listGoals, listWidgets, listWidgetTemplates,
   readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
 import { calculationSchema } from '../engine/calculate'
+import { periodSummary, periodSummarySchema } from '../engine/period-summary'
 import { readNotePage, readNoteSchema, saveNote, saveNoteSchema, searchNotes, searchNotesSchema } from './notes'
 import { offerRule, suggestRuleSchema, type OfferRule } from './rule-suggestions'
 import { smallDirectories } from './directories'
 import { confirmSchema, dispatchProposal, type Forwarded } from './proposals'
 import type { ToolCall, ToolSpec } from './provider'
-import { formulaGuide, obligationsGuide, trackingGuide } from './recipes'
+import { formulaGuide, goalsGuide, obligationsGuide, trackingGuide } from './recipes'
 import { widgetGuide } from './widget-guide'
 
 type ToolContext = ChangeContext & { now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule }
-const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection'] as const
+const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
+  'createGoal', 'setGoalTarget', 'removeGoal'] as const
 const compactValues = z.looseObject({}).optional()
 const cursor = z.int().nonnegative().optional()
 
@@ -59,8 +61,8 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
   const parameters = z.toJSONSchema(modelSchema, {
     io: 'input', target: 'draft-7', reused: 'ref',
     override({ jsonSchema }) {
-      // UUID встречается почти в каждом аргументе. Сервер по-прежнему проверяет полный формат через Zod.
-      if (jsonSchema.format === 'uuid') delete jsonSchema.pattern
+      // Для модели достаточно формата. Сервер полностью проверяет UUID и календарные даты через Zod.
+      if (jsonSchema.format === 'uuid' || jsonSchema.format === 'date') delete jsonSchema.pattern
     },
   })
   delete parameters.$schema
@@ -93,9 +95,11 @@ const tools = [
   tool('changeEntries', 'Атомарно. create: ref?, title, body?, parentId?, labelSectionId?, quick?. Иначе id, expectedVersion. update: поля, append, extendMinutes, shiftDays или shiftMinutes. move: parentId (null в корень), beforeId?. mark: done. keep снимает срок у быстрой заметки, restore из архива.',
     z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
     z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
-  tool('readRecipe', 'Техническая справка о командах.',
-    z.strictObject({ mechanics: z.enum(['tracking', 'obligations', 'formula']) }), false,
-    async ({ mechanics }) => ({ mechanics, guide: { tracking: trackingGuide, obligations: obligationsGuide, formula: formulaGuide }[mechanics] })),
+  tool('readRecipe', 'Справка о командах.',
+    z.strictObject({ mechanics: z.enum(['tracking', 'obligations', 'formula', 'goals']) }), false,
+    async ({ mechanics }, ctx) => mechanics === 'goals'
+      ? { mechanics, guide: goalsGuide, goals: await listGoals(ctx) }
+      : { mechanics, guide: { tracking: trackingGuide, obligations: obligationsGuide, formula: formulaGuide }[mechanics] }),
   tool('calculate', 'Десятичные строки, результат в value. subtract = left минус right. scale округляет до N знаков.',
     calculationSchema, false, calculate),
   tool('searchNotes', 'Поиск в памяти. sectionId:null — общая.', searchNotesSchema, false, searchNotes),
@@ -108,6 +112,8 @@ const tools = [
     querySchema, false, runQuery),
   tool('upcoming', 'Сроки и остатки в «Ближайшем».', upcomingSchema, false,
     (input, ctx) => upcoming(input, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })),
+  tool('periodSummary', 'Итоги. «Как прошла неделя» — previous:true. on — дата периода. Короткий вывод с датами, строки покажет экран.',
+    periodSummarySchema, false, periodSummary),
   tool('applyPlan', 'Настройки и записи атомарно. На Главной только настройки и начальные имена справочников. С createSection добавь rememberRule.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
     async ({ commands, expectedSchemaVersion }, ctx) => {
@@ -162,16 +168,18 @@ const tools = [
     }),
   tool('undo', 'Отмена сообщения в этом чате. По умолчанию последнее.',
     z.strictObject({ messageId: z.uuid().optional() }), true, ({ messageId }, ctx) => undoMessage(messageId, ctx)),
-  tool('listCharts', 'Получить список сохранённых графиков.', z.strictObject({}), false, (_, ctx) => listCharts(ctx)),
-  tool('saveChart', 'Сохранить график. Для изменения существующего передать chartId и полную новую конфигурацию.',
+  tool('listCharts', 'Список графиков.', z.strictObject({}), false, (_, ctx) => listCharts(ctx)),
+  tool('saveChart', 'График. Для правки — chartId и новая конфигурация целиком.',
     saveChartSchema, true, saveChart, saveChartSchema.extend({
-      query: z.record(z.string(), z.unknown()).describe('Полные аргументы runQuery с теми же ключами.'),
+      query: z.record(z.string(), z.unknown()).describe('Полные аргументы runQuery.'),
     })),
-  tool('removeChart', 'Убрать сохранённый график.', removeChartSchema, true, removeChart),
+  tool('removeChart', 'Убрать график.', removeChartSchema, true, removeChart),
 ]
 
 export const specs: ToolSpec[] = tools.map(t => t.spec)
-const plannerNames = new Set(['findEntries', 'readEntry', 'changeEntries', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule'])
+const plannerNames = new Set([
+  'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
+])
 export const plannerSpecs = specs.filter(tool => plannerNames.has(tool.name))
 
 export function isWriteTool(name: string): boolean {

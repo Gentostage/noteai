@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { today } from '@internationalized/date'
 import type { ChatItem, ChatTransition } from '#shared/chat'
+import type { GoalView } from '#shared/goals'
 import type { HomePage as HomeSnapshot } from '#shared/home'
 import type { Catalog, Session } from '#shared/model'
 import { calculationFields } from '#shared/record-labels'
@@ -20,6 +21,7 @@ const sectionTabs = useTemplateRef('sectionTabs')
 const chatOpen = ref(false)
 const journalOpen = ref(false)
 const journalOpener = shallowRef<HTMLElement>()
+const selectedGoal = shallowRef<{ goal: GoalView, opener: HTMLElement }>()
 const mobileControls = useTemplateRef('mobileControls')
 const sectionControls = useTemplateRef('sectionControls')
 const profileButton = useTemplateRef('profileButton')
@@ -344,10 +346,21 @@ function clearSource() {
   void nextTick(() => selectedTab()?.focus({ preventScroll: true }))
 }
 
-function openUpcoming(item: UpcomingItem) {
+function openUpcoming(item: Pick<UpcomingItem, 'sectionId' | 'collectionId' | 'id'>) {
   openArea(item.sectionId)
   selectTab(item.collectionId)
   requestedRecordId.value = item.id
+}
+
+function showGoal(goal: GoalView, opener: HTMLElement) {
+  selectedGoal.value = { goal, opener }
+}
+
+function editGoal(goal: GoalView) {
+  const text = `Измени число цели «${goal.name}» на `
+  if (goal.sectionId !== sectionId.value) openArea(goal.sectionId)
+  chatStore.prefillDraft(area.value, text)
+  void suggestOverview(text)
 }
 
 async function suggestOverview(text: string) {
@@ -532,9 +545,9 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
             <template #content="{ item }">
               <SectionOverview
                 v-if="item.value === overviewTab"
-                :items="overview?.items" :error="overviewError" :catalog="catalog!" :time-zone="session.timeZone"
+                :items="overview?.items" :goals="overview?.goals" :error="overviewError" :catalog="catalog!" :time-zone="session.timeZone"
                 :section-name="section!.name" :has-collections="collections.length > 0" :editing="overviewEditing" :save="saveWidget"
-                @retry="refreshOverview" @open="showSource" @suggest="suggestOverview"
+                @retry="refreshOverview" @open="showSource" @open-goal="showGoal" @suggest="suggestOverview"
               />
               <LazyCollectionRecords
                 v-else-if="collection && collection.id === item.value" ref="records"
@@ -580,7 +593,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
     <HomePage
       v-else-if="isHome" v-show="!plannerPage" class="home-data" :inert="!wide && chatOpen"
       :snapshot="home" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
-      @open-entry="openEntry({ id: $event })" @changed="plannerChanged"
+      @open-entry="openEntry({ id: $event })" @changed="plannerChanged" @open-goal="showGoal"
       @retry="refreshOverview" @open-section="openArea" @open-record="openUpcoming" @open-source="showSource" @suggest="suggestOverview"
     />
     <template v-if="plannerPage && !memory && catalog">
@@ -611,6 +624,13 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
       @select="selectChat" @select-draft="selectDraft" @create="createChat"
     />
     <JournalScreen v-model:open="journalOpen" :fullscreen="!wide" :time-zone="session.timeZone" :opener="journalOpener" />
+    <LazyGoalDialog
+      v-if="selectedGoal" :initial="selectedGoal.goal" :opener="selectedGoal.opener" :back="sectionName ?? 'Главная'"
+      :revision="notesRevision" :time-zone="session.timeZone" :fullscreen="!wide"
+      @edit="editGoal(selectedGoal.goal)"
+      @record="id => openUpcoming({ ...selectedGoal!.goal, id })"
+      @removed="refreshOverview" @close="selectedGoal = undefined"
+    />
   </div>
 </template>
 

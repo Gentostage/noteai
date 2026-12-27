@@ -18,6 +18,11 @@ const emit = defineEmits<{
 const api = useNoteApi()
 const user = computed(() => props.message.role === 'user')
 const processing = computed(() => props.message.status === 'processing')
+const reportId = useId()
+const report = computed(() => {
+  if (user.value || props.message.status !== 'done') return undefined
+  return props.message.steps.findLast(step => step.ok && step.report)?.report
+})
 const ruleCard = useTemplateRef('ruleCard')
 const rulePrompt = computed(() => {
   const suggestion = props.message.ruleSuggestion
@@ -111,6 +116,17 @@ async function undo() {
       <p v-if="text" class="wrap-anywhere whitespace-pre-wrap">
         <template v-for="(part, index) in parts" :key="index"><strong v-if="index % 2" class="font-semibold">{{ part.slice(2, -2) }}</strong><template v-else>{{ part }}</template></template>
       </p>
+      <div v-if="report?.length" data-testid="chat-period-report" class="mt-3 space-y-3 text-sm">
+        <section v-for="(group, index) in report" :key="index" :aria-labelledby="`${reportId}-${index}`">
+          <h3 :id="`${reportId}-${index}`" class="text-[13px] font-medium wrap-anywhere text-muted">{{ group.heading }}</h3>
+          <dl class="divide-y divide-default border-b border-default">
+            <div v-for="(row, rowIndex) in group.rows" :key="rowIndex" class="flex items-baseline justify-between gap-3 py-1.5">
+              <dt class="min-w-0 wrap-anywhere">{{ row.label }}</dt>
+              <dd class="min-w-0 max-w-[65%] wrap-anywhere text-end text-muted tabular-nums">{{ row.value }}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
       <div v-if="!processing && message.proposal" data-testid="chat-proposal">
         <ul aria-live="polite" class="space-y-1">
           <li v-for="part in message.proposal.parts" :key="part.sectionId" class="wrap-anywhere" data-testid="chat-proposal-part">

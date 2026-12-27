@@ -14,6 +14,7 @@ import { catalogState, changeGroups, fields, journal } from '../db/schema'
 import type { Change } from '../db/schema'
 import { execute, type CommandContext } from './commands'
 import { finishEvents } from './event-data'
+import { planGoalFeedback } from './goal-query'
 import { setupNewEvents } from './new-events'
 import { finishFormulas, formulaInputs } from './set-formula'
 import { databaseError, EngineError, parse } from './errors'
@@ -30,6 +31,8 @@ export { findEntries, readEntry } from './entry-read'
 export { clearExpiredEntries } from './entry-life'
 export { plannerCalendar } from './planner-calendar'
 export { upcoming } from './upcoming'
+export { listGoals, readGoal } from './goal-query'
+export { periodSummary } from './period-summary'
 export { readHome, readHomeWidgets, homeReader } from './home'
 export { calculate } from './calculate'
 export { listCharts } from './charts'
@@ -149,6 +152,7 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
     throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
   }
   const allocations = changes.flatMap(({ after }) => 'values' in after && after.allocation ? [after.allocation] : [])
+  const goals = changes.flatMap(({ after }) => after.goalResults ?? [])
   const formulaChanges = changes.flatMap(({ after }) => 'formulaChange' in after && after.formulaChange ? [after.formulaChange] : [])
   const inferredRoles = changes.flatMap(({ after }) => 'inferredRoles' in after && after.inferredRoles
     ? [{ collectionId: after.id, ...after.inferredRoles }] : [])
@@ -164,6 +168,7 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
   }
   return {
     ...(allocations.length ? { allocations } : {}),
+    ...(goals.length ? { goals } : {}),
     ...(formulaChanges.length ? { formulaChanges } : {}),
     ...(inferredRoles.length ? { inferredRoles } : {}),
     ...(deadlines.length ? { deadlines } : {}),
@@ -219,11 +224,11 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
           }
         }
         for (const entry of entries) {
-          if (entry.kind === 'entry') await access.changeOwner(entry)
+          if (entry.kind === 'entry' || entry.kind === 'goal') await access.changeOwner(entry)
           else if (entry.kind === 'rule') {
             if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
           }
-          else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after
+          else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after || entry.after.goalResults
             || 'inferredRoles' in entry.after || 'formulaChange' in entry.after
             || ('event' in entry.after && entry.after.event?.obligation?.objectFieldId))) {
             await access.changeOwner(entry)
@@ -272,14 +277,16 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
     }
     else {
       await operation.verify?.(tx, 'before')
+      const feedback = await planGoalFeedback(tx, operation.commands, timeZone, now, scope)
       const plan = await runCommands(tx, operation.commands, timeZone, now, access)
       await operation.verify?.(tx, 'after')
       if (context.retryGroupIds?.length) await preventDuplicateRows(tx, plan.changes, context.retryGroupIds)
       await setupOverview(tx, plan.changes, timeZone, !!operation.buildOverview, access)
+      await feedback?.(plan.changes)
       refs = plan.refs
       batches = [plan]
     }
-    const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry'].includes(c.kind)))
+    const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal'].includes(c.kind)))
     const schemaVersion = affectsSchema ? currentVersion + 1 : currentVersion
     if (affectsSchema) await tx.update(catalogState).set({ version: schemaVersion }).where(eq(catalogState.id, 1))
     let groupId = ''

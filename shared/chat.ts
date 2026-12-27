@@ -2,7 +2,8 @@ import type { RuleSuggestion } from './rules'
 
 export const replyKinds = ['saved', 'answer', 'clarification'] as const
 export type ReplyKind = typeof replyKinds[number]
-export type StepSummary = { ok: boolean, label: string }
+export type PeriodReport = { heading: string, rows: { label: string, value: string }[] }[]
+export type StepSummary = { ok: boolean, label: string, report?: PeriodReport }
 
 export type ChatScope = { chatId: string, sectionId: string | null }
 export type ChatTransition = { sectionId: string | null, draft: string }

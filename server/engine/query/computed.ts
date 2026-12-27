@@ -1,4 +1,5 @@
 import type { RollupField } from '../../../shared/commands'
+import type { GoalQuery } from '../../../shared/goals'
 import type { Query } from '../../../shared/query'
 import { EngineError } from '../errors'
 
@@ -23,6 +24,14 @@ export function queryFieldIds(query: RowQuery) {
     if ('linkFieldId' in item) ids.add(item.linkFieldId)
   }
   return ids
+}
+
+export function goalRows({ collectionId, fieldId, filters, magnitude }: GoalQuery): RowQuery {
+  return {
+    collectionId, filters, magnitude, select: [], ratios: [], groupBy: [],
+    aggregates: [fieldId ? { key: 'total', op: 'sum', field: { fieldId } } : { key: 'total', op: 'count' }],
+    timeline: 'current', excludeMarked: true, excludeMarkers: true,
+  }
 }
 
 export function computedQuery(field: RollupField, owners?: string[]): RowQuery {

@@ -254,7 +254,7 @@ export async function restoreWidget(
   await access?.widget(current)
   await getCustomSection(tx, current.sectionId, true)
   checkVersion(current, expectedVersion)
-  const previous = before && 'query' in before ? asWidget(before)
+  const previous = before && 'query' in before && 'title' in before ? asWidget(before)
     : before && 'bindings' in before ? before : null
   if (previous?.archived && previous.sectionId !== current.sectionId) {
     await getCustomSection(tx, previous.sectionId, true)

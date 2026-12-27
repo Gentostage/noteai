@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import type { GoalView } from '#shared/goals'
 import type { Catalog } from '#shared/model'
 import type { WidgetSize, WidgetSource, WidgetView } from '#shared/widgets'
 import type { ManualWidgetCommand } from '~/utils/widget-render'
 
 const props = defineProps<{
   items?: WidgetView[]
+  goals?: GoalView[]
   error: boolean
   catalog: Catalog
   timeZone: string
@@ -15,6 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource, widget: WidgetView]
+  openGoal: [goal: GoalView, opener: HTMLElement]
   retry: []
   suggest: [text: string]
 }>()
@@ -120,6 +123,7 @@ function filterClick(event: MouseEvent) {
     />
     <UAlert v-if="actionError" color="error" variant="soft" :description="actionError" class="mb-3" />
     <p aria-live="polite" class="sr-only">{{ notice }}</p>
+    <GoalRows v-if="goals?.length" :goals="goals" class="mb-3" @open="(goal, opener) => emit('openGoal', goal, opener)" />
     <div
       v-if="items?.length" ref="grid" data-testid="widget-grid" class="widget-grid min-w-0"
       @pointerdown="startPointer" @pointermove="movePointer" @pointerup="endPointer" @pointercancel="endPointer"
@@ -136,7 +140,7 @@ function filterClick(event: MouseEvent) {
         @change="change"
       />
     </div>
-    <div v-else-if="items" class="space-y-2 py-5 text-sm text-muted">
+    <div v-else-if="items && !goals?.length" class="space-y-2 py-5 text-sm text-muted">
       <p>Здесь появятся виджеты раздела.</p>
       <UButton
         color="neutral" variant="ghost" class="-ms-2 min-h-11 px-2 text-start font-normal text-highlighted"
@@ -145,7 +149,7 @@ function filterClick(event: MouseEvent) {
         <span class="min-w-0 wrap-anywhere">{{ hasCollections ? 'Добавить виджет через чат' : `Создай таблицу записей в «${sectionName}»` }}</span>
       </UButton>
     </div>
-    <p v-else-if="!error" role="status" class="py-5 text-sm text-muted">Загружаем обзор…</p>
+    <p v-else-if="!error && !items" role="status" class="py-5 text-sm text-muted">Загружаем обзор…</p>
   </section>
 </template>
 

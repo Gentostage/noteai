@@ -6,6 +6,8 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { aggregateNames, fieldTypeNames } from '../../shared/fields'
 import type { FieldValue } from '../../shared/fields'
 import type { ComputedField } from '../../shared/commands'
+import type { GoalPeriod } from '../../shared/goal-period'
+import type { GoalQuery, GoalView } from '../../shared/goals'
 import type { EventSpec } from '../../shared/events'
 import type { CellValue, ChartMeta } from '../../shared/model'
 import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widgets'
@@ -17,7 +19,7 @@ export const app = pgSchema('app')
 export const data = pgSchema('data')
 export const fieldType = app.enum('field_type', fieldTypeNames)
 export const aggregate = app.enum('aggregate', aggregateNames)
-export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry'])
+export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal'])
 
 export const catalogState = app.table('catalog_state', {
   id: integer().primaryKey().default(1),
@@ -220,6 +222,28 @@ export const modelRequests = app.table('model_requests', {
   check('model_request_outcome', sql`${t.outcome} in ('pending', 'success', 'error', 'interrupted')`),
 ])
 
+export const goals = app.table('goals', {
+  ...namedObject(),
+  sectionId: uuid('section_id').notNull().references(() => sections.id),
+  query: jsonb().$type<GoalQuery>().notNull(),
+  period: jsonb().$type<GoalPeriod>().notNull(),
+  direction: text({ enum: ['atMost', 'atLeast'] }).notNull(),
+  currency: text(),
+  unit: text(),
+}, t => [
+  uniqueIndex('active_goal_name').on(t.sectionId, sql`lower(${t.name})`).where(sql`not ${t.archived}`),
+  check('goal_direction', sql`${t.direction} in ('atMost', 'atLeast')`),
+])
+
+export const goalTargets = app.table('goal_targets', {
+  goalId: uuid('goal_id').notNull().references(() => goals.id),
+  from: date('starts_on').notNull(),
+  amount: numeric().notNull(),
+}, t => [
+  primaryKey({ columns: [t.goalId, t.from] }),
+  check('goal_target_nonnegative', sql`${t.amount} >= 0`),
+])
+
 export const widgets = app.table('widgets', {
   id: uuid().primaryKey().defaultRandom(),
   sectionId: uuid('section_id').notNull().references(() => sections.id),
@@ -300,7 +324,9 @@ export type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'creat
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
 export type PlannerEntry = typeof entries.$inferSelect
-export type Snapshot = CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry
+export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }
+export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot)
+  & { goalResults?: GoalView[] }
 
 export const journal = app.table('journal', {
   groupId: uuid('group_id').notNull().references(() => changeGroups.id),

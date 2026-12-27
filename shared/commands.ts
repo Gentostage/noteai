@@ -4,6 +4,8 @@ import { formulaSchema, type FormulaNode } from './formula'
 import { queryFilter, sinceLastSchema } from './query'
 import { eventSchema, timelineSchema } from './events'
 import { ruleTextSchema, ruleTitleSchema } from './rules'
+import { goalDirection, goalQuery, goalTarget } from './goals'
+import { goalPeriodSchema } from './goal-period'
 
 const name = z.string().trim().min(1).max(200)
 const ref = z.string().regex(/^[\p{L}][\p{L}\p{N}_-]{0,62}$/u)
@@ -34,6 +36,9 @@ export type RollupField = z.infer<typeof rollupSchema> & {
 export type ComputedField = RollupField | FormulaNode
 
 export const commandSchema = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('createGoal'), ...create, query: goalQuery(id), period: goalPeriodSchema, direction: goalDirection, target: goalTarget }),
+  z.strictObject({ op: z.literal('setGoalTarget'), goalId: id, target: goalTarget, expectedVersion }),
+  z.strictObject({ op: z.literal('removeGoal'), goalId: id, expectedVersion }),
   z.strictObject({ op: z.literal('createSection'), ...create }),
   z.strictObject({ op: z.literal('rememberRule'), sectionId: id.nullable(), title: ruleTitleSchema, text: ruleTextSchema, ref: ref.optional() }),
   z.strictObject({ op: z.literal('renameSection'), sectionId: id, name }),

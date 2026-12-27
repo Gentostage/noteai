@@ -16,6 +16,7 @@ import { queryCalendar } from './query/filters'
 import { chatAccess, scopeViolation } from './scope'
 import { instantSortKey, readUpcoming } from './upcoming'
 import { resolveWidgetData } from './widget-data'
+import { pageGoals } from './goal-query'
 import { suggestWidgets } from './widget-suggestions'
 import { publicWidget } from './widget-views'
 
@@ -69,7 +70,7 @@ export function readHomeWidgets({ pool, timeZone = 'UTC', now = new Date(), scop
   }, 'read')
 }
 
-function sortUpcoming(items: HomeUpcomingItem[], timeZone: string) {
+export function sortUpcoming(items: HomeUpcomingItem[], timeZone: string) {
   return items.map(item => ({
     item,
     instant: instantSortKey(item.dateType === 'date' ? parseDate(item.date).toDate(timeZone).toISOString() : item.date),
@@ -153,8 +154,11 @@ export function readHome({ pool, timeZone = 'UTC', now = new Date(), scope }: Co
           const latest = await readLatest(part, [...sources.values()].filter(s => shown.has(s.meta.sectionId)), clock)
           const items = await cards(part, clock, sections, stored)
           const views = Object.groupBy(await resolveWidgetData(part, items, clock), widget => widget.sectionId)
+          const goals = Object.groupBy(await pageGoals(part, [...shown], clock), goal => goal.sectionId)
           const { nextChangeAt } = await refreshBoundary(part, clock, true)
-          const groups: HomeSection[] = visible.map(({ id }) => ({ id, latest: latest.get(id), items: views[id] ?? [] }))
+          const groups: HomeSection[] = visible.map(({ id }) => ({
+            id, latest: latest.get(id), items: views[id] ?? [], ...(goals[id] && { goals: goals[id] }),
+          }))
           return { sections: groups, upcoming, nextChangeAt }
         })
       }

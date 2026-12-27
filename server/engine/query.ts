@@ -80,7 +80,7 @@ function fieldProjection(key: string, field: SourceField, index: number): Projec
   }
 }
 
-async function prepareAggregate(
+export async function prepareAggregate(
   selection: Query['aggregates'][number],
   source: QuerySource,
   index: number,
@@ -199,13 +199,17 @@ function compileCurrencyGuard(aggregates: Aggregation[], ratios: Ratio[], groupB
   `
 }
 
+export function aggregateCall(item: Aggregation, input = item.value ?? sql`*`) {
+  return item.op === 'relatedCount'
+    ? sql`COALESCE(sum(${input}), 0)`
+    : sql`${aggregateOperations[item.op]}(${input})`
+}
+
 function aggregateValue(item: Aggregation): Projection {
   const sourceValue = item.value ? sql.identifier(valueName(item.index)) : sql`*`
   return {
     ...item,
-    value: item.op === 'relatedCount'
-      ? sql`COALESCE(sum(${sourceValue}), 0)`
-      : sql`${aggregateOperations[item.op]}(${sourceValue})`,
+    value: aggregateCall(item, sql`${sourceValue}`),
     currency: item.currency ? sql`min(${sql.identifier(currencyName(item.index))})` : undefined,
   }
 }

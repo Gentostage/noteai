@@ -1,10 +1,12 @@
 import type { Catalog } from './model'
+import type { GoalView } from './goals'
 import type { EntryPreview } from './planner'
 import type { PlannerUpcomingItem, UpcomingItem } from './upcoming'
 import type { WidgetView } from './widgets'
 
 export type HomeSection = {
   id: string
+  goals?: GoalView[]
   latest?: { date: string, text: string }
   items: WidgetView[]
 }

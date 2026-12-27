@@ -153,10 +153,14 @@ export class QuerySource {
     }
   }
 
-  async excludeMarked() {
+  async excludeMarked(catalog?: ComputedSources) {
     // Только справочники своего раздела. Внешняя ссылка не может влиять
     // на состав выборки через недоступный чату признак.
-    const links = await this.tx.select({
+    const links = catalog ? [...catalog.get(this.base.id)!.fields.values()].flatMap((f) => {
+      const target = f.targetCollectionId && catalog.get(f.targetCollectionId)?.meta
+      return target && target.sectionId === this.base.sectionId && target.excludeFromTotalsFieldId
+        ? [{ link: f.id, target: target.id, flag: target.excludeFromTotalsFieldId }] : []
+    }) : await this.tx.select({
       link: fields.id, target: collections.id, flag: collections.excludeFromTotalsFieldId,
     }).from(fields).innerJoin(collections, eq(collections.id, fields.targetCollectionId))
       .where(and(eq(fields.collectionId, this.base.id), eq(fields.archived, false),

@@ -11,6 +11,8 @@ import { changeHistory, type Entry } from './change-history'
 import { changeLabel } from './change-summary'
 import { isDestination, replacedParts } from './proposals'
 import { localDay, spending, usageByMessage } from './spending'
+import type { PeriodSummary } from '../engine/period-summary'
+import { periodReport } from './period-report'
 import { readChat } from './threads'
 
 const page = z.strictObject({
@@ -20,13 +22,14 @@ const page = z.strictObject({
 const labels: Record<string, string> = {
   describeWidgets: 'Проверил обзор', changeWidgets: 'Настроил обзор',
   describeCatalog: 'Проверил структуру разделов', runQuery: 'Проверил данные', calculate: 'Выполнил расчёт',
-  readRecipe: 'Проверил команды', upcoming: 'Проверил ближайшие сроки',
+  readRecipe: 'Проверил команды', upcoming: 'Проверил ближайшие сроки', periodSummary: 'Подвёл итоги периода',
   applyPlan: 'Сохранил изменения', undo: 'Отменил изменения', saveChart: 'Сохранил график',
   removeChart: 'Убрал график', listCharts: 'Проверил графики', suggestRule: 'Проверил предложение',
   searchNotes: 'Проверил память', readNote: 'Прочитал запись в памяти', saveNote: 'Сохранил запись в памяти',
   findEntries: 'Проверил ежедневник', readEntry: 'Прочитал запись в ежедневнике', changeEntries: 'Изменил ежедневник',
 }
 const failedLabels = new Map([
+  ['periodSummary', 'Не удалось подвести итоги'],
   ['searchNotes', 'Не удалось проверить память'], ['readNote', 'Не удалось прочитать запись в памяти'],
   ['saveNote', 'Не удалось изменить запись в памяти'], ['suggestRule', 'Не удалось предложить запись в памяти'],
   ['findEntries', 'Не удалось проверить ежедневник'], ['readEntry', 'Не удалось прочитать запись в ежедневнике'],
@@ -44,6 +47,9 @@ function failedStepLabel(result: unknown) {
       if (command === 'asTransfer') return 'Не удалось настроить перемещение'
       if (command === 'setEvent') return 'Не удалось настроить события'
       if (command === 'setFormula') return 'Не удалось изменить расчёт'
+      if (command === 'createGoal') return 'Не удалось создать цель'
+      if (command === 'setGoalTarget') return 'Не удалось изменить число цели'
+      if (command === 'removeGoal') return 'Не удалось убрать цель'
       if (command === 'setRollupScope') return 'Не удалось изменить условия свода'
       if (command === 'allocate') return 'Не удалось распределить величину'
       if (command === 'fulfill') return 'Не удалось подтвердить исполнение'
@@ -125,7 +131,8 @@ export async function summarizeStep(pool: Pool, messageId: string, step: ChatSte
     const label = name === 'saveNote' ? summary?.details[0]?.label : summary?.changes[0]
     if (label) return { ok, label }
   }
-  return { ok, label: labels[name] ?? 'Готово' }
+  const report = name === 'periodSummary' ? periodReport(result as PeriodSummary, timeZone) : undefined
+  return { ok, label: labels[name] ?? 'Готово', ...(report?.length && { report }) }
 }
 
 async function outcomes(pool: Pool, ids: string[], timeZone: string) {
@@ -163,12 +170,13 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
       where m.role = 'user' and m.status <> 'processing'
       union all
       select g.id, case
+          when j.kind = 'goal' then j.after->>'name'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
           when j.kind = 'entry' then coalesce(nullif(j.after->>'title', ''), 'Запись в ежедневнике')
           else coalesce(nullif(j.after->>'title', ''), 'Запись в памяти') end,
         g.created_at, coalesce(s.name, case when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
         g.position::bigint * 2 + 1, true
-      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry')
+      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal')
         left join ${sections} s on s.id = case when j.kind = 'entry' then j.parent_id else (j.after->>'sectionId')::uuid end
       where g.message_id is null and g.undo_of is null
     )
@@ -289,7 +297,8 @@ export async function messagePage(pool: Pool, input: unknown, timeZone: string):
         when s->>'name' = 'readNote' and s->>'label' = 'Прочитал заметку' then ${labels.readNote}
         when s->>'name' = 'saveNote' and s->>'label' = 'Сохранил заметку' then ${labels.saveNote}
         when s->>'name' = 'applyPlan' then regexp_replace(s->>'label', '^Добавил заметку(?= |$)', 'Добавил запись в памяти')
-        else s->>'label' end, 'Проверил данные')))
+        else s->>'label' end, 'Проверил данные')) || CASE WHEN s->>'name' = 'periodSummary' AND s ? 'report'
+          THEN jsonb_build_object('report', s->'report') ELSE '{}'::jsonb END)
       from jsonb_array_elements(${messages.steps}) s), '[]'::jsonb)`,
   }).from(messages).leftJoin(ruleSuggestions, eq(ruleSuggestions.messageId, messages.id))
     .where(and(eq(messages.chatId, chat.id), or(inArray(messages.id, ids), inArray(messages.replyTo, ids)))).orderBy(messages.position)

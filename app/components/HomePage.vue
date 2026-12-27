@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { fromDate, parseDate, toCalendarDate } from '@internationalized/date'
 import { formatCell } from '#shared/format'
+import type { GoalView } from '#shared/goals'
 import type { HomePage as HomeSnapshot } from '#shared/home'
 import type { UpcomingItem } from '#shared/upcoming'
 import type { WidgetSource, WidgetView } from '#shared/widgets'
@@ -8,6 +9,7 @@ import type { WidgetSource, WidgetView } from '#shared/widgets'
 const props = defineProps<{ snapshot?: HomeSnapshot, timeZone: string, desktop: boolean, error: boolean }>()
 const emit = defineEmits<{
   openSection: [id: string]
+  openGoal: [goal: GoalView, opener: HTMLElement]
   openRecord: [item: UpcomingItem]
   openEntry: [id: string]
   changed: []
@@ -129,6 +131,7 @@ const sections = computed(() => {
                 </span>
               </button>
             </h2>
+            <GoalRows v-if="section.goals?.length" :goals="section.goals" :class="{ 'mb-3': section.items.length }" @open="(goal, opener) => emit('openGoal', goal, opener)" />
             <div v-if="section.items.length" class="grid min-w-0 grid-cols-1 gap-3" :class="{ 'home-widget-grid': desktop }">
               <WidgetCard
                 v-for="widget in section.items" :key="widget.id" :widget="widget" :catalog="snapshot.catalog"

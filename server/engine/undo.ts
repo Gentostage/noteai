@@ -10,6 +10,7 @@ import { restoreInput, setCalculation } from './convert-to-computed'
 import { EngineError } from './errors'
 import { checkEntryTree } from './entry-tree'
 import { restoreEntry } from './entry-write'
+import { restoreGoal } from './goals'
 import { validateComputedField } from './query'
 import { writeEdge, writeRecord } from './records'
 import { restoreRule } from './rules'
@@ -39,6 +40,7 @@ async function estimateVersion(tx: Tx, snapshot: RecordSnapshot, position: numbe
 
 async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change> {
   const { kind, parentId, before, after } = change
+  if (kind === 'goal') return restoreGoal(tx, change, expectedVersion, access)
   if (kind === 'entry') return restoreEntry(tx, change, expectedVersion, access, now)
   if (kind === 'rule') return restoreRule(tx, change, expectedVersion, access)
   if (kind === 'record' && 'values' in after) {

@@ -52,7 +52,7 @@ export type WidgetView = WidgetMeta & {
   sources: Record<string, WidgetSource>
   errors: Record<string, string>
 }
-export type Overview = TimeBoundary & { items: WidgetView[] }
+export type Overview = TimeBoundary & { items: WidgetView[], goals?: import('./goals').GoalView[] }
 
 export function orderWidgetsForHome<T extends WidgetMeta>(items: readonly T[]): T[] {
   return items.toSorted((a, b) => (a.homePosition ?? a.position) - (b.homePosition ?? b.position)

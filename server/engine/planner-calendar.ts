@@ -53,10 +53,13 @@ function readDatedEntries(tx: Tx, calendar: QueryCalendar, dates: ReturnType<typ
     .where(and(activeEntry(entries, calendar.now), filter))
 }
 
-export async function readPlannerUpcoming(tx: Tx, calendar: QueryCalendar, sectionId: string): Promise<PlannerUpcomingItem[]> {
+export async function readPlannerUpcoming(
+  tx: Tx, calendar: QueryCalendar, sectionId: string, labelSectionId?: string,
+): Promise<PlannerUpcomingItem[]> {
   const dates = entryDates(calendar)
-  const visible = sql`${dates.startDay} IS NOT NULL AND ${entries.done} IS DISTINCT FROM TRUE
-    AND (${entries.done} IS FALSE OR NOT (${dates.passed}))`
+  const visible = and(labelSectionId ? eq(entries.labelSectionId, labelSectionId) : undefined,
+    sql`${dates.startDay} IS NOT NULL AND ${entries.done} IS DISTINCT FROM TRUE
+      AND (${entries.done} IS FALSE OR NOT (${dates.passed}))`)!
   const rows = await readDatedEntries(tx, calendar, dates, visible)
   if (rows.length) {
     // В точке срока запись ещё открыта. На следующем доступном моменте она просрочена или исчезает.

@@ -6,6 +6,7 @@ import type { Overview, WidgetMeta } from '../../shared/widgets'
 import { withTransaction, type Tx } from '../db'
 import { sections, widgetTemplates, widgets, type Widget } from '../db/schema'
 import { getSection } from './catalog'
+import { pageGoals } from './goal-query'
 import { parse } from './errors'
 import { refreshBoundary } from './query/events'
 import { queryCalendar } from './query/filters'
@@ -86,6 +87,8 @@ export async function readOverview({
           .where(and(eq(widgets.archived, false), eq(widgets.pinned, true), eq(sections.archived, false),
             eq(sections.hiddenOnHome, false), isNull(sections.builtin)))
           .orderBy(sections.position, sql`coalesce(${widgets.homePosition}, ${widgets.position})`, widgets.id)).map(row => publicWidget(row.widget))
-    return { items: await resolveWidgetData(tx, items, calendar, access), ...await refreshBoundary(tx, calendar) }
+    const goals = id ? await pageGoals(tx, [id], calendar) : []
+    return { items: await resolveWidgetData(tx, items, calendar, access), ...(goals.length && { goals }),
+      ...await refreshBoundary(tx, calendar) }
   }, 'read')
 }

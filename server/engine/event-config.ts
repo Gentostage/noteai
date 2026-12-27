@@ -1,10 +1,10 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { RollupField } from '../../shared/commands'
 import { eventSchema, type EventSpec } from '../../shared/events'
 import { hiddenPreviewFields } from '../../shared/record-labels'
 import type { Tx } from '../db'
-import { collections, fields, widgets, type Field, type InferredEventRoles } from '../db/schema'
+import { collections, fields, goals, widgets, type Field, type InferredEventRoles } from '../db/schema'
 import { dependency, getCollection, getField, listFields } from './catalog'
 import { EngineError } from './errors'
 import type { EventTable } from './obligation-query'
@@ -179,6 +179,11 @@ export async function checkEventRemoval(tx: Tx, id: string, before: EventSpec, a
   const changingBasis = before.dateFieldId !== after?.dateFieldId || before.valueFieldId !== after?.valueFieldId
     || before.parts?.fieldIds.join('/') !== after?.parts?.fieldIds.join('/')
   if (!removingDate && !removingDirection && !changingBasis) return
+  if (removingDate) {
+    const [goal] = await tx.select({ name: goals.name }).from(goals).where(and(eq(goals.archived, false),
+      sql`${goals.query}->>'collectionId' = ${id}`)).limit(1)
+    if (goal) dependency(`Дата действия нужна для цели «${goal.name}». Сначала уберите цель.`, id)
+  }
   function depends(scope: QueryScope) {
     return (removingDirection && scope.movements)
       || (removingDate && scope.timeline && scope.timeline !== 'all' && !scope.sinceLast)

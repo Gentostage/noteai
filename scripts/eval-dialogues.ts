@@ -39,6 +39,7 @@ export type DialogueScenario = {
     | 'planner-main' | 'planner-chat' | 'planner-section'
     | 'formula-linked' | 'formula-ratio'
     | 'deadlines-new' | 'deadlines-existing' | 'deadlines-transfers'
+    | 'goals'
   suite?: 'chats' | 'widgets'
   stopOnFailure?: boolean
   phrases: readonly string[]

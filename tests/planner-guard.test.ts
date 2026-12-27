@@ -7,7 +7,7 @@ import { querySchema } from '../shared/query'
 import { widgetCommandSchema, type WidgetCommand } from '../shared/widgets'
 import { listChats } from '../server/assistant/threads'
 import { db } from '../server/db'
-import { chats, collections, widgets, widgetTemplates } from '../server/db/schema'
+import { chats, collections, goals, widgets, widgetTemplates } from '../server/db/schema'
 import {
   applyPlan, changeWidgets, describeCatalog, listCharts, listRules, listWidgets, listWidgetTemplates,
   removeChart, saveChart, undoGroup,
@@ -44,6 +44,9 @@ async function fixture() {
     { op: 'createRecord', collectionId: '$routes', values: { $link: '$category' }, ref: 'route' },
   ], context())
   const sectionId = refs.section!
+  const savedGoal = await applyPlan([{ op: 'createGoal', name: 'Подборка', period: 'all', direction: 'atLeast',
+    query: { collectionId: refs.categories, aggregate: 'count' }, target: '3', ref: 'goal' }], context())
+  refs.goal = savedGoal.refs.goal!
   const query = countQuery(refs.routes!)
   const chart = { sectionId, query, title: 'Маршруты', type: 'table' }
   const saved = await saveChart(chart, context())
@@ -54,6 +57,7 @@ async function fixture() {
 
   // Сымитировать старые метаданные, чтобы проверить команды по ID дочерних объектов.
   await db(pool).update(collections).set({ sectionId: planner.id }).where(eq(collections.id, refs.categories!))
+  await db(pool).update(goals).set({ sectionId: planner.id }).where(eq(goals.id, refs.goal!))
   await db(pool).update(widgets).set({ sectionId: planner.id }).where(eq(widgets.id, chartId))
   await db(pool).update(widgetTemplates).set({ sectionId: planner.id }).where(eq(widgetTemplates.id, template.refs.template!))
   return {
@@ -101,6 +105,10 @@ it('защищает встроенный раздел во всём реест�
   const pair = { relationId, sourceId: refs.route!, targetId: recordId }
   const formula = { op: 'add', left: { op: 'field', fieldId }, right: { op: 'field', fieldId } } as const
   const cases = {
+    createGoal: { op: 'createGoal', name: 'Дни', period: 'all', direction: 'atLeast',
+      query: { collectionId, aggregate: 'count', filters: [] }, target: '3' },
+    setGoalTarget: { op: 'setGoalTarget', goalId: refs.goal!, target: '5' },
+    removeGoal: { op: 'removeGoal', goalId: refs.goal! },
     renameSection: { op: 'renameSection', sectionId, name: 'Другое название' },
     archiveSection: { op: 'archiveSection', sectionId },
     setSectionHome: { op: 'setSectionHome', sectionId, hidden: true },

@@ -154,6 +154,19 @@ function confirmProposalSession(items: ResponseInput): ReturnType<ModelProvider[
 }
 
 function startSession(phrase: string, items: ResponseInput) {
+  if (phrase === 'Как прошла неделя?') {
+    return {
+      async step({ results }) {
+        const data = results.length && JSON.parse(results[0]!.output)
+        if (data?.period === 'week') {
+          if (data.sections[0]?.count !== 3) throw new Error('В итогах нет данных за неделю')
+          return { calls: [], reply: { kind: 'answer', text: 'Недельная цель выполнена. Дальше — читка новой пьесы.' } }
+        }
+        const period = results.length ? 'week' : 'day'
+        return { calls: [{ id: randomUUID(), name: 'periodSummary', arguments: JSON.stringify({ period, previous: true }) }] }
+      },
+    } satisfies ReturnType<ModelProvider['start']>
+  }
   if (phrase === 'Создай заметку о выставке и дело внутри') {
     const commands = [
       { op: 'create', title: 'Выставка миниатюр', ref: 'show' },

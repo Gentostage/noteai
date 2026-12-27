@@ -20,18 +20,18 @@ const exactWords = new Set([
   'account', 'accounts', 'bank', 'banks', 'banking', 'credit', 'credits', 'debt', 'debts', 'expense', 'expenses',
   'installment', 'installments', 'spending', 'income', 'finance', 'financial', 'loan', 'loans', 'mortgage',
   'mortgages', 'tablet', 'tablets', 'medication', 'medications', 'dosage', 'repayment', 'repayments', 'payment',
-  'payments', 'workout', 'workouts', 'stock', 'subscription', 'routine', 'goal', 'salary', 'rent',
+  'payments', 'workout', 'workouts', 'stock', 'subscription', 'routine', 'salary', 'rent',
   'gym', 'wallet', 'dumbbell', 'book', 'car', 'fitness', 'drug', 'dose', 'зп', 'кг', 'минутки',
   'счет', 'долгов', 'счётов', 'руб', 'rub', 'обмена', 'кредиторам',
 ])
 
-// money и currency — тип данных с арифметикой и валютой. Здесь перечислены
-// только допустимые технические омонимы и идентификаторы в конкретных файлах.
+// money и currency — тип данных и валюта. goal — сравнение агрегата с числом
+// в app.goals. Запрет тематической справки topic:goal проверяет recipes.test.ts.
+// Остальные технические омонимы допустимы только в указанных файлах.
 const allowed: Record<string, readonly string[]> = {
   'server/auth/index.ts': ['account'], // единственная учётная запись приложения
   'server/assistant/spending.ts': ['spending'], // фактическая стоимость запросов к модели
   'server/assistant/feed.ts': ['spending'], // импорт того же расчёта для журнала
-  'server/engine/obligation-data.ts': ['goal'], // локальная цель проверки связи в SQL
   'shared/widgets.ts': ['wallet', 'dumbbell', 'book', 'car'], // совместимость ID сохранённых иконок
   'app/components/WidgetBlocks.vue': ['credit', 'wallet', 'dumbbell', 'book', 'car'], // технические имена Lucide
   'server/runtime.ts': ['rub'], // значение настройки NOTEAI_CURRENCY по умолчанию

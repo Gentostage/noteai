@@ -670,6 +670,7 @@ it.each(specs.map(tool => tool.name))('инструмент %s не приним
     applyPlan: { commands: [{ op: 'createRecord', collectionId: ids.objects, values: {} }] },
     runQuery: chart.query,
     upcoming: { sectionId: ids.b },
+    periodSummary: { period: 'week', sectionId: ids.b },
     describeCatalog: { sectionId: ids.b },
     describeWidgets: { sectionId: ids.b },
     changeWidgets: { commands: [{ sectionId: ids.b, widgetId: saved.refs.chart, expectedVersion: 1, op: 'pin', pinned: true }] },

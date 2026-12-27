@@ -8,7 +8,7 @@ import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
 import {
   applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
-  plannerCalendar, readEntry, readNote, readOverview, removeChart,
+  plannerCalendar, readEntry, readGoal, readNote, readOverview, removeChart,
   runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
@@ -186,6 +186,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         case 'GET /api/home': return await home()
         case 'GET /api/catalog': return await describeCatalog({ pool })
         case 'POST /api/query': return await runQuery(await readJson(event), { pool, timeZone })
+        case 'POST /api/goals/detail': return await readGoal(await readJson(event), { pool, timeZone })
         case 'POST /api/upcoming': return await upcoming(await readJson(event), { pool, timeZone })
         case 'GET /api/charts': return await listCharts({ pool })
         case 'GET /api/overview': {
