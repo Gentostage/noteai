@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatCell } from '#shared/format'
 import type { Catalog, CellValue, FieldMeta, QueryResult } from '#shared/model'
+import { calculationFields } from '#shared/record-labels'
 import { formatRecordReference } from '~/utils/recordLabels'
 import { hasRecordValue } from '~/utils/recordPreview'
 
@@ -16,7 +17,10 @@ const model = defineModel<string>({ required: true })
 const api = useNoteApi()
 const pageSize = 25
 const target = computed(() => props.catalog.collections.find(collection => collection.id === props.field.targetCollectionId))
-const targetFields = computed(() => props.catalog.fields.filter(field => field.collectionId === target.value?.id && !field.computed))
+const targetFields = computed(() => {
+  const hidden = calculationFields(props.catalog)
+  return props.catalog.fields.filter(field => field.collectionId === target.value?.id && !field.computed && !hidden.has(field.id))
+})
 const configuredTitle = computed(() => targetFields.value.find(field => field.id === target.value?.titleFieldId))
 const titleField = computed(() => configuredTitle.value
   ?? targetFields.value.find(field => field.type === 'text' || field.type === 'date' || field.type === 'datetime')

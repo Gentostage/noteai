@@ -9,7 +9,7 @@ import { withTransaction, type Tx } from '../db'
 import { getCollection, getField } from './catalog'
 import { EngineError, parse } from './errors'
 import { table } from './names'
-import { calculateColumns, planSelection, validateArithmetic } from './query/arithmetic'
+import { calculateColumns, planSelection, validateFormula } from './query/arithmetic'
 import { computedQuery, queryFieldIds, type RowQuery } from './query/computed'
 import { compileFilter, filtersBySign, groupField, queryCalendar } from './query/filters'
 import { afterBaseline, movementJoin, refreshBoundary, timeSelection, type QueryCalendar } from './query/events'
@@ -25,6 +25,7 @@ type Projection = {
   index: number
   value?: SQL
   currency?: SQL
+  ambiguous?: SQL
   currencyAmounts?: boolean
   targetCollectionId?: string
   labelOnly?: boolean
@@ -69,6 +70,7 @@ function fieldProjection(key: string, field: SourceField, index: number): Projec
     index,
     value: field.value,
     currency: field.currency,
+    ambiguous: field.ambiguous,
     targetCollectionId: field.metadata.targetCollectionId ?? undefined,
     computed: field.metadata.computed ? { id: field.metadata.id, definition: field.metadata.computed } : undefined,
   }
@@ -158,10 +160,11 @@ function validateShape(query: RowQuery) {
 }
 
 function project(projection: Projection) {
-  const { index, value, currency } = projection
+  const { index, value, currency, ambiguous } = projection
   return [
     ...(value ? [sql`${value} AS ${sql.identifier(valueName(index))}`] : []),
     ...(currency ? [sql`${currency} AS ${sql.identifier(currencyName(index))}`] : []),
+    ...(ambiguous ? [sql`${ambiguous} AS ${sql.identifier('multiple_' + index)}`] : []),
   ]
 }
 
@@ -478,10 +481,10 @@ async function prepareRows(
   return { statements, resultTable, source, dimensions, aggregates, projections, grouped, steps, zeroInputs, timing, unitGuard, currencyCheck }
 }
 
-export async function validateComputedField(tx: Tx, collectionId: string, field: ComputedField, access?: ChatAccess) {
+export async function validateComputedField(tx: Tx, collectionId: string, field: ComputedField, access?: ChatAccess, replacing?: string) {
   if ('op' in field) {
     await access?.computed(field)
-    return validateArithmetic(new QuerySource(tx, await getCollection(tx, collectionId)), field)
+    return validateFormula(new QuerySource(tx, await getCollection(tx, collectionId)), field, replacing)
   }
   const query = computedQuery(field)
   await access?.query(query)
@@ -589,10 +592,7 @@ async function fillRollups(tx: Tx, calendar: Calendar, projections: Projection[]
     for (const row of page) {
       for (const key of keys) {
         const owner = row[key]
-        if (typeof owner !== 'string') {
-          row[key] = null
-          continue
-        }
+        if (typeof owner !== 'string') continue
         const value = values.get(owner)
         const zeroInput = zeroInputs.get(key)
         row[key] = value === undefined && zeroInput !== undefined ? zeroLike(row[zeroInput]) : value ?? empty
@@ -646,6 +646,9 @@ export async function prepareQuery(
     if (prepared.timing) selected.push(sql`result.record_planned`)
   }
   selected.push(...projections.map(formatValue))
+  for (const { index, ambiguous } of projections) {
+    if (ambiguous) selected.push(sql`result.${sql.identifier('multiple_' + index)}`)
+  }
   const select = sql`WITH ${sql.join(statements, sql`, `)} SELECT ${sql.join(selected, sql`, `)}`
   const pageSource = sql`FROM ${sql.identifier(resultTable)} AS result ${orderBy}
     LIMIT ${query.limit} OFFSET ${query.offset ?? 0}`
@@ -661,7 +664,8 @@ export async function prepareQuery(
       throw new EngineError('MIXED_CURRENCIES', 'В агрегате или отношении смешаны разные валюты')
     }
     const page = rows.filter(row => row.present)
-    const values = page.map(row => projections.map(({ index }) => row[valueName(index)] ?? null))
+    const values = page.map(row => projections.map(({ index, ambiguous }): CellValue =>
+      ambiguous && row['multiple_' + index] ? { error: 'MULTIPLE_RECORDS' } : row[valueName(index)] ?? null))
     await fillRollups(tx, calendar, projections, values, prepared.zeroInputs)
     await calculateColumns(tx, prepared.steps, values)
     return {

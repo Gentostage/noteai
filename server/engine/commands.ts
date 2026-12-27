@@ -1,4 +1,4 @@
-import type { Command, ComputedField, RollupField } from '../../shared/commands'
+import type { Command, RollupField } from '../../shared/commands'
 import type { Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
 import type { Change } from '../db/schema'
@@ -7,7 +7,7 @@ import { fulfill } from './fulfill'
 import { asTransfer } from './as-transfer'
 import { markValue, trackValue } from './track-value'
 import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, moveSection } from './catalog'
-import { convertToComputed } from './convert-to-computed'
+import { setFormula } from './set-formula'
 import { addColumn, createRelationTable, createTable } from './ddl'
 import { EngineError } from './errors'
 import { inferEventRoles, mapEventIds } from './event-config'
@@ -30,14 +30,7 @@ export type CommandContext = {
 type Context = CommandContext & { autoEventRoles?: boolean, createdSectionRefs?: Map<string, number> }
 type Registry = { [K in keyof Commands]: (context: Context, command: Commands[K]) => Promise<Change | Change[]> }
 
-async function resolveComputed({ tx, resolve, access }: Context, input: ComputedField, ref?: string): Promise<ComputedField> {
-  if ('op' in input) {
-    const { op, leftFieldId, rightFieldId } = input
-    if (ref && [leftFieldId, rightFieldId].includes('$' + ref)) {
-      throw new EngineError('VALIDATION', 'Циклическая зависимость. Столбец не может ссылаться на себя.')
-    }
-    return { op, leftFieldId: resolve(leftFieldId), rightFieldId: resolve(rightFieldId) }
-  }
+async function resolveComputed({ tx, resolve, access }: Context, input: RollupField): Promise<RollupField> {
   const { sinceLast } = input
   const filters: RollupField['filters'] = []
   for (const filter of input.filters) {
@@ -202,19 +195,14 @@ const registry: Registry = {
   async addComputedField(context, cmd) {
     const { tx, resolve, access } = context
     const collection = await getCollection(tx, resolve(cmd.collectionId))
-    const computed = await resolveComputed(context, cmd.computed, cmd.ref)
+    const computed = await resolveComputed(context, cmd.computed)
     const { type, unit } = await validateComputedField(tx, collection.id, computed, access?.publishedIn(collection.sectionId))
     const [field] = await tx.insert(fields).values({
       collectionId: collection.id, name: cmd.name, computed, type, unit, aggregates: [],
     }).returning()
     return { kind: 'field', parentId: null, before: null, after: field! }
   },
-  async convertToComputed({ tx, resolve, timeZone, access, now }, cmd) {
-    const { op, leftFieldId, rightFieldId } = cmd.computed
-    return convertToComputed(tx, resolve(cmd.fieldId), {
-      op, leftFieldId: resolve(leftFieldId), rightFieldId: resolve(rightFieldId),
-    }, timeZone, access, now)
-  },
+  setFormula,
   renameField: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'field', resolve(cmd.fieldId), { name: cmd.name }),
   archiveField: ({ tx, resolve, access }, cmd) =>
@@ -304,11 +292,10 @@ async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: C
       await access.dataCommand(cmd, resolve)
       await access.collection(resolve(cmd.collectionId))
       break
-    case 'convertToComputed':
-      await access.dataCommand(cmd, resolve)
-      await access.entity('field', resolve(cmd.fieldId))
-      await access.entity('field', resolve(cmd.computed.leftFieldId))
-      await access.entity('field', resolve(cmd.computed.rightFieldId))
+    case 'setFormula':
+      if (cmd.fieldId) await access.field(resolve(cmd.fieldId))
+      if (cmd.collectionId) await access.collection(resolve(cmd.collectionId))
+      if (cmd.seedMarkers) await access.dataCommand(cmd, resolve)
       break
     case 'renameField':
     case 'setRollupScope':

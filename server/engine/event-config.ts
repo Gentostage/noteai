@@ -132,12 +132,17 @@ export async function validateEventSpec(tx: Tx, collectionId: string, spec: Even
   }
 }
 
-export async function checkEventField(tx: Tx, fieldId: string) {
+export async function checkEventField(tx: Tx, fieldId: string, conversion = false) {
   const rows = await tx.select({ event: collections.event }).from(collections)
     .where(and(eq(collections.archived, false), isNotNull(collections.event)))
   for (const row of rows) {
-    if (row.event) mapEventIds(row.event, (id) => {
-      if (id === fieldId) dependency('Столбец участвует в настройке событий. Сначала измените её.', id)
+    const spec = row.event
+    if (!spec) continue
+    // Базу оценки читаем через executeQuery, остальные роли требуют физической колонки.
+    const allowed = conversion && spec.parts?.estimate?.baseFieldId === fieldId ? 1 : 0
+    let occurrences = 0
+    mapEventIds(spec, (id) => {
+      if (id === fieldId && ++occurrences > allowed) dependency('Столбец участвует в настройке событий. Сначала измените её.', id)
       return id
     })
   }

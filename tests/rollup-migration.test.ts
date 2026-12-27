@@ -48,12 +48,12 @@ async function fixture(pool: Pool) {
       computed: { sourceCollectionId: '$events', linkFieldId: '$owner', aggregate: 'sum', fieldId: '$cash' },
     },
     {
-      op: 'addComputedField', collectionId: '$owners', name: 'Остаток', ref: 'remaining',
-      computed: { op: 'subtract', leftFieldId: '$limit', rightFieldId: '$total' },
+      op: 'setFormula', collectionId: '$owners', name: 'Остаток', ref: 'remaining',
+      formula: { op: 'subtract', left: { op: 'field', fieldId: '$limit' }, right: { op: 'field', fieldId: '$total' } },
     },
     {
-      op: 'addComputedField', collectionId: '$owners', name: 'Взвешенный остаток', ref: 'weighted',
-      computed: { op: 'multiply', leftFieldId: '$remaining', rightFieldId: '$limit' },
+      op: 'setFormula', collectionId: '$owners', name: 'Взвешенный остаток', ref: 'weighted',
+      formula: { op: 'multiply', left: { op: 'field', fieldId: '$remaining' }, right: { op: 'field', fieldId: '$limit' } },
     },
     { op: 'setEvent', collectionId: '$events', event: { valueFieldId: '$quantity' } },
   ], context(pool))

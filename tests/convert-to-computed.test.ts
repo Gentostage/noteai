@@ -56,8 +56,9 @@ async function fixture(suffix: string) {
     },
   })
   const rollups = [rollup('measured', 'Последний замер', refs.reading!), rollup('used', 'Расход с замера', refs.change!)] as const
-  const convert = (leftFieldId = '$measured', rightFieldId = '$used', op = 'subtract') => ({
-    op: 'convertToComputed', fieldId: refs.volume, computed: { op, leftFieldId, rightFieldId },
+  const convert = (leftId = '$measured', rightId = '$used', op = 'subtract') => ({
+    op: 'setFormula', fieldId: refs.volume, seedMarkers: true,
+    formula: { op, left: { op: 'field', fieldId: leftId }, right: { op: 'field', fieldId: rightId } },
   })
   const movement = (day: string) => ({
     op: 'createRecord', collectionId: refs.events,
@@ -91,10 +92,16 @@ it('заменяет объём на расчёт, сохраняет истор
   }], context())
   const readWidget = async () => (await readOverview({ pool, sectionId: refs.section })).items.find(item => item.id === widgets.widget)
 
-  const conversion = await applyPlan([...rollups, convert()], context())
+  const conversion = await applyPlan([...rollups, { ...convert(), ref: 'converted' }], context())
+  expect(conversion.refs.converted).toBe(refs.volume)
+  expect(conversion.formulaChanges?.[0]?.rows.map(row => row.changed)).toEqual([false, false, false])
   expect(await readField()).toMatchObject({
     id: previous.id, name: previous.name, position: previous.position, type: 'decimal', version: previous.version + 1,
-    computed: { op: 'subtract', leftFieldId: conversion.refs.measured, rightFieldId: conversion.refs.used },
+    computed: {
+      op: 'subtract',
+      left: { op: 'field', fieldId: conversion.refs.measured },
+      right: { op: 'field', fieldId: conversion.refs.used },
+    },
   })
   expect(await readVolumes()).toEqual(volumes)
   const marks = await readEvents()
@@ -183,7 +190,7 @@ it('откатывает весь план, если существующий р
   const { orderWithinDate: _orderWithinDate, ...sinceLast } = used.computed.sinceLast
   const legacyRollup = { ...used, computed: { ...used.computed, sinceLast } }
   await expect(applyPlan([measured, legacyRollup, convert()], context())).rejects.toMatchObject({
-    code: 'VALIDATION', details: { op: 'convertToComputed' },
+    code: 'VALIDATION', details: { op: 'setFormula' },
   })
   expect(await describeCatalog({ pool })).toEqual(catalog)
   expect(await readEvents()).toEqual([])
@@ -231,6 +238,8 @@ it('требует чат своего раздела для замены вво
   expect(await readEvents()).toEqual([])
 
   await applyPlan(commands, context(local))
-  expect((await readField()).computed).toMatchObject({ leftFieldId: operands.measured, rightFieldId: operands.used })
+  expect((await readField()).computed).toMatchObject({
+    left: { op: 'field', fieldId: operands.measured }, right: { op: 'field', fieldId: operands.used },
+  })
   expect(await readEvents()).toHaveLength(2)
 })

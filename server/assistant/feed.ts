@@ -43,6 +43,7 @@ function failedStepLabel(result: unknown) {
       if (command === 'markValue') return 'Не удалось обновить отметку'
       if (command === 'asTransfer') return 'Не удалось настроить перемещение'
       if (command === 'setEvent') return 'Не удалось настроить события'
+      if (command === 'setFormula') return 'Не удалось изменить расчёт'
       if (command === 'setRollupScope') return 'Не удалось изменить условия свода'
       if (command === 'allocate') return 'Не удалось распределить величину'
       if (command === 'fulfill') return 'Не удалось подтвердить исполнение'

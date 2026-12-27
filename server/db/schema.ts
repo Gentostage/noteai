@@ -7,7 +7,7 @@ import { aggregateNames, fieldTypeNames } from '../../shared/fields'
 import type { FieldValue } from '../../shared/fields'
 import type { ComputedField } from '../../shared/commands'
 import type { EventSpec } from '../../shared/events'
-import type { ChartMeta } from '../../shared/model'
+import type { CellValue, ChartMeta } from '../../shared/model'
 import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widgets'
 import { replyKinds, type ChatTransition } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
@@ -265,14 +265,22 @@ export const noteEditRequests = app.table('note_edit_requests', {
 }, t => [index('note_requests_by_edit').on(t.editId)])
 
 export type Field = typeof fields.$inferSelect
+export type FormulaChange = {
+  fieldId: string
+  name: string
+  created: boolean
+  seedMarkers?: true
+  rows: { id: string, label?: string, before: CellValue, after: CellValue, changed: boolean }[]
+}
 export type Relation = typeof relations.$inferSelect
 export type InferredEventRoles = Pick<EventSpec, 'dateFieldId' | 'valueFieldId' | 'labelFieldId'>
 type CollectionSnapshot = typeof collections.$inferSelect & { inferredRoles?: InferredEventRoles }
 export type CatalogObject = typeof sections.$inferSelect | CollectionSnapshot
-  | Field | typeof options.$inferSelect | Relation
+  | (Field & { formulaChange?: FormulaChange }) | typeof options.$inferSelect | Relation
 export type Allocation = { sourceId: string, allocated: FieldValue, remaining: FieldValue }
 export type RecordSnapshot = {
   allocation?: Allocation
+  estimateRefresh?: true
   id: string
   version: number
   deleted: boolean

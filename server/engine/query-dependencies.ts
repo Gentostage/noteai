@@ -1,4 +1,5 @@
 import { and, eq, isNotNull } from 'drizzle-orm'
+import { formulaFields } from '../../shared/formula'
 import type { Tx } from '../db'
 import { fields, widgets } from '../db/schema'
 import type { CatalogKind } from './catalog'
@@ -51,7 +52,11 @@ export async function checkQueryDependencies(
   }).from(fields).where(and(eq(fields.archived, false), isNotNull(fields.computed)))
   const dependent = computed.find(({ collectionId, definition }) => {
     if (scope?.has(collectionId) || !definition) return false
-    if ('op' in definition) return kind === 'field' && [definition.leftFieldId, definition.rightFieldId].includes(id)
+    if ('op' in definition) {
+      const refs = formulaFields(definition)
+      if (kind === 'field') return refs.some(ref => ref.fieldId === id || ref.via === id)
+      return kind === 'collection' && localFields.some(f => refs.some(ref => f.id === ref.fieldId || f.id === ref.via))
+    }
     if ((kind === 'field' || kind === 'conversion') && definition.zeroFieldId === id) return true
     return dependsOn(computedQuery(definition))
   })

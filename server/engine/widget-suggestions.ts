@@ -128,13 +128,15 @@ export async function suggestWidgets(tx: Tx, sectionId: string, calendar: Calend
   for (const table of tables) {
     const remaining = table.fields.find(f => f.computed && 'op' in f.computed && f.computed.op === 'subtract')
     const formula = remaining?.computed
-    if (!remaining || !formula || !('op' in formula)) continue
-    const used = table.fields.find(f => f.id === formula.rightFieldId)?.computed
+    if (!remaining || !formula || !('op' in formula) || formula.op !== 'subtract') continue
+    const { left, right } = formula
+    if (left.op !== 'field' || left.via || right.op !== 'field' || right.via) continue
+    const used = table.fields.find(f => f.id === right.fieldId)?.computed
     if (!used || !('aggregate' in used) || used.aggregate !== 'count') continue
     const source = tables.find(t => t.id === used.sourceCollectionId)
     if (!source) continue
     const title = table.fields.find(f => f.id === table.titleFieldId) ?? table.fields.find(f => f.type === 'text')
-    const select = Object.entries({ value: remaining.id, used: formula.rightFieldId, limit: formula.leftFieldId, name: title?.id })
+    const select = Object.entries({ value: remaining.id, used: right.fieldId, limit: left.fieldId, name: title?.id })
       .flatMap(([key, fieldId]) => fieldId ? [{ key, field: { fieldId } }] : [])
     const query = querySchema.parse({ collectionId: table.id, select, limit: 1 })
     const bindings = Object.fromEntries(select.map(({ key }) => [key, { kind: 'query' as const, key, query }]))

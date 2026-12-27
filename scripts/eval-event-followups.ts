@@ -75,14 +75,14 @@ export async function setupFollowups(pool: Pool, recurringRule = defaultRecurrin
     } },
     { op: 'addComputedField', collectionId: refs.schedule!, ref: 'fulfilled', name: 'Выполнено', computed: { ...execution, timeline: 'current' } },
     { op: 'addComputedField', collectionId: refs.schedule!, ref: 'scheduled', name: 'В плановых списаниях', computed: { ...execution, timeline: 'future' } },
-    { op: 'addComputedField', collectionId: refs.schedule!, ref: 'dueRemaining', name: 'Осталось выплатить', computed: {
-      op: 'subtract', leftFieldId: refs.dueAmount!, rightFieldId: '$fulfilled',
+    { op: 'setFormula', collectionId: refs.schedule!, ref: 'dueRemaining', name: 'Осталось выплатить', formula: {
+      op: 'subtract', left: { op: 'field', fieldId: refs.dueAmount! }, right: { op: 'field', fieldId: '$fulfilled' },
     } },
     { op: 'addComputedField', collectionId: refs.ledger!, ref: 'allocationSpend', name: 'Сумма связанных списаний', computed: {
       aggregate: 'sum', sourceCollectionId: refs.ledger!, linkFieldId: '$allocationSource', fieldId: refs.value!, timeline: 'all', filters: [],
     } },
-    { op: 'addComputedField', collectionId: refs.ledger!, ref: 'allocationRemaining', name: 'Нераспределённая часть перевода', computed: {
-      op: 'subtract', leftFieldId: '$allocationSpend', rightFieldId: refs.value!,
+    { op: 'setFormula', collectionId: refs.ledger!, ref: 'allocationRemaining', name: 'Нераспределённая часть перевода', formula: {
+      op: 'subtract', left: { op: 'field', fieldId: '$allocationSpend' }, right: { op: 'field', fieldId: refs.value! },
     } },
   ], { pool, timeZone: evalTimeZone, now: followupNow, clientId: januaryFixture, source: 'Платёжный график января' })
   await db(pool).insert(rules).values([

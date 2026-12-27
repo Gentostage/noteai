@@ -66,7 +66,8 @@ async function fixture(suffix: string, { type, dateType, values }: Case) {
     },
   })
   const convert = [rollup('snapshot', refs.measured), rollup('updates', refs.delta), {
-    op: 'convertToComputed', fieldId: refs.value, computed: { op: 'subtract', leftFieldId: '$snapshot', rightFieldId: '$updates' },
+    op: 'setFormula', fieldId: refs.value, seedMarkers: true,
+    formula: { op: 'subtract', left: { op: 'field', fieldId: '$snapshot' }, right: { op: 'field', fieldId: '$updates' } },
   }]
   const readValues = async (at = now) => (await runQuery({
     collectionId: refs.items, select: [{ key: 'value', field: { fieldId: refs.value } }],
@@ -126,7 +127,7 @@ it.each([
   const before = await readValues()
   const events = await readEvents()
   const catalog = await describeCatalog({ pool })
-  await expect(applyPlan(convert, context())).rejects.toMatchObject({ code, details: { op: 'convertToComputed' } })
+  await expect(applyPlan(convert, context())).rejects.toMatchObject({ code, details: { op: 'setFormula' } })
   expect(await readValues()).toEqual(before)
   expect(await readEvents()).toEqual(events)
   expect(await describeCatalog({ pool })).toEqual(catalog)

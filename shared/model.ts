@@ -34,7 +34,7 @@ export type ChartMeta = Entity & {
   query: Query
 }
 
-export type CellError = { error: 'DIVISION_BY_ZERO' | 'MIXED_CURRENCIES' }
+export type CellError = { error: 'DIVISION_BY_ZERO' | 'MIXED_CURRENCIES' | 'MULTIPLE_RECORDS' | 'INVALID_INTEGER' }
 export type CellValue = FieldValue | { id: string, label: string } | Money[] | CellError
 export type QueryColumn = { key: string, type: FieldType, unit?: string | null }
 export type RecordRow = Record<string, CellValue> & { id: string, version: number }

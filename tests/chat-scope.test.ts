@@ -78,12 +78,12 @@ async function fixture(suffix: string) {
 it('не раскрывает через арифметику свод по чужому разделу, даже если его столбец в своей таблице', async () => {
   const { ids, garden, main } = await fixture('арифметика')
   const command = {
-    op: 'addComputedField', collectionId: ids.plants, name: 'Разница', ref: 'diff',
-    computed: { op: 'subtract', leftFieldId: ids.localCount, rightFieldId: ids.foreignCount },
+    op: 'setFormula', collectionId: ids.plants, name: 'Разница', ref: 'diff',
+    formula: { op: 'subtract', left: { op: 'field', fieldId: ids.localCount }, right: { op: 'field', fieldId: ids.foreignCount } },
   }
   await expect(applyPlan([command], context(garden))).rejects.toMatchObject(denied)
   const { refs } = await applyPlan([command, {
-    ...command, name: 'Сумма', ref: 'total', computed: { ...command.computed, op: 'add', rightFieldId: '$diff' },
+    ...command, name: 'Сумма', ref: 'total', formula: { ...command.formula, op: 'add', right: { op: 'field', fieldId: '$diff' } },
   }], context())
   const query = { collectionId: ids.plants, select: [{ key: 'total', field: { fieldId: refs.total } }] }
   expect((await runQuery(query, { pool, scope: main })).rows).toMatchObject([{ total: '1' }])
@@ -251,8 +251,9 @@ it('Главная перестраивает заполненный разде�
     { op: 'setTitleField', collectionId: ids.plants, fieldId: ids.plantName },
     { op: 'addField', collectionId: ids.plants, name: 'Возраст', type: 'integer', ref: 'age' },
     { op: 'renameField', fieldId: ids.plantName, name: 'Вид' },
-    { op: 'addComputedField', collectionId: ids.plants, name: 'Прогноз', ref: 'estimate',
-      computed: { op: 'add', leftFieldId: ids.localCount, rightFieldId: ids.localCount } },
+    { op: 'setFormula', collectionId: ids.plants, name: 'Прогноз', ref: 'estimate', formula: {
+      op: 'add', left: { op: 'field', fieldId: ids.localCount }, right: { op: 'field', fieldId: ids.localCount },
+    } },
     { op: 'renameRelation', relationId: ids.localEdge, name: 'Сезонные наблюдения' },
     { op: 'createSection', name: 'Черновой раздел', ref: 'new' },
     { op: 'archiveSection', sectionId: '$new' },
@@ -268,8 +269,9 @@ it('Главная перестраивает заполненный разде�
   for (const command of [
     { op: 'addField', collectionId: ids.plants, type: 'link', targetCollectionId: ids.objects, name: 'Экспонат музея' },
     { op: 'createRelation', sourceCollectionId: ids.plants, targetCollectionId: ids.objects, name: 'Выставки' },
-    { op: 'addComputedField', collectionId: ids.plants, name: 'Итого',
-      computed: { op: 'add', leftFieldId: ids.localCount, rightFieldId: ids.foreignCount } },
+    { op: 'setFormula', collectionId: ids.plants, name: 'Итого', formula: {
+      op: 'add', left: { op: 'field', fieldId: ids.localCount }, right: { op: 'field', fieldId: ids.foreignCount },
+    } },
   ]) await expect(applyPlan([command], context(main))).rejects.toMatchObject(denied)
 })
 

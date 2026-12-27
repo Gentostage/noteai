@@ -37,6 +37,7 @@ export type DialogueScenario = {
     | 'home-hide' | 'home-restore' | 'home-first' | 'home-pin' | 'home-unpin'
     | 'rules-new-money' | 'rules-new-training' | 'rules-new-reading' | 'rules-behavior' | 'rules-suggestion' | 'rules-upcoming' | 'notes-lifecycle'
     | 'planner-main' | 'planner-chat' | 'planner-section'
+    | 'formula-linked' | 'formula-ratio'
   suite?: 'chats' | 'widgets'
   stopOnFailure?: boolean
   phrases: readonly string[]

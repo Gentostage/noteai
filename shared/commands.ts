@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { aggregateSchema, arithmeticOp, decimalSchema, fieldTypeSchema, moneySchema, valueSchema } from './fields'
+import { aggregateSchema, decimalSchema, fieldTypeSchema, moneySchema, valueSchema } from './fields'
+import { formulaSchema, type FormulaNode } from './formula'
 import { queryFilter, sinceLastSchema } from './query'
 import { eventSchema, timelineSchema } from './events'
 import { ruleTextSchema, ruleTitleSchema } from './rules'
@@ -25,14 +26,12 @@ const rollupSchema = z.strictObject({
   filters: z.array(queryFilter(id)).default([]),
   sinceLast: sinceLastSchema(id).optional(),
 })
-const arithmeticSchema = z.strictObject({ op: arithmeticOp, leftFieldId: id, rightFieldId: id })
-const computedSchema = z.union([rollupSchema, arithmeticSchema])
 // Привязка отметки создаётся только через trackValue.
 export type RollupField = z.infer<typeof rollupSchema> & {
   baseline?: { valueFieldId: string, atFieldId: string, operation: 'add' | 'subtract' }
+  technicalFor?: string
 }
-export type ArithmeticField = z.infer<typeof arithmeticSchema>
-export type ComputedField = RollupField | ArithmeticField
+export type ComputedField = RollupField | FormulaNode
 
 export const commandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('createSection'), ...create }),
@@ -54,11 +53,12 @@ export const commandSchema = z.discriminatedUnion('op', [
     aggregates: z.array(aggregateSchema).max(aggregateSchema.options.length).optional(),
     targetCollectionId: id.optional(),
   }),
-  z.strictObject({ op: z.literal('addComputedField'), collectionId: id, ...create, computed: computedSchema }),
+  z.strictObject({ op: z.literal('addComputedField'), collectionId: id, ...create, computed: rollupSchema }),
   z.strictObject({
-    op: z.literal('convertToComputed'), fieldId: id,
-    computed: arithmeticSchema.extend({ op: z.enum(['add', 'subtract']) }),
-  }),
+    op: z.literal('setFormula'), fieldId: id.optional(), collectionId: id.optional(), name: name.optional(),
+    ref: ref.optional(), expectedVersion, formula: formulaSchema(id), seedMarkers: z.literal(true).optional(),
+  }).refine(c => c.fieldId ? !c.collectionId && !c.name : c.collectionId && c.name && !c.seedMarkers && !c.expectedVersion,
+    'Для замены задайте fieldId. Для создания нужны collectionId и name.'),
   z.strictObject({ op: z.literal('renameField'), fieldId: id, name }),
   z.strictObject({ op: z.literal('archiveField'), fieldId: id }),
   z.strictObject({ op: z.literal('addOption'), fieldId: id, ...create }),

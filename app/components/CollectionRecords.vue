@@ -213,7 +213,7 @@ function toggleSort(key: string) {
   changeSort(key, sort.value.key === key && sort.value.direction === 'asc' ? 'desc' : 'asc')
 }
 
-type Dialog = { row?: RecordRow, catalog: Catalog, fields: FieldMeta[], collectionId: string, title: string }
+type Dialog = { row?: RecordRow, catalog: Catalog, fields: FieldMeta[], calculations: FieldMeta[], collectionId: string, title: string }
 const dialog = shallowRef<Dialog>()
 const confirming = ref(false)
 const submitting = ref(false)
@@ -232,7 +232,7 @@ function openDialog(event?: Event, row?: RecordRow) {
   confirming.value = false
   submitError.value = ''
   dialog.value = {
-    row, catalog: props.catalog, fields: storedFields.value, collectionId: props.collection.id,
+    row, catalog: props.catalog, fields: storedFields.value, calculations: computedFields.value, collectionId: props.collection.id,
     title: row ? recordTitle(row) : 'Запись',
   }
 }
@@ -541,6 +541,12 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
           :form-id="formId" :catalog="dialog.catalog" :fields="dialog.fields" :row="dialog.row"
           :time-zone="timeZone" :currency="currency" :disabled="submitting"
           @submit="save"
+        />
+        <RecordCalculations
+          v-if="dialog?.row && dialog.calculations.length"
+          v-show="!confirming"
+          :key="dialog.row.id"
+          :catalog="dialog.catalog" :fields="dialog.calculations" :row="dialog.row" :time-zone="timeZone"
         />
       </template>
       <template #footer>

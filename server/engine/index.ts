@@ -14,6 +14,7 @@ import { catalogState, changeGroups, fields, journal } from '../db/schema'
 import type { Change } from '../db/schema'
 import { execute, type CommandContext } from './commands'
 import { finishEvents } from './event-data'
+import { finishFormulas, formulaInputs } from './set-formula'
 import { databaseError, EngineError, parse } from './errors'
 import { authorizeUndoTarget, reverseGroups, type UndoTarget } from './undo'
 import { writeChart } from './charts'
@@ -61,6 +62,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
   }
   const createdSectionRefs = new Map<string, number>()
   const planContext = { ...context, autoEventRoles: true, createdSectionRefs }
+  const inputs = await formulaInputs(context, commands)
   for (const [index, command] of commands.entries()) {
     try {
       const ref = 'ref' in command ? command.ref : undefined
@@ -90,6 +92,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
     }
   }
   await finishEvents(tx, [changes], timeZone, now, access)
+  await finishFormulas(context, changes, inputs)
   await access?.checkSetup(changes)
   return { changes, refs: Object.fromEntries(refs) }
 }
@@ -137,6 +140,7 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
     throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
   }
   const allocations = changes.flatMap(({ after }) => 'values' in after && after.allocation ? [after.allocation] : [])
+  const formulaChanges = changes.flatMap(({ after }) => 'formulaChange' in after && after.formulaChange ? [after.formulaChange] : [])
   const inferredRoles = changes.flatMap(({ after }) => 'inferredRoles' in after && after.inferredRoles
     ? [{ collectionId: after.id, ...after.inferredRoles }] : [])
   let note: { id: string, version: number } | undefined
@@ -149,6 +153,7 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
   }
   return {
     ...(allocations.length ? { allocations } : {}),
+    ...(formulaChanges.length ? { formulaChanges } : {}),
     ...(inferredRoles.length ? { inferredRoles } : {}),
     ...(note ? { note } : {}),
     ...('entries' in operation ? { entries: changes.flatMap(({ after }) =>
@@ -206,7 +211,8 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
           else if (entry.kind === 'rule') {
             if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
           }
-          else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after || 'inferredRoles' in entry.after)) {
+          else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after
+            || 'inferredRoles' in entry.after || 'formulaChange' in entry.after)) {
             await access.changeOwner(entry)
           }
         }

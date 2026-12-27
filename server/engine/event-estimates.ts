@@ -101,18 +101,23 @@ export async function refreshEstimates(
       }, undefined, local)
       const prior = currentChanges.get(id)
       if (prior) prior.after = { ...prior.after, ...updated.after }
-      else batches.at(-1)!.push(updated)
+      else {
+        Object.assign(updated.after, { estimateRefresh: true })
+        batches.at(-1)!.push(updated)
+      }
     }
   }
 
-  // Сначала заполняем отсутствующие части завершённых строк. Они входят в базу будущих оценок.
-  await recalculate(completed, calendar)
-  if (!upcoming.length) return
-  if (ownerTable !== collectionId && !(await getField(tx, spec.baseFieldId)).computed) {
+  const base = (await getField(tx, spec.baseFieldId)).computed
+  // Формула через другую таблицу может уже видеть всю величину новой строки,
+  // хотя части ещё пусты. Нужна та же граница перед событием, что и для будущих.
+  const formula = base && 'op' in base
+  if (!formula) await recalculate(completed, calendar)
+  if (ownerTable !== collectionId && !base) {
     await recalculate(upcoming, calendar)
     return
   }
-  for (const candidate of upcoming) {
+  for (const candidate of formula ? [...completed, ...upcoming] : upcoming) {
     const { id, date: actionDate, at, createdAt } = candidate
     await recalculate([candidate], {
       ...calendar, before: { collectionId, dateFieldId: date.id, id, date: actionDate, at, createdAt },

@@ -90,8 +90,8 @@ export function passBalanceSession(): ReturnType<ModelProvider['start']> {
               computed: { sourceCollectionId: workouts.id, linkFieldId: link.id, aggregate: 'count' },
             },
             {
-              op: 'addComputedField', collectionId: passes.id, ref: 'remaining', name: 'Осталось',
-              computed: { op: 'subtract', leftFieldId: '$limit', rightFieldId: '$visited' },
+              op: 'setFormula', collectionId: passes.id, ref: 'remaining', name: 'Осталось',
+              formula: { op: 'subtract', left: { op: 'field', fieldId: '$limit' }, right: { op: 'field', fieldId: '$visited' } },
             },
             { op: 'updateRecord', collectionId: passes.id, recordId: passId, values: { $limit: 8 } },
           ],

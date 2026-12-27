@@ -99,7 +99,7 @@ it('защищает встроенный раздел во всём реест�
   const recordId = refs.category!
   const relationId = refs.relation!
   const pair = { relationId, sourceId: refs.route!, targetId: recordId }
-  const computed = { op: 'add', leftFieldId: fieldId, rightFieldId: fieldId } as const
+  const formula = { op: 'add', left: { op: 'field', fieldId }, right: { op: 'field', fieldId } } as const
   const cases = {
     renameSection: { op: 'renameSection', sectionId, name: 'Другое название' },
     archiveSection: { op: 'archiveSection', sectionId },
@@ -113,8 +113,10 @@ it('защищает встроенный раздел во всём реест�
     setRollupScope: { op: 'setRollupScope', fieldId, timeline: 'current' },
     archiveCollection: { op: 'archiveCollection', collectionId },
     addField: { op: 'addField', collectionId, type: 'text', name: 'Текст' },
-    addComputedField: { op: 'addComputedField', collectionId, name: 'Сумма', computed },
-    convertToComputed: { op: 'convertToComputed', fieldId, computed },
+    addComputedField: { op: 'addComputedField', collectionId, name: 'Число маршрутов', computed: {
+      sourceCollectionId: refs.routes!, linkFieldId: refs.link!, aggregate: 'count', filters: [],
+    } },
+    setFormula: { op: 'setFormula', fieldId, seedMarkers: true, formula },
     renameField: { op: 'renameField', fieldId, name: 'Уровень' },
     archiveField: { op: 'archiveField', fieldId },
     addOption: { op: 'addOption', fieldId, name: 'Тяжёлая' },

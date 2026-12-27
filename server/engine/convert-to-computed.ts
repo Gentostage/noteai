@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { eq, sql } from 'drizzle-orm'
-import type { Command } from '../../shared/commands'
+import type { FormulaNode } from '../../shared/formula'
 import type { FieldValue } from '../../shared/fields'
+import type { CellValue } from '../../shared/model'
 import { querySchema } from '../../shared/query'
 import type { Tx } from '../db'
 import { fields, type Change, type Field } from '../db/schema'
@@ -15,7 +16,6 @@ import { checkEventField } from './event-config'
 import { writeRecord } from './records'
 import type { ChatAccess } from './scope'
 
-type Formula = Extract<Command, { op: 'convertToComputed' }>['computed']
 type Original = { id: string, value: string | null, currency: string | null, entered: string, instant: string }
 
 // Время изменения именно этого значения. Правка соседнего столбца не переносит
@@ -54,6 +54,14 @@ export function numericValue(type: Field['type'], value: string | null, currency
   return type === 'integer' ? Number(value) : value
 }
 
+// При замене не теряем целочисленный тип. Если исходные данные изменятся
+// позднее, ошибка останется в одной ячейке и строку всё ещё можно исправить.
+export function checkIntegerResult(value: CellValue | undefined) {
+  if (value && typeof value === 'object' && 'error' in value && value.error === 'INVALID_INTEGER') {
+    throw new EngineError('CONSTRAINT', 'Результат вычисления выходит за диапазон целого числа или содержит дробную часть.')
+  }
+}
+
 export async function verifyValues(tx: Tx, field: Field, originals: Original[], timeZone: string, now: Date) {
   const calendar = queryCalendar(timeZone, now)
   for (let i = 0; i < originals.length; i += 1000) {
@@ -64,6 +72,7 @@ export async function verifyValues(tx: Tx, field: Field, originals: Original[], 
     }), calendar)
     const byId = new Map(rows.map(row => [row.id, row.value]))
     for (const { id, value, currency } of page) {
+      checkIntegerResult(byId.get(id))
       if (isDeepStrictEqual(byId.get(id), numericValue(field.type, value, currency))) continue
       throw new EngineError('CONFLICT', `Значение «${field.name}» изменилось бы. Проверьте даты отметок и связанные записи.`, { recordId: id })
     }
@@ -76,7 +85,7 @@ export async function setCalculation(tx: Tx, before: Field, computed: Field['com
   return { kind: 'field', parentId: null, before, after: after! }
 }
 
-export async function convertToComputed(tx: Tx, id: string, computed: Formula, timeZone: string, access?: ChatAccess, now = new Date()) {
+export async function seedMarkers(tx: Tx, id: string, computed: FormulaNode, timeZone: string, access?: ChatAccess, now = new Date()) {
   await checkEventField(tx, id)
   const field = await getField(tx, id)
   const collection = await getCollection(tx, field.collectionId)
@@ -87,8 +96,12 @@ export async function convertToComputed(tx: Tx, id: string, computed: Formula, t
   if (field.computed || !matchingType || result.unit !== field.unit) {
     throw new EngineError('VALIDATION', 'Нужен вводимый столбец с теми же типом и единицей, что у результата.')
   }
-  const left = (await getField(tx, computed.leftFieldId)).computed
-  const right = (await getField(tx, computed.rightFieldId)).computed
+  if ((computed.op !== 'add' && computed.op !== 'subtract') || computed.left.op !== 'field' || computed.left.via
+    || computed.right.op !== 'field' || computed.right.via) {
+    throw new EngineError('VALIDATION', 'Начальные отметки можно перенести только для суммы или разности двух сводов этой таблицы.')
+  }
+  const left = (await getField(tx, computed.left.fieldId)).computed
+  const right = (await getField(tx, computed.right.fieldId)).computed
   if (!left || !('aggregate' in left) || left.aggregate !== 'sum' || !left.fieldId
     || !right || !('aggregate' in right) || right.aggregate !== 'sum' || !right.fieldId
     || left.fieldId === right.fieldId || left.sourceCollectionId !== right.sourceCollectionId
@@ -124,9 +137,9 @@ export async function convertToComputed(tx: Tx, id: string, computed: Formula, t
       },
     }, undefined, access))
   }
-  changes.push(await setCalculation(tx, field, computed, []))
+  const { after } = await setCalculation(tx, field, computed, [])
   await verifyValues(tx, field, originals, timeZone, now)
-  return changes
+  return { changes, field: after as Field }
 }
 
 export async function restoreInput(tx: Tx, original: Field, timeZone: string, expectedVersion?: number, now = new Date()) {

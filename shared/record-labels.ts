@@ -50,8 +50,10 @@ export function calculationFields(catalog: Pick<Catalog, 'collections' | 'fields
     const estimate = collection.event?.parts?.estimate
     if (estimate) hidden.add(estimate.flagFieldId)
   }
-  for (const { computed } of catalog.fields) {
-    if (computed && 'baseline' in computed && computed.baseline) {
+  for (const { id, computed } of catalog.fields) {
+    if (!computed || !('aggregate' in computed)) continue
+    if (computed.technicalFor) hidden.add(id)
+    if (computed.baseline) {
       hidden.add(computed.baseline.valueFieldId)
       hidden.add(computed.baseline.atFieldId)
     }

@@ -7,6 +7,8 @@ import { sections, type ChatStep } from '../db/schema'
 import { describeCatalog, EngineError, listCharts, listRules } from '../engine'
 import { smallDirectories } from './directories'
 import { changesByMessage } from './feed'
+import { formulaSummary } from './change-details'
+import { changeLabel } from './change-summary'
 import { instructions, plannerInstructions, turnData } from './prompt'
 import { checkedTransitions, confirmationId, isDestination, type Forwarded } from './proposals'
 import { ContextLimitError, maxContextSize, ModelError, type ModelInput, type ModelProvider, type ModelReply, type ToolResult } from './provider'
@@ -165,9 +167,10 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       if (!reply.text.trim() && !transitions.length) throw new ModelError('Модель вернула пустой ответ.')
       const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)
       signal.throwIfAborted()
+      const comparison = logged && formulaSummary(logged.entries)
       // Настройка раздела в этом же ходе подтверждается журналом. Для фактов
       // показываем только проверенные адреса и тексты отправки.
-      if (parts.length) return { kind: logged?.changes.length ? 'saved' : 'answer', text: '', transitions: parts }
+      if (parts.length) return { kind: logged?.changes.length ? 'saved' : 'answer', text: comparison || '', transitions: parts }
       if (logged?.changes.length) {
         const question = reply.kind === 'clarification' && reply.text.trimEnd().endsWith('?') ? '\n' + reply.text : ''
         if (failedWrites.size && !question) throw new ModelError('Не удалось выполнить все изменения.')
@@ -177,8 +180,9 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
           return { kind: 'saved', transitions, text: `Сохранил ${what} в памяти ${titles.join(', ')}.${question}` }
         }
         // Повторная команда при уже зафиксированном изменении создаст дубликат.
-        let text = logged.changes.slice(0, 3).join('\n')
+        let text = comparison ? changeLabel(logged.entries) : logged.changes.slice(0, 3).join('\n')
         if (reply.kind === 'saved' && reply.text.trim()) text = reply.text
+        if (comparison) text += '\n' + comparison
         return { kind: 'saved', transitions, text: text + question }
       }
       if (scope.sectionId && transitions.length) return backToHome()

@@ -78,14 +78,17 @@ export const loanScenario: DialogueScenario = {
     ok(card === ['0', '-20000', '-70000', '-70000'][index], 'Карта должна меняться только на полные суммы платежей')
     const formula = loans.fields.find(f => f.id === ids.debt)?.computed
     ok(formula && 'op' in formula && formula.op === 'subtract', 'Исходный остаток не заменён вычисляемой разностью')
-    const base = loans.fields.find(f => f.id === formula.leftFieldId)?.computed
-    const principal = loans.fields.find(f => f.id === formula.rightFieldId)?.computed
+    const { left, right } = formula
+    ok(left.op === 'field' && !left.via && right.op === 'field' && !right.via,
+      'Разность должна ссылаться на столбцы таблицы кредитов')
+    const base = loans.fields.find(f => f.id === left.fieldId)?.computed
+    const principal = loans.fields.find(f => f.id === right.fieldId)?.computed
     ok(base && 'aggregate' in base && base.aggregate === 'sum' && base.sinceLast?.orderWithinDate
       && principal && 'aggregate' in principal && principal.aggregate === 'sum' && principal.sinceLast?.orderWithinDate,
     'Для остатка нужны два свода от последней отметки')
     const paid = loans.fields.find(f => f.computed && 'aggregate' in f.computed && f.computed.aggregate === 'sum'
       && !f.computed.sinceLast && f.computed.sourceCollectionId === base.sourceCollectionId)
-    ok(paid?.computed && 'fieldId' in paid.computed, 'Нет накопительного свода процентов')
+    ok(paid?.computed && 'aggregate' in paid.computed && 'fieldId' in paid.computed, 'Нет накопительного свода процентов')
     const payments = table(base.sourceCollectionId)
     const { markerFieldId, markerValue, dateFieldId } = base.sinceLast
     const marks: Row[] = []

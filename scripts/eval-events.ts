@@ -145,8 +145,8 @@ const moneySetup: Command[] = [
   loanSum('Погашено основного долга после сверки', 'principalPaid', '$principal', loanPeriod),
   loanSum('Выплачено процентов', 'interestPaid', '$interest'),
   loanSum('Доступно по кредитной карте', 'cardAvailable', '$bankAvailable', loanPeriod),
-  { op: 'addComputedField', collectionId: '$loans', name: 'Остаток основного долга', ref: 'debt', computed: {
-    op: 'subtract', leftFieldId: '$debtAtMark', rightFieldId: '$principalPaid',
+  { op: 'setFormula', collectionId: '$loans', name: 'Остаток основного долга', ref: 'debt', formula: {
+    op: 'subtract', left: { op: 'field', fieldId: '$debtAtMark' }, right: { op: 'field', fieldId: '$principalPaid' },
   } },
   { op: 'setEvent', collectionId: '$ledger', event: {
     ...movement,

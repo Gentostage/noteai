@@ -31,7 +31,8 @@ function setup(sectionId: string, loans: string, ledger: string, debt: string) {
     { op: 'addField', collectionId: ledger, ref: 'payment', name: 'Платёж', type: 'link', targetCollectionId: '$payments' },
     total('base', 'Последняя отметка', '$known'), total('paid', 'Погашено с отметки', '$principal'),
     total('fees', 'Выплачено процентов', '$interest', true),
-    { op: 'convertToComputed', fieldId: debt, computed: { op: 'subtract', leftFieldId: '$base', rightFieldId: '$paid' } },
+    { op: 'setFormula', fieldId: debt, seedMarkers: true,
+      formula: { op: 'subtract', left: { op: 'field', fieldId: '$base' }, right: { op: 'field', fieldId: '$paid' } } },
   ])
 }
 

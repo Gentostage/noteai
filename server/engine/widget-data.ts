@@ -1,4 +1,5 @@
 import { formatCell } from '../../shared/format'
+import { formulaFields } from '../../shared/formula'
 import type { QueryColumn, QueryResult } from '../../shared/model'
 import { querySchema, type Query } from '../../shared/query'
 import { widgetBlocks, type WidgetBinding, type WidgetMeta, type WidgetSource, type WidgetView } from '../../shared/widgets'
@@ -27,14 +28,17 @@ function querySource({ collectionId, filters, sinceLast, recordIds, excludeMarke
 function recordSource(binding: RecordBinding, fields: Map<string, Field>): WidgetSource {
   const found = new Map<string, WidgetSource>()
   const visited = new Set<string>()
+  let indirect = false
   function collect(fieldId: string) {
     if (visited.has(fieldId)) return
     visited.add(fieldId)
     const definition = fields.get(fieldId)?.computed
     if (!definition) return
     if ('op' in definition) {
-      collect(definition.leftFieldId)
-      collect(definition.rightFieldId)
+      for (const ref of formulaFields(definition)) {
+        if (ref.via) indirect = true
+        else collect(ref.fieldId)
+      }
     }
     else {
       const source = querySource(computedQuery(definition, [binding.recordId]))
@@ -44,7 +48,7 @@ function recordSource(binding: RecordBinding, fields: Map<string, Field>): Widge
   if (binding.fieldId) collect(binding.fieldId)
   // Однозначный свод открывает участвующие записи, арифметика из разных
   // источников открывает строку с вычисляемым столбцом.
-  if (found.size === 1) return found.values().next().value!
+  if (!indirect && found.size === 1) return found.values().next().value!
   return { collectionId: binding.collectionId, recordIds: [binding.recordId], filters: [] }
 }
 

@@ -1,9 +1,12 @@
-import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm'
+import { isDeepStrictEqual } from 'node:util'
+import { and, desc, eq, gt, isNull, ne, sql } from 'drizzle-orm'
+import type { ComputedField } from '../../shared/commands'
+import type { ArithmeticOp } from '../../shared/fields'
 import type { Tx } from '../db'
 import { changeGroups, journal, messages, rules } from '../db/schema'
-import type { Change } from '../db/schema'
-import { changeCatalog } from './catalog'
-import { restoreInput } from './convert-to-computed'
+import type { Change, RecordSnapshot } from '../db/schema'
+import { changeCatalog, checkVersion, getField } from './catalog'
+import { restoreInput, setCalculation } from './convert-to-computed'
 import { EngineError } from './errors'
 import { checkEntryTree } from './entry-tree'
 import { restoreEntry } from './entry-write'
@@ -12,6 +15,27 @@ import { writeEdge, writeRecord } from './records'
 import { restoreRule } from './rules'
 import { scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
 import { restoreWidget } from './widgets'
+
+// Миграция 0015 меняет только каталог. Снимки в журнале сохраняют исходный формат.
+function savedDefinition(value: ComputedField | { op: ArithmeticOp, leftFieldId: string, rightFieldId: string }): ComputedField {
+  if (!('leftFieldId' in value)) return value
+  return { op: value.op, left: { op: 'field', fieldId: value.leftFieldId }, right: { op: 'field', fieldId: value.rightFieldId } }
+}
+
+// Отмена более позднего события могла уже вернуть рассчитанные части, повысив
+// версию. Принимаем только версию такой отмены, если вернулась вся строка
+// и ни одной более поздней действующей правки не осталось.
+async function estimateVersion(tx: Tx, snapshot: RecordSnapshot, position: number) {
+  const [last] = await tx.select({ after: journal.after, undoOf: changeGroups.undoOf,
+    active: sql<boolean>`bool_or(${changeGroups.undoOf} is null and not exists
+      (select 1 from app.change_groups u where u.undo_of = ${changeGroups.id})) over ()`,
+  }).from(journal).innerJoin(changeGroups, eq(changeGroups.id, journal.groupId))
+    .where(and(eq(journal.kind, 'record'), sql`${journal.after}->>'id' = ${snapshot.id}`, gt(changeGroups.position, position)))
+    .orderBy(desc(changeGroups.position), desc(journal.position)).limit(1)
+  if (last?.undoOf && !last.active && 'values' in last.after && !last.after.deleted
+    && isDeepStrictEqual(last.after.values, snapshot.values)) return last.after.version
+  return snapshot.version
+}
 
 async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change> {
   const { kind, parentId, before, after } = change
@@ -35,11 +59,17 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
   }
   if (kind === 'edge' || kind === 'record') throw new EngineError('DATABASE', 'Повреждён журнал изменений.')
   if (kind === 'field' && before && 'computed' in before && !before.computed && 'computed' in after && after.computed) {
+    if (after.formulaChange && !after.formulaChange.seedMarkers) {
+      // Замена меняет только метаданные. Все введённые значения остаются в исходной колонке.
+      const current = await getField(tx, before.id)
+      checkVersion(current, expectedVersion)
+      return setCalculation(tx, current, null, before.aggregates)
+    }
     return restoreInput(tx, before, timeZone, expectedVersion, now)
   }
   if (kind === 'field' && before && 'computed' in before && 'computed' in after && (after.archived || before.computed)) {
     if (before.targetCollectionId) await access?.collection(before.targetCollectionId)
-    if (before.computed) await validateComputedField(tx, before.collectionId, before.computed, access)
+    if (before.computed) await validateComputedField(tx, before.collectionId, savedDefinition(before.computed), access, before.id)
   }
   if (before && 'titleFieldId' in before && before.titleFieldId) {
     await access?.entity('field', before.titleFieldId)
@@ -56,7 +86,7 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
         ...('titleFieldId' in before ? { titleFieldId: before.titleFieldId } : {}),
         ...('excludeFromTotalsFieldId' in before ? { excludeFromTotalsFieldId: before.excludeFromTotalsFieldId } : {}),
         ...('event' in before ? { event: before.event } : {}),
-        ...('computed' in before && before.computed ? { computed: before.computed } : {}),
+        ...('computed' in before && before.computed ? { computed: savedDefinition(before.computed) } : {}),
       }
     : { archived: true }
   return changeCatalog(tx, kind, after.id, patch, { expectedVersion, creation: !before }, access)
@@ -116,7 +146,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
   const sectionAccess = access?.sectionId ? access : undefined
   const batches: { changes: Change[], undoOf: string }[] = []
   const versions = new Map<string, number>()
-  for (const { id } of groups) {
+  for (const { id, position } of groups) {
     const [undone] = await tx.select().from(changeGroups).where(eq(changeGroups.undoOf, id))
     if (undone) throw new EngineError('CONFLICT', 'Группа уже отменена.', { groupId: id })
     const entries = await tx.select().from(journal).where(eq(journal.groupId, id)).orderBy(desc(journal.position))
@@ -139,7 +169,11 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
           .where(and(eq(rules.sectionId, entry.after.id), eq(rules.archived, false))).limit(1)
         if (note) throw new EngineError('CONFLICT', 'После создания раздела в его памяти появились записи.', { sectionId: entry.after.id })
       }
-      const restored = await reverse(tx, entry, timeZone, next === undefined ? entry.after.version : undefined, sectionAccess, now)
+      let expected = next === undefined ? entry.after.version : undefined
+      if (expected !== undefined && 'estimateRefresh' in entry.after && entry.after.estimateRefresh) {
+        expected = await estimateVersion(tx, entry.after, position)
+      }
+      const restored = await reverse(tx, entry, timeZone, expected, sectionAccess, now)
       if ('setupStep' in entry.after) Object.assign(restored.after, { setupStep: true })
       changes.push(restored)
       versions.set(key, entry.before?.version ?? 0)

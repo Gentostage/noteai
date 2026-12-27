@@ -16,8 +16,9 @@ const create = (name: string) => [
 ]
 const field = (ref: string, type: string, unit?: string) =>
   ({ op: 'addField', collectionId: '$items', ref, name: ref, type, unit })
-const expression = (ref: string, op: string, leftFieldId: string, rightFieldId: string, collectionId = '$items') => ({
-  op: 'addComputedField', collectionId, ref, name: ref, computed: { op, leftFieldId, rightFieldId },
+const expression = (ref: string, op: string, leftId: string, rightId: string, collectionId = '$items') => ({
+  op: 'setFormula', collectionId, ref, name: ref,
+  formula: { op, left: { op: 'field', fieldId: leftId }, right: { op: 'field', fieldId: rightId } },
 })
 const read = (ids: Record<string, string>, ...keys: string[]) => runQuery({
   collectionId: ids.items, select: keys.map(key => ({ key, field: { fieldId: ids[key] } })),
@@ -172,13 +173,17 @@ it('защищает чтение от цикла в сохранённых оп
     expression('a', 'add', '$x', '$x'), expression('b', 'multiply', '$a', '$x'),
   ], context())
   const table = db(pool)
-  await table.update(fields).set({ computed: { op: 'add', leftFieldId: refs.b!, rightFieldId: refs.x! } })
+  await table.update(fields).set({
+    computed: { op: 'add', left: { op: 'field', fieldId: refs.b! }, right: { op: 'field', fieldId: refs.x! } },
+  })
     .where(eq(fields.id, refs.a!))
   try {
     await expect(read(refs, 'b')).rejects.toMatchObject({ code: 'VALIDATION', message: expect.stringMatching(/Цикл/) })
   }
   finally {
-    await table.update(fields).set({ computed: { op: 'add', leftFieldId: refs.x!, rightFieldId: refs.x! } })
+    await table.update(fields).set({
+      computed: { op: 'add', left: { op: 'field', fieldId: refs.x! }, right: { op: 'field', fieldId: refs.x! } },
+    })
       .where(eq(fields.id, refs.a!))
   }
 })

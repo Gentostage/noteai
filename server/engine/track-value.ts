@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Command, RollupField } from '../../shared/commands'
 import type { EventSpec } from '../../shared/events'
+import { formulaFields } from '../../shared/formula'
 import type { Change, Field } from '../db/schema'
 import { dependency, getCollection, getField, listFields } from './catalog'
 import type { CommandContext } from './commands'
@@ -29,7 +30,13 @@ function baselineOf(field: Field) {
 export async function markValue(ctx: CommandContext, cmd: Extract<Command, { op: 'markValue' }>) {
   const { tx, resolve, access, now } = ctx
   const field = await getField(tx, resolve(cmd.fieldId))
-  const { valueFieldId, atFieldId } = baselineOf(field)
+  let source = field
+  if (field.computed && 'op' in field.computed) {
+    const refs = new Set(formulaFields(field.computed).filter(ref => !ref.via).map(ref => ref.fieldId))
+    source = (await listFields(tx, field.collectionId)).find(f => refs.has(f.id) && f.computed
+      && 'technicalFor' in f.computed && f.computed.technicalFor === field.id) ?? field
+  }
+  const { valueFieldId, atFieldId } = baselineOf(source)
   const at = cmd.at ?? now.toISOString()
   if (new Date(at) > now) invalid('Отметка задаёт уже известное значение. Укажите момент не позже текущего.')
   return writeRecord(tx, {

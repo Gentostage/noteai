@@ -47,7 +47,11 @@ export function formatCell(value: CellValue | undefined, meta: Pick<QueryColumn,
   if (value === undefined || value === null || value === '') return '—'
   if (Array.isArray(value)) return value.map(formatMoney).join(' · ') || '—'
   if (typeof value === 'object') {
-    if ('error' in value) return value.error === 'DIVISION_BY_ZERO' ? 'Деление на ноль' : 'Разные валюты'
+    if ('error' in value) {
+      if (value.error === 'MULTIPLE_RECORDS') return 'Несколько связанных записей'
+      if (value.error === 'INVALID_INTEGER') return 'Требуется целое число в допустимом диапазоне'
+      return value.error === 'DIVISION_BY_ZERO' ? 'Деление на ноль' : 'Разные валюты'
+    }
     if ('label' in value) return value.label
     return formatMoney(value)
   }

@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { ChatScope } from '../../shared/chat'
 import type { Command, ComputedField } from '../../shared/commands'
+import { formulaFields } from '../../shared/formula'
 import type { QueryField } from '../../shared/query'
 import type { WidgetMeta } from '../../shared/widgets'
 import type { Tx } from '../db'
@@ -138,15 +139,15 @@ export class ChatAccess {
   // Команды с обычными ID нельзя прикрыть созданием другой таблицы в том же плане.
   // Локальная ссылка ещё не гарантирует, что это справочник. Это проверяется по всем
   // изменениям плана, когда уже известны его ссылки и итоговый столбец названия.
-  async dataCommand(cmd: Extract<Command, { op: 'createRecord' | 'updateRecord' | 'deleteRecord' | 'linkRecords' | 'unlinkRecords' | 'convertToComputed' | 'trackValue' | 'asTransfer' | 'markValue' | 'allocate' | 'fulfill' }>,
+  async dataCommand(cmd: Extract<Command, { op: 'createRecord' | 'updateRecord' | 'deleteRecord' | 'linkRecords' | 'unlinkRecords' | 'setFormula' | 'trackValue' | 'asTransfer' | 'markValue' | 'allocate' | 'fulfill' }>,
     resolve: (value: string) => string) {
     if (this.sectionId !== null) return
     if (cmd.op === 'createRecord' && cmd.excludeFromTotals === undefined && cmd.collectionId.startsWith('$')
       && Object.keys(cmd.values).length === 1 && directoryName(Object.values(cmd.values)[0])) return
     let collectionId: string | undefined
-    if ('collectionId' in cmd) collectionId = resolve(cmd.collectionId)
-    else if ('fieldId' in cmd) collectionId = (await this.field(resolve(cmd.fieldId)))?.collectionId
-    else {
+    if ('collectionId' in cmd && cmd.collectionId) collectionId = resolve(cmd.collectionId)
+    else if ('fieldId' in cmd) collectionId = cmd.fieldId && (await this.field(resolve(cmd.fieldId)))?.collectionId
+    else if ('relationId' in cmd) {
       const [relation] = await this.tx.select({ id: relations.sourceCollectionId }).from(relations)
         .where(eq(relations.id, resolve(cmd.relationId)))
       collectionId = relation?.id
@@ -228,8 +229,10 @@ export class ChatAccess {
   async computed(definition: ComputedField) {
     if (!this.sectionId) return
     if ('op' in definition) {
-      await this.field(definition.leftFieldId, 'leftFieldId')
-      await this.field(definition.rightFieldId, 'rightFieldId')
+      for (const { fieldId, via } of formulaFields(definition)) {
+        if (via) await this.field(via, 'via')
+        await this.field(fieldId)
+      }
     }
     else {
       if (definition.zeroFieldId) await this.field(definition.zeroFieldId, 'zeroFieldId')

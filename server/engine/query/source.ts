@@ -14,6 +14,14 @@ export type SourceField = {
   metadata: Field
   value: SQL
   currency?: SQL
+  ambiguous?: SQL
+}
+
+export type RowSource = {
+  collectionId: string
+  alias: typeof baseAlias
+  path: string
+  ambiguous?: SQL
 }
 
 export const baseAlias = sql.identifier('base')
@@ -42,7 +50,7 @@ export class QuerySource {
   readonly joins: SQL[] = []
   private readonly collections = new Map<string, Collection>()
   private readonly fieldLists = new Map<string, Map<string, Field>>()
-  private readonly forwardJoins = new Map<string, { collectionId: string, alias: typeof baseAlias }>()
+  private readonly linked = new Map<string, RowSource>()
 
   constructor(private readonly tx: Tx, private readonly base: Collection, private readonly computed?: ComputedSources,
     private readonly movements = false) {
@@ -81,47 +89,66 @@ export class QuerySource {
     return field
   }
 
-  async resolve(reference: QueryField, purpose: 'select' | 'expression' = 'expression'): Promise<SourceField> {
-    let collectionId = this.base.id
-    let alias = baseAlias
+  get root(): RowSource {
+    return { collectionId: this.base.id, alias: baseAlias, path: '' }
+  }
 
-    if (reference.via) {
-      let joined = this.forwardJoins.get(reference.via)
-      if (!joined) {
-        const link = await this.field(collectionId, reference.via)
-        if (link.type !== 'link' || !link.targetCollectionId) {
-          throw new EngineError('VALIDATION', 'Переход возможен только по полю-ссылке', { fieldId: link.id })
-        }
-
-        joined = {
-          collectionId: link.targetCollectionId,
-          alias: sql.identifier(`${this.movements ? 'side' : 'linked'}_${this.joins.length}`),
-        }
-        this.joins.push(sql`
-          LEFT JOIN ${table(joined.collectionId)} AS ${joined.alias}
-            ON ${joined.alias}.id = ${this.value(link.id)}
-            AND ${joined.alias}.deleted = FALSE
-        `)
-        this.forwardJoins.set(reference.via, joined)
-      }
-
-      collectionId = joined.collectionId
-      alias = joined.alias
+  async follow(from: RowSource, via: string, formula = false): Promise<RowSource> {
+    const path = from.path + '/' + via
+    const cached = this.linked.get(path)
+    if (cached && (formula || !cached.ambiguous)) return cached
+    const link = formula ? await getField(this.tx, via) : await this.field(from.collectionId, via)
+    if (link.type !== 'link' || !link.targetCollectionId) {
+      throw new EngineError('VALIDATION', 'Переход возможен только по полю-ссылке', { fieldId: via })
     }
+    const reverse = link.collectionId !== from.collectionId
+    if (reverse && (!formula || link.targetCollectionId !== from.collectionId)) {
+      throw new EngineError('VALIDATION', 'Ссылка должна соединять таблицы формулы.', { fieldId: via })
+    }
+    const collectionId = reverse ? link.collectionId : link.targetCollectionId
+    if (formula && (await this.collection(collectionId)).sectionId !== (await this.collection(from.collectionId)).sectionId) {
+      throw new EngineError('SCOPE_VIOLATION', 'В формуле доступны только столбцы этого раздела.')
+    }
+    const alias = sql.identifier(`${this.movements ? 'side' : 'linked'}_${this.joins.length}`)
+    const joined: RowSource = { collectionId, alias, path }
+    let sourceId = from.path ? sql`${from.alias}.${column(via)}` : this.value(via)
+    if (reverse) {
+      // Не размножаем строки страницы. При нескольких совпадениях не берём даже первое.
+      const keys = sql.identifier(`reverse_${this.joins.length}`)
+      const key = column(via)
+      this.joins.push(sql`
+        LEFT JOIN (
+          SELECT ${key} AS owner, CASE WHEN count(*) = 1 THEN min(id::text)::uuid END AS single_id
+          FROM ${table(collectionId)} WHERE NOT deleted AND ${key} IS NOT NULL GROUP BY ${key}
+        ) AS ${keys} ON ${keys}.owner = ${from.alias}.id`)
+      sourceId = sql`${keys}.single_id`
+      joined.ambiguous = sql`(${keys}.owner IS NOT NULL AND ${sourceId} IS NULL)`
+    }
+    this.joins.push(sql`LEFT JOIN ${table(collectionId)} AS ${alias} ON ${alias}.id = ${sourceId} AND NOT ${alias}.deleted`)
+    this.linked.set(path, joined)
+    return joined
+  }
 
-    const metadata = await this.field(collectionId, reference.fieldId)
+  async resolve(reference: QueryField, purpose: 'select' | 'expression' = 'expression'): Promise<SourceField> {
+    const from = reference.via ? await this.follow(this.root, reference.via) : this.root
+    return this.resolveAt(from, reference.fieldId, purpose)
+  }
+
+  async resolveAt(from: RowSource, fieldId: string, purpose: 'select' | 'expression' = 'select'): Promise<SourceField> {
+    const { collectionId, alias, ambiguous } = from
+    const metadata = await this.field(collectionId, fieldId)
     if (metadata.computed) {
       if (purpose !== 'select') {
         throw new EngineError('VALIDATION', 'Вычисляемый столбец доступен только в select. Фильтры, группировка и агрегаты по нему не поддерживаются.', { fieldId: metadata.id })
       }
       // Пока страница не выбрана, проецируем только идентификатор владельца значения.
-      return { metadata, value: sql`${alias}.id` }
+      return { metadata, value: sql`${alias}.id`, ambiguous }
     }
     const rawCurrency = sql`${alias}.${currencyColumn(metadata.id)}`
-    const side = !reference.via && this.movements && metadata.id === this.base.event?.valueFieldId
+    const side = !from.path && this.movements && metadata.id === this.base.event?.valueFieldId
     return {
-      metadata,
-      value: reference.via ? sql`${alias}.${column(metadata.id)}` : this.value(metadata.id),
+      metadata, ambiguous,
+      value: from.path ? sql`${alias}.${column(metadata.id)}` : this.value(metadata.id),
       currency: metadata.type === 'money' ? (side ? sql`sides.unit` : rawCurrency) : undefined,
     }
   }

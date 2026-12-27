@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { and, desc, eq, isNotNull } from 'drizzle-orm'
+import { formulaFields } from '../../shared/formula'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { timelineSchema } from '../../shared/events'
@@ -74,7 +75,7 @@ async function affectedFields(tx: Tx, field: Field, source: Collection, addingDa
   for (let size = 0; size !== affected.size;) {
     size = affected.size
     for (const { field: { id, computed } } of active) {
-      if (computed && 'op' in computed && [computed.leftFieldId, computed.rightFieldId].some(id => affected.has(id))) {
+      if (computed && 'op' in computed && formulaFields(computed).some(ref => affected.has(ref.fieldId))) {
         affected.add(id)
       }
     }

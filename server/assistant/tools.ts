@@ -16,11 +16,11 @@ import { offerRule, suggestRuleSchema, type OfferRule } from './rule-suggestions
 import { smallDirectories } from './directories'
 import { confirmSchema, dispatchProposal, type Forwarded } from './proposals'
 import type { ToolCall, ToolSpec } from './provider'
-import { obligationsGuide, trackingGuide } from './recipes'
+import { formulaGuide, obligationsGuide, trackingGuide } from './recipes'
 import { widgetGuide } from './widget-guide'
 
 type ToolContext = ChangeContext & { now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule }
-const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setSectionHome', 'moveSection'] as const
+const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection'] as const
 const compactValues = z.looseObject({}).optional()
 const cursor = z.int().nonnegative().optional()
 
@@ -93,8 +93,8 @@ const tools = [
     z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
     z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
   tool('readRecipe', 'Техническая справка о командах.',
-    z.strictObject({ mechanics: z.enum(['tracking', 'obligations']) }), false,
-    async ({ mechanics }) => ({ mechanics, guide: mechanics === 'tracking' ? trackingGuide : obligationsGuide })),
+    z.strictObject({ mechanics: z.enum(['tracking', 'obligations', 'formula']) }), false,
+    async ({ mechanics }) => ({ mechanics, guide: { tracking: trackingGuide, obligations: obligationsGuide, formula: formulaGuide }[mechanics] })),
   tool('calculate', 'Десятичные строки, результат в value. subtract = left минус right. scale округляет до N знаков.',
     calculationSchema, false, calculate),
   tool('searchNotes', 'Поиск в памяти. sectionId:null — общая.', searchNotesSchema, false, searchNotes),
@@ -107,7 +107,15 @@ const tools = [
     querySchema, false, runQuery),
   tool('applyPlan', 'Настройки и записи атомарно. На Главной только настройки и начальные имена справочников. С createSection добавь rememberRule.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
-    ({ commands, expectedSchemaVersion }, ctx) => applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true }),
+    async ({ commands, expectedSchemaVersion }, ctx) => {
+      const result = await applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true })
+      if (!result.formulaChanges) return result
+      // Полная сверка живёт в журнале. Большая таблица не должна занять весь контекст.
+      return { ...result, formulaChanges: result.formulaChanges.map(({ rows, ...field }) => {
+        const changed = rows.filter(row => row.changed)
+        return { ...field, total: rows.length, changed: changed.length, rows: (changed.length ? changed : rows).slice(0, 20) }
+      }) }
+    },
     z.strictObject({
       // Подробности сложных действий даны в инструкциях и readRecipe. Сервер валидирует полный planSchema.
       commands: z.array(z.union([

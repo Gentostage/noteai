@@ -97,7 +97,9 @@ it('исключает чужие ссылки и вычисляемые сто�
     { op: 'addField', collectionId: '$visits', name: 'Черновик', type: 'link', targetCollectionId: '$drafts' },
     { op: 'addField', collectionId: '$visits', name: 'Папка', type: 'link', targetCollectionId: '$report', ref: 'foreignLink' },
     { op: 'addField', collectionId: '$visits', name: 'Число проб', type: 'integer', ref: 'count' },
-    { op: 'addComputedField', collectionId: '$visits', name: 'Пары проб', computed: { op: 'multiply', leftFieldId: '$count', rightFieldId: '$count' } },
+    { op: 'setFormula', collectionId: '$visits', name: 'Пары проб', formula: {
+      op: 'multiply', left: { op: 'field', fieldId: '$count' }, right: { op: 'field', fieldId: '$count' },
+    } },
     { op: 'createRecord', collectionId: '$visits', values: { $day: '2030-07-15', $target: '$place', $count: 4 }, ref: 'visit' },
   ], context())
   const [chat] = await db(pool).insert(chats).values({ sectionId: refs.local, title: 'Полевой чат' }).returning()

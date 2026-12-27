@@ -5,7 +5,7 @@ import type { EventSpec } from '../../shared/events'
 import type { FieldValue } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
 import { entryLines } from '../../shared/planner'
-import type { Field, PlannerEntry, RecordSnapshot } from '../db/schema'
+import type { Field, FormulaChange, PlannerEntry, RecordSnapshot } from '../db/schema'
 import { chartMeta } from '../engine/charts'
 import type { Entry, History } from './change-history'
 import { changeAction } from './change-summary'
@@ -22,6 +22,28 @@ const verbs = {
 const chartNames = { number: 'Число', line: 'Линия', bar: 'Столбцы', table: 'Таблица' }
 const sizes = { small: 'Маленький', medium: 'Средний', wide: 'Широкий', full: 'Во всю ширину' }
 const transition = (from: string, to: string) => `${from} → ${to}`
+
+function changedRows(field: Field, rows: FormulaChange['rows']) {
+  return rows.flatMap((row, i) => row.changed ? [{
+    label: row.label ?? (rows.length === 1 ? '' : 'Строка ' + (i + 1)),
+    value: transition(formatCell(row.before, field), formatCell(row.after, field)),
+  }] : [])
+}
+
+// Опираемся на сверку внутри транзакции, даже если модель ответила только «Готово».
+export function formulaSummary(entries: Entry[]) {
+  const lines: string[] = []
+  for (const { after, undone } of entries) {
+    if (undone || !('formulaChange' in after) || !after.formulaChange || after.formulaChange.created) continue
+    const { rows, name } = after.formulaChange
+    if (!rows.length) continue
+    const changes = changedRows(after, rows)
+    const shown = changes.slice(0, 20).map(({ label, value }) => label ? label + ' ' + value : value)
+    const rest = changes.length > shown.length ? ` и ещё ${changes.length - shown.length} в подробностях` : ''
+    lines.push(`«${name}» — ` + (shown.length ? shown.join(', ') + rest : 'числа прежние') + '.')
+  }
+  return lines.join('\n')
+}
 // В ленту попадает фрагмент вокруг первой правки. Снимки в журнале остаются полными.
 function noteExcerpt(text: string, changeAt = 0) {
   const size = 240
@@ -267,6 +289,13 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
     return [{ label: `${verb} график «${after.title}»`, value: chartNames[after.type] }]
   }
   if (action === 'edit' && before && 'name' in before) {
+    if ('formulaChange' in after && after.formulaChange) {
+      const { name, rows } = after.formulaChange
+      const title = `Изменил расчёт «${name}»`
+      const changes = changedRows(after, rows)
+      if (!changes.length) return [{ label: title, ...(rows.length && { value: 'Числа прежние' }) }]
+      return changes.map(({ label, value }) => ({ label: label ? `${title} · ${label}` : title, value }))
+    }
     if (kind === 'section') {
       const wasHidden = 'hiddenOnHome' in before && before.hiddenOnHome
       const isHidden = 'hiddenOnHome' in after && after.hiddenOnHome
@@ -315,6 +344,9 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
         label: `Изменил условия свода «${after.name}»`,
         value: transition(rollupScope(oldComputed), rollupScope(computed)),
       }]
+    }
+    if (computed && oldComputed && !isDeepStrictEqual(computed, oldComputed)) {
+      return [{ label: `Изменил расчёт «${after.name}»` }]
     }
     if (before.name === after.name) return []
     return [{ label: `Переименовал ${object[kind]}`, value: transition(before.name, after.name) }]

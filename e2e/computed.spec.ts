@@ -59,10 +59,10 @@ test('вычисляемые поля видны в записях и обнов
     await expect(reserve.getByText(count, { exact: true })).toBeVisible()
   }
 
-  async function expectEditableForm() {
+  async function expectEditableForm(editing = false) {
     await expect(form.getByLabel('Название', { exact: true })).toBeVisible()
     for (const computed of ['Итого', 'Операций']) {
-      await expect(form.getByText(computed, { exact: true })).toHaveCount(0)
+      await expect(form.getByRole('button', { name: new RegExp(`^${computed}: `) })).toHaveCount(editing ? 1 : 0)
       await expect(form.getByLabel(computed, { exact: true })).toHaveCount(0)
     }
     await form.getByRole('button', { name: 'Закрыть', exact: true }).click()
@@ -98,7 +98,7 @@ test('вычисляемые поля видны в записях и обнов
   await section.getByRole('button', { name: 'Добавить запись', exact: true }).click()
   await expectEditableForm()
   await reserve.click()
-  await expectEditableForm()
+  await expectEditableForm(true)
 
   await page.getByRole('textbox', { name: 'Сообщение', exact: true }).fill(computedPhrase)
   await button('Отправить').click()
@@ -169,7 +169,7 @@ test('остаток занятий в абонементе обновляетс
   })
   expect(remaining).toMatchObject({
     type: 'decimal', unit: 'занятий',
-    computed: { op: 'subtract', leftFieldId: limit.id, rightFieldId: visited.id },
+    computed: { op: 'subtract', left: { op: 'field', fieldId: limit.id }, right: { op: 'field', fieldId: visited.id } },
   })
 
   const query = {
@@ -209,7 +209,7 @@ test('остаток занятий в абонементе обновляетс
   await expect(capacity).toHaveValue('8')
   for (const name of ['Посещено', 'Осталось']) {
     await expect(form.getByLabel(name, { exact: true })).toHaveCount(0)
-    await expect(form.getByText(name, { exact: true })).toHaveCount(0)
+    await expect(form.getByRole('button', { name: new RegExp(`^${name}: `) })).toHaveAttribute('aria-expanded', 'false')
   }
   await capacity.fill('10')
   await form.getByRole('button', { name: 'Сохранить', exact: true }).click()

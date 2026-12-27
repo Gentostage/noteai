@@ -131,8 +131,8 @@ it.each(['date', 'datetime'] as const)('учитывает порядок стр
       { op: 'addField', collectionId: '$events', type: 'boolean', name: 'Оценка', ref: 'estimated' },
       rollup('latest', '$opening'), rollup('changes', '$rest'),
       {
-        op: 'addComputedField', collectionId: '$owners', name: 'Текущая база', ref: 'base',
-        computed: { op: 'subtract', leftFieldId: '$latest', rightFieldId: '$changes' },
+        op: 'setFormula', collectionId: '$owners', name: 'Текущая база', ref: 'base',
+        formula: { op: 'subtract', left: { op: 'field', fieldId: '$latest' }, right: { op: 'field', fieldId: '$changes' } },
       },
       {
         op: 'setEvent', collectionId: '$events', event: {

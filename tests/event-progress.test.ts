@@ -47,8 +47,8 @@ it('показывает выполненное, резерв, прогноз и
     event('$noAmount', '2030-04-04', null),
     rollup('done', 'current'), rollup('reserve', 'future'), rollup('forecast', 'all'), rollup('legacy', 'current', false),
     {
-      op: 'addComputedField', collectionId: '$goals', name: 'Остаток', ref: 'remaining',
-      computed: { op: 'subtract', leftFieldId: '$limit', rightFieldId: '$done' },
+      op: 'setFormula', collectionId: '$goals', name: 'Остаток', ref: 'remaining',
+      formula: { op: 'subtract', left: { op: 'field', fieldId: '$limit' }, right: { op: 'field', fieldId: '$done' } },
     },
   ], context())
   const read = () => runQuery({
@@ -146,7 +146,8 @@ it('суммирует модули предельных целых и защи�
   await expect(applyPlan([
     { op: 'addComputedField', collectionId: refs.goals, name: 'Отметки', ref: 'marked', computed: { ...newRollup, sinceLast } },
     { op: 'addComputedField', collectionId: refs.goals, name: 'Изменения', ref: 'updates', computed: { ...newRollup, sinceLast, fieldId: refs.change } },
-    { op: 'convertToComputed', fieldId: refs.limit, computed: { op: 'add', leftFieldId: '$marked', rightFieldId: '$updates' } },
-  ], context())).rejects.toMatchObject({ code: 'DEPENDENCY', details: { id: refs.limit, fieldId: refs.total, op: 'convertToComputed' } })
+    { op: 'setFormula', fieldId: refs.limit, seedMarkers: true,
+      formula: { op: 'add', left: { op: 'field', fieldId: '$marked' }, right: { op: 'field', fieldId: '$updates' } } },
+  ], context())).rejects.toMatchObject({ code: 'DEPENDENCY', details: { id: refs.limit, fieldId: refs.total, op: 'setFormula' } })
   expect(await describeCatalog({ pool })).toEqual(before)
 })
