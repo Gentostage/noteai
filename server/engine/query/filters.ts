@@ -75,6 +75,11 @@ function moneyOperand(input: unknown) {
 
 const decimalZero = /^-?0+(?:\.0+)?$/
 
+export function containsText(value: SQL, text: string) {
+  const pattern = `%${text.replace(/[\\%_]/g, character => `\\${character}`)}%`
+  return sql`${value} ILIKE ${pattern} ESCAPE ${'\\'}`
+}
+
 export function filtersBySign(field: SourceField, condition: Filter, eventValue?: string) {
   if ((field.metadata.type !== 'money' && field.metadata.id !== eventValue) || condition.field.via
     || (condition.op !== 'lt' && condition.op !== 'gt' && condition.op !== 'lte' && condition.op !== 'gte')) return false
@@ -93,8 +98,7 @@ export function compileFilter(field: SourceField, filter: Filter, now: string, t
       if (type !== 'text') {
         throw new EngineError('VALIDATION', 'Поиск подстроки доступен для текстового поля', { fieldId: id })
       }
-      const pattern = `%${filter.value.replace(/[\\%_]/g, character => `\\${character}`)}%`
-      return sql`${value} ILIKE ${pattern} ESCAPE ${'\\'}`
+      return containsText(value, filter.value)
     }
     case 'in': {
       if (!filter.value.length) {

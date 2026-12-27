@@ -3,12 +3,14 @@ import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
 import type { ComputedField, RollupField } from '../../shared/commands'
 import type { Aggregate, FieldType, Money } from '../../shared/fields'
-import type { CellValue, QueryColumn, QueryResult } from '../../shared/model'
-import { querySchema, type Query } from '../../shared/query'
+import type { CellValue, QueryColumn, QueryResult, QueryTotals } from '../../shared/model'
+import { querySchema, tableQuerySchema, type Query, type TableFilter } from '../../shared/query'
 import { withTransaction, type Tx } from '../db'
 import { getCollection, getField } from './catalog'
 import { EngineError, parse } from './errors'
+import { excludeMarkers } from './event-preview'
 import { table } from './names'
+import { eventCatalog } from './obligation-query'
 import { calculateColumns, planSelection, validateFormula } from './query/arithmetic'
 import { computedQuery, queryFieldIds, type RowQuery } from './query/computed'
 import { compileFilter, filtersBySign, groupField, queryCalendar } from './query/filters'
@@ -16,9 +18,11 @@ import { afterBaseline, movementJoin, refreshBoundary, timeSelection, type Query
 import { formatDate, referenceLabel } from './query/labels'
 import { compileSinceLast } from './query/since-last'
 import { baseAlias, loadComputedSources, QuerySource, type ComputedSources, type SourceField } from './query/source'
+import { compileTableFilter, prepareTableTotals } from './query/table-filter'
 import { chatAccess, type ChatAccess } from './scope'
 
 type Calendar = QueryCalendar
+type QueryOptions = { splitCurrencies?: boolean, tableFilter?: TableFilter }
 
 type Projection = {
   column: QueryColumn
@@ -344,10 +348,20 @@ function compileOrder(query: Query, projections: Projection[], dimensions: Proje
 
 async function prepareRows(
   tx: Tx, query: RowQuery, calendar: Calendar, computed?: ComputedSources, labelOnly?: Set<string>, splitCurrencies = false,
+  tableFilter?: TableFilter,
 ) {
   const grouped = validateShape(query)
   const metadata = computed ?? calendar.page?.tables
   const collection = metadata?.get(query.collectionId)?.meta ?? await getCollection(tx, query.collectionId)
+  const activePeriod = collection.event?.dateFieldId && (tableFilter?.from || tableFilter?.to)
+  const activeTableFilter = tableFilter?.text || activePeriod ? tableFilter : undefined
+  if (activeTableFilter && grouped) throw new EngineError('VALIDATION', 'Поиск и период таблицы доступны в запросе строк.')
+  const sectionTables = query.excludeMarkers || activeTableFilter
+    ? calendar.page?.tables.has(collection.id)
+      ? new Map([...calendar.page.tables].filter(([, item]) => item.meta.sectionId === collection.sectionId))
+      : await eventCatalog(tx, collection.sectionId)
+    : undefined
+  const ordinary = sectionTables && excludeMarkers(sectionTables).get(collection.id)
   const source = new QuerySource(tx, collection, metadata, query.movements)
   const movement = await movementJoin(query, collection.event, source)
   const timing = await timeSelection(query, collection.event, source, calendar, grouped, !!computed)
@@ -391,6 +405,11 @@ async function prepareRows(
     : undefined
   const filters = [sql`${baseAlias}.deleted = FALSE`]
   if (timing?.filter) filters.push(timing.filter)
+  if (query.excludeMarkers && ordinary) filters.push(ordinary)
+  const filteredTable = activeTableFilter ? sectionTables?.get(collection.id) : undefined
+  if (activeTableFilter && filteredTable) {
+    filters.push(...await compileTableFilter(activeTableFilter, filteredTable, source, calendar.timeZone))
+  }
   if (query.baseline) {
     const { targetCollectionId, value } = dimensions[0] ?? {}
     const dateFieldId = collection.event?.dateFieldId
@@ -410,7 +429,13 @@ async function prepareRows(
   }
   // Тот же отбор применяется к итогам и их детализации, включая ранее
   // сохранённые запросы. История от отметки по умолчанию остаётся полной.
-  if (query.excludeMarked ?? (signedAmounts && !period)) filters.push(...await source.excludeMarked())
+  const skipMarked = query.excludeMarked ?? (signedAmounts && !period)
+  const unmarked = skipMarked || filteredTable ? await source.excludeMarked() : []
+  if (skipMarked) filters.push(...unmarked)
+  const totals = filteredTable && sectionTables && prepareTableTotals(filteredTable, [...sectionTables.values()], [
+    ...(skipMarked ? [] : unmarked),
+    ...(ordinary && !query.excludeMarkers ? [ordinary] : []),
+  ])
 
   const recordColumns = grouped ? [] : [
     sql`${baseAlias}.version AS record_version`,
@@ -420,6 +445,7 @@ async function prepareRows(
   ]
   const sourceColumns = [
     sql`${baseAlias}.id AS record_id`, ...recordColumns, ...[...dimensions, ...aggregates].flatMap(project),
+    ...(totals?.columns ?? []),
   ]
   const compareUnits = grouped && movement.measures
   if (compareUnits) sourceColumns.push(sql`sides.unit AS measure_unit`)
@@ -450,6 +476,7 @@ async function prepareRows(
       WHERE ${sql.join(filters, sql` AND `)}
     )`,
   ]
+  if (totals) statements.push(sql`table_totals AS (${totals.statement})`)
   if (currencyCheck || separateCurrencies) statements.push(sql`currency_guard AS (${currencyCheck ?? sql`SELECT FALSE AS mixed`})`)
   let resultTable = 'source_rows'
   if (separateCurrencies) {
@@ -478,7 +505,7 @@ async function prepareRows(
   const unitGuard = compareUnits
     ? sql`EXISTS (SELECT 1 FROM source_rows ${groupBy} HAVING count(DISTINCT coalesce(measure_unit, '')) > 1)`
     : undefined
-  return { statements, resultTable, source, dimensions, aggregates, projections, grouped, steps, zeroInputs, timing, unitGuard, currencyCheck }
+  return { statements, resultTable, source, dimensions, aggregates, projections, grouped, steps, zeroInputs, timing, unitGuard, currencyCheck, totals }
 }
 
 export async function validateComputedField(tx: Tx, collectionId: string, field: ComputedField, access?: ChatAccess, replacing?: string) {
@@ -610,13 +637,14 @@ type ResultRow = {
   present: boolean | null
   record_id?: string
   record_version?: number
+  totals?: QueryTotals
 } & Record<string, CellValue>
 
 export async function prepareQuery(
-  tx: Tx, query: Query, calendar: Calendar, access?: ChatAccess, { splitCurrencies = false } = {},
+  tx: Tx, query: Query, calendar: Calendar, access?: ChatAccess, { splitCurrencies = false, tableFilter }: QueryOptions = {},
 ) {
   const labelOnly = await access?.query(query)
-  const prepared = await prepareRows(tx, query, calendar, undefined, labelOnly, splitCurrencies)
+  const prepared = await prepareRows(tx, query, calendar, undefined, labelOnly, splitCurrencies, tableFilter)
   const { statements, source, dimensions, projections, grouped } = prepared
   let { resultTable } = prepared
   const labels: SQL[] = []
@@ -639,7 +667,9 @@ export async function prepareQuery(
 
   const visible = grouped ? projections : projections.slice(0, query.select.length)
   const orderBy = compileOrder(query, visible, dimensions, grouped)
-  const selected = prepared.currencyCheck ? [sql`guard.mixed`, sql`result.present`] : [sql`TRUE AS present`]
+  const guard = prepared.currencyCheck ? { cte: sql`currency_guard`, on: sql`NOT guard.mixed`, column: sql`guard.mixed` }
+    : prepared.totals ? { cte: sql`table_totals`, on: sql`TRUE`, column: sql`guard.totals` } : undefined
+  const selected = guard ? [guard.column, sql`result.present`] : [sql`TRUE AS present`]
   if (prepared.unitGuard) selected.push(sql`${prepared.unitGuard} AS incompatible`)
   if (!grouped) {
     selected.push(sql`result.record_id`, sql`result.record_version`)
@@ -652,10 +682,10 @@ export async function prepareQuery(
   const select = sql`WITH ${sql.join(statements, sql`, `)} SELECT ${sql.join(selected, sql`, `)}`
   const pageSource = sql`FROM ${sql.identifier(resultTable)} AS result ${orderBy}
     LIMIT ${query.limit} OFFSET ${query.offset ?? 0}`
-  // Строка проверки нужна при смешанных валютах даже за пределами выбранной страницы.
-  const statement = prepared.currencyCheck
-    ? sql`${select} FROM currency_guard AS guard
-        LEFT JOIN LATERAL (SELECT TRUE AS present, result.* ${pageSource}) AS result ON NOT guard.mixed ${orderBy}`
+  // Проверка валют и итог доступны, даже если на выбранной странице нет строк.
+  const statement = guard
+    ? sql`${select} FROM ${guard.cte} AS guard
+        LEFT JOIN LATERAL (SELECT TRUE AS present, result.* ${pageSource}) AS result ON ${guard.on} ${orderBy}`
     : sql`${select} ${pageSource}`
 
   async function finish(rows: ResultRow[]): Promise<QueryResult> {
@@ -670,6 +700,7 @@ export async function prepareQuery(
     await calculateColumns(tx, prepared.steps, values)
     return {
       ...(!grouped && prepared.timing ? { plannedIds: page.filter(row => row.record_planned).map(row => row.record_id!) } : {}),
+      ...(rows[0]?.totals ? { totals: rows[0].totals } : {}),
       columns: visible.map(({ column, labelOnly }) => labelOnly ? { ...column, type: 'text' } : column),
       rows: page.map((row, i) => {
         const record = Object.fromEntries(visible.map(({ column, index }) => [column.key, values[i]![index]!]))
@@ -681,7 +712,7 @@ export async function prepareQuery(
 }
 
 export async function executeQuery(
-  tx: Tx, query: Query, calendar: Calendar, access?: ChatAccess, options: { splitCurrencies?: boolean } = {},
+  tx: Tx, query: Query, calendar: Calendar, access?: ChatAccess, options: QueryOptions = {},
 ): Promise<QueryResult> {
   const planned = await prepareQuery(tx, query, calendar, access, options)
   const { rows } = await tx.execute<ResultRow>(planned.statement)
@@ -692,10 +723,12 @@ export async function runQuery(
   input: unknown,
   { pool, timeZone = 'UTC', now = new Date(), scope }: { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope },
 ): Promise<QueryResult> {
-  const query = parse(querySchema, input)
+  const { tableFilter, ...query } = scope
+    ? { ...parse(querySchema, input), tableFilter: undefined }
+    : parse(tableQuerySchema, input)
   const calendar = queryCalendar(timeZone, now)
   return withTransaction(pool, async (tx) => {
-    const result = await executeQuery(tx, query, calendar, await chatAccess(tx, scope))
+    const result = await executeQuery(tx, query, calendar, await chatAccess(tx, scope), { tableFilter })
     return { ...result, ...await refreshBoundary(tx, calendar) }
   }, 'read')
 }

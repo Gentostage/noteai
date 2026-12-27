@@ -7,7 +7,7 @@ import { excludeMarkers, previewColumns, previewLabels, type PreviewRow } from '
 import { getSection } from './catalog'
 import { parse } from './errors'
 import { column, currencyColumn, table } from './names'
-import { eventCatalog, progressRows, schedulesFrom, type EventTable as Collection, type Schedule } from './obligation-query'
+import { eventCatalog, progressRows, reservedActionIds, schedulesFrom, type EventTable as Collection, type Schedule } from './obligation-query'
 import { throughNow } from './query/events'
 import { queryCalendar } from './query/filters'
 import { formatDate } from './query/labels'
@@ -27,7 +27,7 @@ function quantity(value: SQL, currency?: SQL) {
 }
 
 function eventRows(collection: Collection, catalog: Map<string, Collection>, calendar: Calendar,
-  schedule: Schedule | undefined, actionLinks: string[], includeCompleted: boolean, ordinary?: SQL) {
+  schedule: Schedule | undefined, actionFilters: SQL[], includeCompleted: boolean, ordinary?: SQL) {
   const { meta, fields } = collection
   const event = meta.event
   if (!event?.dateFieldId) return
@@ -48,7 +48,7 @@ function eventRows(collection: Collection, catalog: Map<string, Collection>, cal
   const dateFilter = schedule ? sql`${due} IS NOT NULL` : sql`${due} > ${boundary}`
   const filters = [dateFilter, ...(schedule
     ? includeCompleted ? [] : [sql`progress.remaining > 0`]
-    : actionLinks.map(id => sql`${baseAlias}.${column(id)} IS NULL`))]
+    : actionFilters)]
   if (ordinary) filters.push(ordinary)
   const status = schedule ? sql`CASE WHEN progress.remaining <= 0 THEN 'completed'
     WHEN ${due} < ${boundary} THEN 'overdue' ELSE 'open' END`
@@ -90,15 +90,17 @@ export async function readUpcoming(
   const ordinary = excludeMarkers(catalog)
   const schedules = schedulesFrom(catalog)
   const scheduleByCollection = new Map(schedules.map(schedule => [schedule.collectionId, schedule]))
-  const actionLinks = new Map<string, string[]>()
-  for (const { link } of schedules) {
-    const links = actionLinks.get(link.collectionId) ?? []
-    links.push(link.id)
-    actionLinks.set(link.collectionId, links)
+  const actionFilters = new Map<string, SQL[]>()
+  for (const schedule of schedules) {
+    const { link, shared } = schedule
+    const filters = actionFilters.get(link.collectionId) ?? []
+    filters.push(shared ? sql`${baseAlias}.id NOT IN (${reservedActionIds(schedule, calendar)})`
+      : sql`${baseAlias}.${column(link.id)} IS NULL`)
+    actionFilters.set(link.collectionId, filters)
   }
   const sources = [...catalog.values()].flatMap((collection) => {
     const id = collection.meta.id
-    const rows = eventRows(collection, catalog, calendar, scheduleByCollection.get(id), actionLinks.get(id) ?? [],
+    const rows = eventRows(collection, catalog, calendar, scheduleByCollection.get(id), actionFilters.get(id) ?? [],
       includeCompleted, ordinary.get(id))
     return rows ? [rows] : []
   })

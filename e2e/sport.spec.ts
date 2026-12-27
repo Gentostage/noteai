@@ -345,8 +345,11 @@ test('спорт через чат, восстановление связи и �
         await expect(sectionChange).toBeVisible()
         await expect(collectionChange).toBeVisible()
         await expect(outcome.locator('dt')).toHaveCount(5)
-        await outcome.getByRole('button', { name: `Ещё ${5 + widgets.length}`, exact: true }).click()
-        await expect(outcome.locator('dt')).toHaveCount(10 + widgets.length)
+        const total = 11 + widgets.length
+        await outcome.getByRole('button', { name: `Ещё ${total - 5}`, exact: true }).click()
+        await expect(outcome.locator('dt')).toHaveCount(total)
+        await expect(outcome.getByText('Настроил события в «Тренировки»', { exact: true })).toBeVisible()
+        await expect(outcome).toContainText('Дата «Дата» (автоматически)')
         await expect(outcome.getByText('Добавил столбец «Абонемент» в «Тренировки»', { exact: true })).toBeVisible()
         for (const widget of widgets) {
           await expect(outcome.getByText(`Добавил виджет «${widget.title}»`, { exact: true })).toBeVisible()

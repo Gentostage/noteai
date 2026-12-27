@@ -3,7 +3,9 @@ import { cashScenario } from './eval-cash'
 import { catScenario } from './eval-cat'
 import { chatScenarios } from './eval-chats'
 import { computedScenarios } from './eval-computed'
+import { deadlineTransferScenario } from './eval-deadline-transfers'
 import { dialogueScenarios } from './eval-dialogues'
+import { deadlineScenarios } from './eval-deadlines'
 import { eventScenarios } from './eval-events'
 import { eventDialogue } from './eval-event-dialogue'
 import { followupScenario } from './eval-event-followups'
@@ -23,7 +25,7 @@ import { widgetScenarios } from './eval-widgets'
 
 const cases = [
   ...eventScenarios, existingEventScenario, eventDialogue, followupScenario, missingDateScenario, ...homeScenarios, ...rulesScenarios, upcomingScenario, notesScenario,
-  ...plannerScenarios, ...formulaScenarios,
+  ...plannerScenarios, ...formulaScenarios, ...deadlineScenarios, deadlineTransferScenario,
   ...evaluationScenarios, ...dialogueScenarios, catScenario, cashScenario,
   ...computedScenarios, ...chatScenarios, chatExpenseScenario, ...widgetScenarios, widgetExpenseScenario, loanScenario, scopeRetryScenario,
 ]

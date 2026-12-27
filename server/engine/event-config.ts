@@ -7,6 +7,7 @@ import type { Tx } from '../db'
 import { collections, fields, widgets, type Field, type InferredEventRoles } from '../db/schema'
 import { dependency, getCollection, getField, listFields } from './catalog'
 import { EngineError } from './errors'
+import type { EventTable } from './obligation-query'
 import type { ChatAccess } from './scope'
 
 export function mapEventIds(spec: EventSpec, resolve: (id: string) => string) {
@@ -19,22 +20,38 @@ const roleTypes: Record<keyof InferredEventRoles, ReadonlyArray<Field['type']>> 
   labelFieldId: ['text', 'link', 'choice'],
 }
 
-export async function inferEventRoles(tx: Tx, collection: typeof collections.$inferSelect, event: EventSpec) {
+export async function inferEventRoles(tx: Tx, collection: typeof collections.$inferSelect, event: EventSpec, catalog?: Map<string, EventTable>) {
   const missing = (Object.keys(roleTypes) as (keyof InferredEventRoles)[]).filter(role => !event[role])
-  if (collection.event || event.parts || event.transfer || event.obligation || !missing.length) return
+  if (event.parts || event.transfer || !missing.length) return
+  const object = event.obligation?.objectFieldId
+  if (!object && (collection.event || event.obligation)) return
 
-  const active = await listFields(tx, collection.id)
+  const active = catalog ? [...catalog.get(collection.id)!.fields.values()] : await listFields(tx, collection.id)
   const hidden = hiddenPreviewFields({ collections: [collection], fields: active })
   const available = active.filter(field => !field.computed && !hidden.has(field.id))
   const targetIds = event.labelFieldId ? [] : available.flatMap(field => field.targetCollectionId ?? [])
   // Ссылка даёт читаемую подпись только при настроенном названии целевой записи.
-  const localTargets = targetIds.length ? await tx.select({ id: collections.id }).from(collections)
-    .where(and(inArray(collections.id, targetIds), eq(collections.sectionId, collection.sectionId), eq(collections.archived, false),
-      isNotNull(collections.titleFieldId))) : []
-  const local = new Set(localTargets.map(({ id }) => id))
+  const local = new Set<string>()
+  if (targetIds.length && catalog) {
+    for (const id of targetIds) {
+      const target = catalog.get(id)?.meta
+      if (target?.sectionId === collection.sectionId && target.titleFieldId) local.add(id)
+    }
+  }
+  else if (targetIds.length) {
+    const targets = await tx.select({ id: collections.id }).from(collections)
+      .where(and(inArray(collections.id, targetIds), eq(collections.sectionId, collection.sectionId), eq(collections.archived, false),
+        isNotNull(collections.titleFieldId)))
+    for (const { id } of targets) local.add(id)
+  }
   const candidates = available.filter(field => field.type !== 'link' || (field.targetCollectionId && local.has(field.targetCollectionId)))
   const inferred: InferredEventRoles = {}
   for (const role of missing) {
+    const known = collection.event?.[role] ?? (role === 'labelFieldId' ? object : undefined)
+    if (known) {
+      inferred[role] = known
+      continue
+    }
     const matches = candidates.filter(field => roleTypes[role].includes(field.type))
     if (matches.length === 1) inferred[role] = matches[0]!.id
   }
@@ -73,6 +90,11 @@ export async function validateEventSpec(tx: Tx, collectionId: string, spec: Even
   if (obligation) {
     if (!dateFieldId || !valueFieldId) invalid('Для обязательства задайте срок и целевую величину.')
     await local?.field(obligation.linkFieldId, 'linkFieldId')
+    if (obligation.objectFieldId) {
+      await target(obligation.objectFieldId, 'objectFieldId')
+      if (obligation.sourceFieldId) invalid('Для распределения из источника нужна прямая ссылка на срок. По общей ссылке записывайте действие один раз.')
+    }
+    else if (obligation.includePast !== undefined || obligation.start) invalid('Граница прошлых действий доступна только при общей ссылке на объект.')
     if (obligation.sourceFieldId) await local?.field(obligation.sourceFieldId, 'sourceFieldId')
     if (obligation.priorityFieldId) await local?.field(obligation.priorityFieldId, 'priorityFieldId')
     // Обе таблицы можно настраивать одним планом. Направление ссылки и

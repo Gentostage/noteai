@@ -526,7 +526,11 @@ test('первоначальный обзор финансов обновляе�
   await expectMoneyFits(usdCard, '350 $')
   await expect(spending.getByRole('listitem').filter({ hasText: 'Покупки' })).toContainText('−550 ₽')
   await expect(spending.getByRole('listitem').filter({ hasText: 'Поездки' })).toContainText('−15 $')
-  await expect(recent.getByRole('listitem')).toHaveCount(5)
+  await expect(recent.getByRole('listitem')).toHaveCount(3)
+  await expect(recent).not.toContainText('Остаток на карте')
+  await expect(recent).not.toContainText('Остаток в кошельке')
+  await expect(recent).toContainText('Покупка до сверки')
+  await expect(recent).toContainText('Дорожный сувенир')
   await expect(recent.getByRole('listitem').filter({ hasText: 'Овощи на рынке' })).toContainText('−550 ₽')
   for (const theme of themes) await screenshot(theme, 'overview-default', rubCard)
 

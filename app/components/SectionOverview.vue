@@ -121,7 +121,7 @@ function filterClick(event: MouseEvent) {
     <UAlert v-if="actionError" color="error" variant="soft" :description="actionError" class="mb-3" />
     <p aria-live="polite" class="sr-only">{{ notice }}</p>
     <div
-      v-if="items?.length" ref="grid" data-testid="widget-grid" class="widget-grid grid min-w-0 gap-3"
+      v-if="items?.length" ref="grid" data-testid="widget-grid" class="widget-grid min-w-0"
       @pointerdown="startPointer" @pointermove="movePointer" @pointerup="endPointer" @pointercancel="endPointer"
       @lostpointercapture="endPointer" @click.capture="filterClick"
     >
@@ -151,13 +151,21 @@ function filterClick(event: MouseEvent) {
 
 <style scoped>
 .section-overview { container-type: inline-size; }
-.widget-grid { grid-template-columns: minmax(0, 1fr); }
+.widget-grid {
+  --widget-grid-gap: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--widget-grid-gap);
+}
+.widget-grid > [data-widget-size] { flex: 1 1 var(--widget-card-basis, 100%); }
 .widget-drop-target { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+@container (min-width: 312px) {
+  .widget-grid > [data-widget-size="small"] { --widget-card-basis: calc((100% - var(--widget-grid-gap)) / 2); }
+}
 @container (min-width: 600px) {
-  .widget-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .widget-grid > [data-widget-size="small"] { grid-column: span 2; }
-  .widget-grid > [data-widget-size="medium"] { grid-column: span 3; }
-  .widget-grid > [data-widget-size="wide"] { grid-column: span 4; }
-  .widget-grid > [data-widget-size="full"] { grid-column: span 6; }
+  .widget-grid > [data-widget-size="small"] { --widget-card-basis: calc((100% - 2 * var(--widget-grid-gap)) / 3); }
+  /* Соседние средняя и широкая карточки могут занять один ряд. */
+  .widget-grid > [data-widget-size="medium"] { --widget-card-basis: calc((100% - var(--widget-grid-gap)) * 0.42); }
+  .widget-grid > [data-widget-size="wide"] { --widget-card-basis: calc((100% - var(--widget-grid-gap)) * 0.58); }
 }
 </style>

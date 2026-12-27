@@ -45,6 +45,10 @@ async function seedOverview(pool: Pool) {
         $date: today(timeZone).toString(), $value: { amount, currency: 'RUB' },
       },
     })),
+    { op: 'createRecord', collectionId: '$events', values: {
+      $description: 'Предстоящая операция', $date: today(timeZone).add({ days: 2 }).toString(),
+      $value: { amount: '45.80', currency: 'RUB' },
+    } },
   ], context(pool))
   const [card] = await listWidgets({ pool, sectionId: refs.finance! })
   await changeWidgets([{
@@ -104,10 +108,14 @@ test('обзор с пустыми описаниями и служебными 
   const expenses = widgets.filter({ hasText: 'Уменьшения за месяц · Категория' })
   const recent = widgets.filter({ hasText: 'Последние записи · Операции' })
   for (const name of ['Кредиты', 'Кафе']) await expect(expenses).toContainText(name)
-  for (const name of ['Перевод между счетами', 'Обмен валют', 'Начальный остаток']) {
+  for (const name of ['Перевод между счетами', 'Обмен валют']) {
     await expect(expenses).not.toContainText(name)
     await expect(recent).toContainText(name)
   }
+  await expect(expenses).not.toContainText('Начальный остаток')
+  await expect(recent).not.toContainText('Начальный остаток')
+  await expect(recent).not.toContainText('Предстоящая операция')
+  await expect(recent.getByRole('listitem')).toHaveCount(4)
   await expect(recent).toContainText('Завтрак у парка')
   await expect(recent).toContainText('Кредиты')
   await expect(recent).not.toContainText('—')

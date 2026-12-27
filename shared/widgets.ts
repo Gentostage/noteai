@@ -44,7 +44,7 @@ export type WidgetMeta = WidgetLayout & {
   bindings: Record<string, WidgetBinding>
   automatic?: boolean
 }
-export type WidgetSource = Pick<Query, 'collectionId' | 'filters' | 'sinceLast' | 'recordIds' | 'excludeMarked' | 'timeline' | 'movements'>
+export type WidgetSource = Pick<Query, 'collectionId' | 'filters' | 'sinceLast' | 'recordIds' | 'excludeMarked' | 'excludeMarkers' | 'timeline' | 'movements'>
 export type WidgetView = WidgetMeta & {
   listLabels?: Record<string, string>
   listDirections?: Record<string, string>

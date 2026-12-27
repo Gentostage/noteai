@@ -14,7 +14,7 @@ import { readRequests, type RequestUsage } from './eval-usage'
 
 type CheckCode = 'ABORTED' | 'TIMEOUT' | 'TURN_FAILED' | 'READ_ONLY_WRITE' | 'STEP_SEQUENCE' | 'JOURNAL_MISMATCH'
   | 'CHAT_MISMATCH'
-const transcriptTools = new Set(['describeCatalog', 'runQuery', 'applyPlan', 'undo', 'listCharts', 'saveChart', 'readRecipe',
+const transcriptTools = new Set(['describeCatalog', 'runQuery', 'upcoming', 'applyPlan', 'undo', 'listCharts', 'saveChart', 'readRecipe',
   'removeChart', 'calculate', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
   'confirmProposal', 'describeWidgets', 'changeWidgets', 'findEntries', 'readEntry', 'changeEntries'])
 

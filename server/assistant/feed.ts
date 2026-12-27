@@ -20,7 +20,7 @@ const page = z.strictObject({
 const labels: Record<string, string> = {
   describeWidgets: 'Проверил обзор', changeWidgets: 'Настроил обзор',
   describeCatalog: 'Проверил структуру разделов', runQuery: 'Проверил данные', calculate: 'Выполнил расчёт',
-  readRecipe: 'Проверил команды',
+  readRecipe: 'Проверил команды', upcoming: 'Проверил ближайшие сроки',
   applyPlan: 'Сохранил изменения', undo: 'Отменил изменения', saveChart: 'Сохранил график',
   removeChart: 'Убрал график', listCharts: 'Проверил графики', suggestRule: 'Проверил предложение',
   searchNotes: 'Проверил память', readNote: 'Прочитал запись в памяти', saveNote: 'Сохранил запись в памяти',

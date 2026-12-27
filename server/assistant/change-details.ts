@@ -136,6 +136,7 @@ function eventFields(event: EventSpec, history: History, inferred: string[] = []
     valueFieldId && role(obligation ? 'Норма' : 'Величина', valueFieldId),
     labelFieldId && role('Подпись', labelFieldId),
     obligation && `Связь с исполнением «${name(obligation.linkFieldId)}»`,
+    obligation?.objectFieldId && `По срокам для «${name(obligation.objectFieldId)}» · ${obligation.includePast ? 'включая прошлые действия' : 'с момента подключения'}`,
     obligation?.priorityFieldId && `Приоритет «${name(obligation.priorityFieldId)}»`,
     obligation?.sourceFieldId && `Источник выделения «${name(obligation.sourceFieldId)}»`,
     obligation?.direction && (obligation.direction === 'negative' ? 'Отрицательные величины исполнения' : 'Положительные величины исполнения'),

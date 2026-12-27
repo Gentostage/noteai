@@ -31,7 +31,7 @@ function dependencies(parentId: string | null, snapshot: Snapshot, ids: Set<stri
     const { dateFieldId, valueFieldId, labelFieldId, transfer, parts, obligation } = snapshot.event
     const fields = [dateFieldId, valueFieldId, labelFieldId, ...Object.values(transfer ?? {}), ...(parts?.fieldIds ?? []),
       parts?.requiredWhenFieldId, parts?.estimate?.flagFieldId, parts?.estimate?.baseFieldId, parts?.estimate?.rateFieldId,
-      obligation?.linkFieldId, obligation?.priorityFieldId, obligation?.sourceFieldId]
+      obligation?.linkFieldId, obligation?.objectFieldId, obligation?.priorityFieldId, obligation?.sourceFieldId]
     for (const id of fields) if (id) ids.add(id)
   }
   if ('collectionId' in snapshot) ids.add(snapshot.collectionId)

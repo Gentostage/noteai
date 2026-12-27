@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { TimeBoundary, EventSpec } from '../../../shared/events'
 import type { Tx } from '../../db'
+import type { Field } from '../../db/schema'
 import type { readCatalog } from '../catalog'
 import type { EventTable } from '../obligation-query'
 import { EngineError } from '../errors'
@@ -22,15 +23,15 @@ export function throughNow(type: string, calendar: QueryCalendar) {
   return type === 'date' ? sql`(${instant} AT TIME ZONE ${calendar.timeZone})::date` : instant
 }
 
-export function registerClock(calendar: QueryCalendar, collectionId: string, dateId: string, type: string) {
+export function registerClock(calendar: QueryCalendar, collectionId: string, dateId: string, type: string, key = collectionId) {
   const bound = throughNow(type, calendar)
   const obligation = calendar.page?.tables.get(collectionId)?.meta.event?.obligation
-  if (!calendar.before && !calendar.clocks.has(collectionId)) {
+  if (!calendar.before && !calendar.clocks.has(key)) {
     const next = type === 'datetime'
       ? sql`SELECT min(${column(dateId)}) ${obligation ? sql`+ interval '1 millisecond'` : sql``} AS instant FROM ${table(collectionId)}
             WHERE NOT deleted AND ${column(dateId)} ${obligation ? sql`>=` : sql`>`} ${bound}`
       : sql`SELECT NULL::timestamptz AS instant`
-    calendar.clocks.set(collectionId, next)
+    calendar.clocks.set(key, next)
   }
 }
 
@@ -101,20 +102,16 @@ export function incomingValue(value: SQL, received: SQL, loss: SQL) {
   return sql`coalesce(${received}, -${value}::numeric - ${loss})`
 }
 
-// Стороны существуют только в запросе свода. Сама запись, её версия и дата остаются одними.
-export async function movementJoin(query: RowQuery, event: EventSpec | null, source: QuerySource) {
-  if (!query.movements) return { join: sql``, measures: false }
-  if (!event?.transfer || !event.valueFieldId) {
-    throw new EngineError('VALIDATION', 'Для двух направлений сначала настройте перемещения в исходной таблице.')
-  }
-  const { fromFieldId, toFieldId, receivedFieldId, lossFieldId, unitFieldId } = event.transfer
-  const { metadata } = await source.resolve({ fieldId: event.valueFieldId })
+// Свод и исполнение срока берут одни и те же величины и единицы обеих сторон.
+export function movementSides(
+  transfer: NonNullable<EventSpec['transfer']>, metadata: Field, units: Field['unit'], ownerId?: string,
+) {
+  const { fromFieldId, toFieldId, receivedFieldId, lossFieldId, unitFieldId } = transfer
   const value = sql`${baseAlias}.${column(metadata.id)}`
   const from = sql`${baseAlias}.${column(fromFieldId)}`
   const to = sql`${baseAlias}.${column(toFieldId)}`
   const loss = lossFieldId ? sql`coalesce(${baseAlias}.${column(lossFieldId)}, 0)` : sql`0`
   const received = receivedFieldId ? sql`${baseAlias}.${column(receivedFieldId)}` : sql`NULL`
-  const units = receivedFieldId ? (await source.resolve({ fieldId: receivedFieldId })).metadata.unit : metadata.unit
   const measures = metadata.type !== 'money' && (!!unitFieldId || metadata.unit !== units)
   let joins = sql``
   let unit = metadata.type === 'money' ? sql`${baseAlias}.${currencyColumn(metadata.id)}` : sql`${metadata.unit}::text`
@@ -122,19 +119,32 @@ export async function movementJoin(query: RowQuery, event: EventSpec | null, sou
     ? receivedFieldId ? sql`coalesce(${baseAlias}.${currencyColumn(receivedFieldId)}, ${unit})` : unit
     : sql`${units}::text`
   if (measures && unitFieldId) {
-    const target = table((await source.resolve({ fieldId: fromFieldId })).metadata.targetCollectionId!)
+    const target = table(ownerId!)
     joins = sql`LEFT JOIN ${target} src ON src.id = ${from} LEFT JOIN ${target} dst ON dst.id = ${to}`
     unit = sql`src.${column(unitFieldId)}`
     otherUnit = sql`dst.${column(unitFieldId)}`
   }
+  const rows = sql`
+    SELECT ${from} AS owner_id, ${value} AS amount, ${unit} AS unit
+    UNION ALL SELECT ${to}, ${incomingValue(value, received, loss)}, ${otherUnit}
+    WHERE ${to} IS NOT NULL`
+  return { joins, rows, measures }
+}
+
+export async function movementJoin(query: RowQuery, event: EventSpec | null, source: QuerySource) {
+  if (!query.movements) return { join: sql``, measures: false }
+  if (!event?.transfer || !event.valueFieldId) {
+    throw new EngineError('VALIDATION', 'Для двух направлений сначала настройте перемещения в исходной таблице.')
+  }
+  const { fromFieldId, receivedFieldId, unitFieldId } = event.transfer
+  const { metadata } = await source.resolve({ fieldId: event.valueFieldId })
+  const units = receivedFieldId ? (await source.resolve({ fieldId: receivedFieldId })).metadata.unit : metadata.unit
+  const ownerId = unitFieldId && metadata.type !== 'money'
+    ? (await source.resolve({ fieldId: fromFieldId })).metadata.targetCollectionId! : undefined
   if (query.aggregates.some(agg => agg.op !== 'sum' || !('field' in agg)
     || agg.field.fieldId !== metadata.id || agg.field.via)) {
     throw new EngineError('INVALID_AGGREGATE', 'В двух направлениях суммируйте только основную величину события.')
   }
-  const join = sql`${joins} CROSS JOIN LATERAL (
-    SELECT ${from} AS owner_id, ${value} AS amount, ${unit} AS unit
-    UNION ALL SELECT ${to}, ${incomingValue(value, received, loss)}, ${otherUnit}
-    WHERE ${to} IS NOT NULL
-  ) AS sides`
-  return { join, measures }
+  const { joins, rows, measures } = movementSides(event.transfer, metadata, units, ownerId)
+  return { join: sql`${joins} CROSS JOIN LATERAL (${rows}) AS sides`, measures }
 }

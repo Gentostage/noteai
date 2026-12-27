@@ -12,6 +12,7 @@ import { computedQuery } from './query/computed'
 import { ChatAccess, isScopeViolation } from './scope'
 import { checkWidgetBlocks } from './widget-data/blocks'
 import { fillListLabels } from './widget-data/list-labels'
+import { recentListQuery } from './widget-data/recent'
 
 type Calendar = Parameters<typeof executeQuery>[2]
 type ValidationMode = boolean | 'restore'
@@ -20,9 +21,10 @@ type RecordBinding = Extract<WidgetBinding, { kind: 'record' }>
 type QuerySlot = { view: WidgetView, name: string, key?: string }
 type RecordSlot = { view: WidgetView, name: string, binding: RecordBinding, access: ChatAccess }
 
-function querySource({ collectionId, filters, sinceLast, recordIds, excludeMarked, timeline, movements }: WidgetSource): WidgetSource {
+function querySource({ collectionId, filters, sinceLast, recordIds, excludeMarked, excludeMarkers, timeline, movements }: WidgetSource): WidgetSource {
   return { collectionId, filters, ...(sinceLast && { sinceLast }), ...(recordIds && { recordIds }),
-    ...(timeline && { timeline }), ...(movements !== undefined && { movements }), ...(excludeMarked !== undefined && { excludeMarked }) }
+    ...(timeline && { timeline }), ...(movements !== undefined && { movements }),
+    ...(excludeMarked !== undefined && { excludeMarked }), ...(excludeMarkers !== undefined && { excludeMarkers }) }
 }
 
 function recordSource(binding: RecordBinding, fields: Map<string, Field>): WidgetSource {
@@ -127,6 +129,7 @@ export async function resolveWidgetData(
   const localAccess = new Map<string, ChatAccess>()
   const records = new Map<string, RecordSlot[]>()
   const queries = new Map<string, { query: Query, access: ChatAccess, slots: QuerySlot[] }>()
+  const eventDates = new Map<string, string | undefined>()
   function ownerChartSlot(view: WidgetView) {
     // Только пользователь может просматривать и восстанавливать уже сохранённые
     // графики с внешним источником. Новые привязки проверяем в границах раздела.
@@ -139,7 +142,9 @@ export async function resolveWidgetData(
       if (calendar.page) local.preload(calendar.page.catalog)
       localAccess.set(view.sectionId, local)
     }
-    const datasetSlots = new Set(widgetBlocks(view.root)
+    const blocks = widgetBlocks(view.root)
+    const listSlots = new Set(blocks.filter(block => block.kind === 'list').map(block => block.slot))
+    const datasetSlots = new Set(blocks
       .filter(block => block.kind === 'list' || block.kind === 'sparkline' || block.kind === 'chart')
       .map(block => block.slot))
     for (const [name, binding] of Object.entries(view.bindings)) {
@@ -156,7 +161,8 @@ export async function resolveWidgetData(
       }
       try {
         // На Главной всё дерево уже разобрано widgetDefinitionSchema вместе с запросами.
-        const query = calendar.page ? binding.query : parse(querySchema, binding.query)
+        const saved = calendar.page ? binding.query : parse(querySchema, binding.query)
+        const query = !validate && listSlots.has(name) ? await recentListQuery(tx, saved, calendar, local, eventDates) : saved
         const key = `${view.sectionId}/${JSON.stringify(query)}`
         const item = queries.get(key) ?? { query, access: local, slots: [] as QuerySlot[] }
         item.slots.push({ view, name, key: binding.key })

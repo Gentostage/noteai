@@ -4,6 +4,7 @@ import type { Command } from '#shared/commands'
 import type { FieldValue } from '#shared/fields'
 import { formatCell } from '#shared/format'
 import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow } from '#shared/model'
+import type { TableFilter } from '#shared/query'
 import { selectRecordLabels, transferLabel } from '#shared/record-labels'
 import type { WidgetSource } from '#shared/widgets'
 import { RequestError } from '~/composables/useNoteApi'
@@ -25,11 +26,22 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [], clearSource: [] }>()
 const api = useNoteApi()
 const formId = useId()
+const filterId = useId()
+const filterOpen = ref(false)
+const searchInput = useTemplateRef('searchInput')
+const search = ref('')
+const from = ref('')
+const to = ref('')
+const searchText = computed(() => search.value.trim())
+const recordsRoot = useTemplateRef('recordsRoot')
+const tableWidth = ref(Infinity)
+const measureCell = shallowRef<(value: string) => number>()
 const desktopQuery = import.meta.client ? window.matchMedia('(min-width: 768px)') : undefined
 const desktop = ref(desktopQuery?.matches ?? false)
 const pageSize = 30
 const tableFieldLimit = 5
 const rows = shallowRef<RecordRow[]>([])
+const totals = shallowRef<QueryResult['totals']>()
 const plannedIds = shallowRef(new Set<string>())
 const hasLoaded = ref(false)
 const hasMore = ref(false)
@@ -49,19 +61,69 @@ const linkedTitles = computed(() => {
 const usefulFields = computed(() => previewFields(visibleFields.value, rows.value, props.collection.titleFieldId))
 const event = computed(() => props.collection.event)
 const eventDateFieldId = computed(() => event.value?.dateFieldId)
+const tableFilter = computed<TableFilter | undefined>(() => {
+  const text = searchText.value
+  const dates = eventDateFieldId.value
+    ? { ...(from.value && { from: from.value }), ...(to.value && { to: to.value }) }
+    : {}
+  if (text || dates.from || dates.to) return { ...(text && { text }), ...dates }
+  return undefined
+})
+const filterActive = computed(() => !!tableFilter.value)
+const filterError = computed(() => {
+  const { from, to } = tableFilter.value ?? {}
+  if ([from, to].some(date => date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-')))) {
+    return 'Введите дату с годом от 1 до 9999.'
+  }
+  if (from && to && from > to) return 'Конец периода раньше начала.'
+  return ''
+})
+const recordForms = new Intl.PluralRules('ru-RU')
+const totalLabel = computed(() => {
+  const count = totals.value?.count ?? 0
+  const form = recordForms.select(count)
+  return `${formatCell(count, { type: 'integer' })} ${form === 'one' ? 'запись' : form === 'few' ? 'записи' : 'записей'}`
+})
+const totalSums = computed(() => {
+  const names = new Map(props.fields.map(field => [field.id, field.name]))
+  return (totals.value?.sums ?? []).map(({ amount, fieldId, currency, unit }) => ({
+    key: JSON.stringify([fieldId, currency, unit]),
+    name: names.get(fieldId),
+    value: currency ? formatCell({ amount, currency }, { type: 'money' }) : formatCell(amount, { type: 'decimal', unit }),
+  }))
+})
 const directions = computed(() => new Map(rows.value.flatMap((row) => {
   const direction = transferLabel(row, event.value?.transfer)
   return direction ? [[row.id, direction] as const] : []
 })))
 const visibleTableFields = computed(() => tablePreviewFields(usefulFields.value,
   tableFieldLimit - computedFields.value.length, event.value, directions.value.size > 0))
-const tableFields = computed(() => [...visibleTableFields.value, ...computedFields.value])
+const tableFields = computed(() => {
+  const fields = [...visibleTableFields.value, ...computedFields.value]
+  const date = eventDateFieldId.value ?? fields.find(isDateField)?.id
+  const value = event.value?.valueFieldId ?? fields.find(isNumericField)?.id
+  const preferred = new Set([date, value, event.value?.labelFieldId, event.value?.transfer?.fromFieldId])
+  const first = visibleTableFields.value[0]
+  const widths = new Map(fields.map(field => [field.id, minimumColumnWidth(field, field === first)]))
+  const capacity = tableWidth.value
+  const chosen = new Set<string>()
+  // Если все вводимые поля скрыты, в первом столбце остаётся кнопка «Запись».
+  let used = visibleTableFields.value.some(field => widths.get(field.id)! <= capacity) ? 0 : 88
+  const priority = (field: FieldMeta) => field === first ? 3 : field.id === date || field.id === value ? 2 : preferred.has(field.id) ? 1 : 0
+  for (const field of [...fields].sort((a, b) => priority(b) - priority(a))) {
+    const width = widths.get(field.id)!
+    if (used + width > capacity) continue
+    chosen.add(field.id)
+    used += width
+  }
+  return fields.filter(field => chosen.has(field.id))
+})
 const cards = computed(() => {
-  const labelById = event.value ? selectRecordLabels(rows.value, visibleFields.value, props.collection.titleFieldId, event.value.labelFieldId) : undefined
   const mobileFields = mobilePreviewFields(usefulFields.value, rows.value)
+  const labelById = event.value ? selectRecordLabels(rows.value, mobileFields, props.collection.titleFieldId, event.value.labelFieldId) : undefined
   return rows.value.map((row) => {
     const text = directions.value.get(row.id) ?? labelById?.get(row.id)?.text
-    const { title, facts } = event.value ? eventRecordPreview(row, usefulFields.value, event.value, !!text)
+    const { title, facts } = event.value ? eventRecordPreview(row, mobileFields, event.value, !!text)
       : mobileRecordPreview(row, mobileFields, props.collection.titleFieldId)
     const formattedFacts = facts.map(field => ({
       id: field.id, value: display(row, field), type: field.type, planned: isPlannedDate(row, field.id),
@@ -84,13 +146,13 @@ const initialSort: Sort = { key: 'createdAt', direction: 'desc' }
 const sort = shallowRef<Sort>(initialSort)
 const tableSorting = computed(() => [{ id: sort.value.key, desc: sort.value.direction === 'desc' }])
 const columns = computed<TableColumn<RecordRow>[]>(() => [
-  ...(visibleTableFields.value.length ? [] : [{ id: 'record', header: 'Запись' }]),
+  ...(tableFields.value.some(field => !field.computed) ? [] : [{ id: 'record', header: 'Запись' }]),
   ...tableFields.value.map(field => ({
     id: field.id,
     header: field.name,
     enableSorting: !field.computed,
     accessorFn: (row: RecordRow) => row[field.id],
-    meta: field.computed ? { class: { td: 'text-end tabular-nums' } } : undefined,
+    meta: { class: { td: isNumericField(field) ? 'max-w-none text-end tabular-nums' : isDateField(field) ? 'max-w-none' : undefined } },
   })),
 ])
 const emptyExample = computed(() => {
@@ -103,6 +165,9 @@ const emptyExample = computed(() => {
 
 let rowRequest: AbortController | undefined
 let openRequest: AbortController | undefined
+let tableObserver: ResizeObserver | undefined
+let filterTimer: ReturnType<typeof setTimeout> | undefined
+let filterOpener: HTMLElement | undefined
 let nextOffset = 0
 let refreshAt = Infinity
 const scheduleRows = useTimeBoundary(refresh)
@@ -125,6 +190,31 @@ function displayTableCell(row: RecordRow, field: FieldMeta) {
   return direction ?? display(row, field)
 }
 
+function isDateField(field: FieldMeta) {
+  return field.type === 'date' || field.type === 'datetime'
+}
+
+function isNumericField(field: FieldMeta) {
+  return field.type === 'money' || field.type === 'decimal' || field.type === 'integer'
+}
+
+function isSingleLineValue(row: RecordRow, field: FieldMeta) {
+  const value = row[field.id]
+  return (isDateField(field) || isNumericField(field)) && !(value && typeof value === 'object' && 'error' in value)
+}
+
+function minimumColumnWidth(field: FieldMeta, first: boolean) {
+  if (!isDateField(field) && !isNumericField(field)) return first || field.type === 'boolean' ? 76 : 108
+  let width = 84
+  for (const row of rows.value) {
+    if (!isSingleLineValue(row, field)) continue
+    const text = displayTableCell(row, field)
+    const textWidth = measureCell.value?.(text) ?? text.length * 8
+    width = Math.max(width, textWidth + 26 + (isPlannedDate(row, field.id) ? 20 : 0))
+  }
+  return width
+}
+
 function recordTitle(row: RecordRow) {
   const title = usefulFields.value.find(field => hasRecordValue(row[field.id]))
   return directions.value.get(row.id) ?? (title ? display(row, title) : 'Запись')
@@ -140,7 +230,9 @@ function isRecord(row: QueryResult['rows'][number]): row is RecordRow {
 
 async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
   const append = mode === 'append'
-  if (append && loading.value) return
+  if (filterError.value || (append && loading.value)) return
+  clearTimeout(filterTimer)
+  filterTimer = undefined
   rowRequest?.abort()
   const controller = new AbortController()
   rowRequest = controller
@@ -151,22 +243,25 @@ async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
   const select = selection.value
   const collectionId = props.collection.id
   const source = props.widgetSource?.query
+  const filter = tableFilter.value
   const orderBy = [sort.value]
   try {
     const fetched: RecordRow[] = []
     const fetchedPlans = new Set<string>()
+    let fetchedTotals: QueryResult['totals']
     let deadline = append ? refreshAt : Infinity
     while (fetched.length <= wanted) {
       const limit = Math.min(1000, wanted + 1 - fetched.length)
       const response = await api<QueryResult>('/query', {
         method: 'POST', signal: controller.signal,
         body: {
-          ...source, collectionId, select, orderBy, offset: offset + fetched.length, limit,
+          ...source, ...(filter && { tableFilter: filter }), collectionId, select, orderBy, offset: offset + fetched.length, limit,
         },
       })
       if (controller.signal.aborted) return
       if (!response.rows.every(isRecord)) throw new Error('Не удалось прочитать записи.')
       fetched.push(...response.rows)
+      fetchedTotals = response.totals
       for (const id of response.plannedIds ?? []) fetchedPlans.add(id)
       deadline = Math.min(deadline, timeBoundary(response))
       if (response.rows.length < limit) break
@@ -179,6 +274,7 @@ async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
       else visiblePlans.delete(row.id)
     }
     rows.value = [...new Map([...existing, ...page].map(row => [row.id, row])).values()]
+    totals.value = fetchedTotals
     plannedIds.value = visiblePlans
     nextOffset = offset + page.length
     hasMore.value = fetched.length > wanted
@@ -195,7 +291,7 @@ async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
 }
 
 function refresh() {
-  void loadRows()
+  if (filterTimer === undefined) void loadRows()
 }
 
 function changeSort(key: string, direction: Sort['direction']) {
@@ -207,7 +303,26 @@ function changeSort(key: string, direction: Sort['direction']) {
 
 function openAdd(event: Event) { openDialog(event) }
 
-defineExpose({ changeSort, openAdd })
+function closeFilter() {
+  filterOpen.value = false
+  filterOpener?.focus()
+}
+
+function toggleFilter(event: Event) {
+  if (filterOpen.value) return closeFilter()
+  filterOpen.value = true
+  if (event.currentTarget instanceof HTMLElement) filterOpener = event.currentTarget
+  void nextTick(() => searchInput.value?.inputRef?.focus())
+}
+
+function clearFilter() {
+  search.value = ''
+  from.value = ''
+  to.value = ''
+  searchInput.value?.inputRef?.focus()
+}
+
+defineExpose({ changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
 
 function toggleSort(key: string) {
   changeSort(key, sort.value.key === key && sort.value.direction === 'asc' ? 'desc' : 'asc')
@@ -342,41 +457,78 @@ function resize(event: MediaQueryListEvent) {
 }
 
 desktopQuery?.addEventListener('change', resize)
+onMounted(() => {
+  const root = recordsRoot.value
+  if (!root) return
+  const sizeTable = () => { tableWidth.value = root.clientWidth }
+  tableObserver = new ResizeObserver(sizeTable)
+  tableObserver.observe(root)
+  sizeTable()
+  const context = document.createElement('canvas').getContext('2d')
+  if (!context) return
+  void document.fonts.ready.then(() => {
+    if (disposed) return
+    const style = getComputedStyle(root)
+    context.font = `${style.fontSize} ${style.fontFamily}`
+    measureCell.value = value => Math.ceil(context.measureText(value.replace(/\d/g, '0')).width)
+  })
+})
 onScopeDispose(() => {
   disposed = true
   desktopQuery?.removeEventListener('change', resize)
+  tableObserver?.disconnect()
+  clearTimeout(filterTimer)
   rowRequest?.abort()
   openRequest?.abort()
 })
 
+watch([() => props.collection.id, eventDateFieldId], ([collectionId], [priorId]) => {
+  if (collectionId !== priorId) {
+    search.value = ''
+    filterOpen.value = false
+    filterOpener = undefined
+  }
+  from.value = ''
+  to.value = ''
+}, { flush: 'sync' })
+
 watch([
   () => props.collection.id, () => props.widgetSource, () => props.revision, () => props.catalog.schemaVersion, () => props.timeZone,
-], ([collectionId, source], [priorId, priorSource]) => {
+  searchText, from, to,
+], ([collectionId, source, , , , text, start, end], [priorId, priorSource, , , , priorText, priorStart, priorEnd]) => {
   if (collectionId !== priorId) {
-    rows.value = []
-    plannedIds.value = new Set()
-    nextOffset = 0
-    hasMore.value = false
-    hasLoaded.value = false
     sort.value = initialSort
     closeDialog()
   }
   else if (sort.value.key !== 'createdAt' && !storedFields.value.some(field => field.id === sort.value.key)) {
     sort.value = initialSort
   }
-  if (collectionId !== priorId || source !== priorSource) {
-    refreshAt = Infinity
-    scheduleRows()
-    void loadRows('first-page')
-  }
-  else refresh()
+  const sourceChanged = collectionId !== priorId || source !== priorSource
+  const datesChanged = start !== priorStart || end !== priorEnd
+  if (!sourceChanged && !datesChanged && text === priorText) return refresh()
+  rowRequest?.abort()
+  clearTimeout(filterTimer)
+  filterTimer = undefined
+  rows.value = []
+  totals.value = undefined
+  plannedIds.value = new Set()
+  nextOffset = 0
+  hasMore.value = false
+  hasLoaded.value = false
+  loading.value = undefined
+  loadError.value = ''
+  refreshAt = Infinity
+  scheduleRows()
+  if (filterError.value) return
+  if (sourceChanged || datesChanged || !text) void loadRows('first-page')
+  else filterTimer = setTimeout(() => { void loadRows('first-page') }, 250)
 }, { immediate: true })
 
 watch([() => props.requestedRecordId, () => props.collection.id], () => { void openRequestedRecord() }, { immediate: true })
 </script>
 
 <template>
-  <section class="min-w-0 space-y-3" data-testid="records" aria-label="Записи">
+  <section ref="recordsRoot" class="min-w-0 space-y-3 text-sm" data-testid="records" aria-label="Записи">
     <div v-if="widgetSource" data-testid="widget-filters" class="flex min-w-0 flex-wrap items-center justify-between gap-x-3">
       <p class="min-w-0 text-sm wrap-anywhere text-muted">Фильтры виджета «{{ widgetSource.title }}»</p>
       <UButton
@@ -384,6 +536,37 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
         @click="emit('clearSource')"
       />
     </div>
+
+    <div v-if="filterOpen" :id="filterId" @keydown.esc.stop.prevent="closeFilter">
+      <div class="flex flex-wrap gap-2">
+        <UInput
+          ref="searchInput" v-model="search" type="search" icon="i-lucide-search" placeholder="Поиск по тексту и связям"
+          aria-label="Поиск по тексту и связям" class="min-w-0 grow basis-44"
+          :ui="{ base: ['min-h-11 w-full [&::-webkit-search-cancel-button]:hidden', filterActive && 'pe-11'], trailing: 'end-0 pe-0' }"
+        >
+          <template v-if="filterActive" #trailing>
+            <UButton
+              type="button" icon="i-lucide-x" aria-label="Сбросить отбор" title="Сбросить отбор"
+              color="neutral" variant="ghost" class="size-11 justify-center" @click="clearFilter"
+            />
+          </template>
+        </UInput>
+        <div
+          v-if="eventDateFieldId" role="group" aria-label="Период"
+          class="flex min-w-0 grow basis-80 gap-2"
+        >
+          <TableFilterDate
+            v-model="from" label="Дата начала периода" prefix="С" :time-zone="timeZone"
+            :aria-invalid="!!filterError" :aria-describedby="filterError ? `${filterId}-error` : undefined"
+          />
+          <TableFilterDate
+            v-model="to" label="Дата конца периода" prefix="По" :time-zone="timeZone"
+            :aria-invalid="!!filterError" :aria-describedby="filterError ? `${filterId}-error` : undefined"
+          />
+        </div>
+      </div>
+    </div>
+    <p v-if="filterError" :id="`${filterId}-error`" class="text-sm text-error" role="alert">{{ filterError }}</p>
 
     <UAlert
       v-if="openError" title="Не удалось открыть запись" :description="openError" color="error" variant="soft"
@@ -400,13 +583,13 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
       :actions="[{ label: 'Повторить', color: 'error', variant: 'ghost', class: 'min-h-11', onClick: refresh }]"
     />
 
-    <div v-if="!hasLoaded && !loadError" class="space-y-2" role="status" aria-label="Загрузка записей">
+    <div v-if="!hasLoaded && !loadError && !filterError" class="space-y-2" role="status" aria-label="Загрузка записей">
       <USkeleton class="h-12 w-full rounded-[14px]" />
       <USkeleton class="h-12 w-full rounded-[14px]" />
     </div>
 
     <p v-else-if="hasLoaded && !rows.length" class="py-4 text-sm text-muted">
-      {{ widgetSource ? 'По фильтрам виджета записей нет.' : emptyExample }}
+      {{ filterActive ? 'По этому отбору записей нет.' : widgetSource ? 'По фильтрам виджета записей нет.' : emptyExample }}
     </p>
 
     <UTable
@@ -418,7 +601,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
       :get-row-id="row => row.id"
       :caption="`Записи: ${collection.name}`"
       :meta="{ class: { tr: 'cursor-pointer' } }"
-      :ui="{ th: 'px-1 py-1', td: 'max-w-72 px-3 py-1 text-default whitespace-normal wrap-anywhere' }"
+      :ui="{ th: 'px-1 py-1 whitespace-normal', td: 'max-w-72 px-3 py-1 text-default whitespace-normal wrap-anywhere' }"
       class="w-full min-w-0 max-w-full"
       @select="(event, row) => openDialog(event, row.original)"
     >
@@ -428,13 +611,15 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
         </span>
         <UButton
           v-else
-          :label="field.name"
           :trailing-icon="sort.key === field.id ? sort.direction === 'asc' ? 'i-lucide-arrow-up' : 'i-lucide-arrow-down' : undefined"
           :aria-pressed="sort.key === field.id"
-          color="neutral" variant="ghost" class="min-h-11 min-w-11 px-2 font-semibold whitespace-nowrap"
-          :ui="{ trailingIcon: 'size-3.5 text-muted' }"
+          :title="field.name"
+          color="neutral" variant="ghost" class="min-h-11 min-w-11 px-2 text-start font-semibold whitespace-normal"
+          :ui="{ trailingIcon: 'size-3.5 shrink-0 text-muted' }"
           @click="toggleSort(field.id)"
-        />
+        >
+          <span class="line-clamp-2 min-w-0 max-w-48 wrap-anywhere">{{ field.name }}</span>
+        </UButton>
       </template>
       <template v-for="(field, index) in tableFields" :key="field.id" #[`${field.id}-cell`]="{ row }">
         <UButton
@@ -446,15 +631,18 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
           color="neutral"
           variant="link"
           class="min-h-11 min-w-11 p-0 text-start text-default"
+          :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'whitespace-normal wrap-anywhere'"
           @click="openDialog($event, row.original)"
         >
-          {{ hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '—' }}
+          <span :class="{ 'line-clamp-2': !isSingleLineValue(row.original, field) }">
+            {{ hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '—' }}
+          </span>
           <PlannedMark v-if="isPlannedDate(row.original, field.id)" />
         </UButton>
-        <template v-else>
+        <span v-else :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'line-clamp-2'">
           {{ field.computed || hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '' }}
           <PlannedMark v-if="isPlannedDate(row.original, field.id)" class="ms-1" />
-        </template>
+        </span>
       </template>
       <template #record-cell="{ row }">
         <UButton
@@ -521,6 +709,21 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
         :loading="loading === 'append'" :disabled="loading === 'replace' || !!loadError"
         class="min-h-11" @click="loadRows('append')"
       />
+    </div>
+
+    <div
+      v-if="filterActive && totals" role="status" data-testid="table-filter-totals"
+      class="flex min-w-0 items-baseline gap-3 border-t border-default pt-2 whitespace-nowrap"
+    >
+      <span class="shrink-0 text-muted">{{ totalLabel }}</span>
+      <div
+        v-if="totalSums.length" tabindex="0" role="group" aria-label="Суммы по полям"
+        class="ms-auto flex min-w-0 gap-4 overflow-x-auto overscroll-x-contain tabular-nums"
+      >
+        <span v-for="sum in totalSums" :key="sum.key" class="shrink-0">
+          <span v-if="sum.name" class="text-muted">{{ sum.name }}&nbsp;</span>{{ sum.value }}
+        </span>
+      </div>
     </div>
 
     <UModal

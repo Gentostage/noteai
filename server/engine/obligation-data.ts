@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import type { Tx } from '../db'
 import { EngineError } from './errors'
 import { column, currencyColumn, table } from './names'
-import { commonLabel, progressRows, type Schedule } from './obligation-query'
+import { ambiguousTransfers, commonLabel, progressRows, type Schedule } from './obligation-query'
 import { incomingValue, type QueryCalendar } from './query/events'
 
 export type FundedSchedule = Schedule & Required<Pick<Schedule, 'origin' | 'source'>>
@@ -40,7 +40,7 @@ export function sourceRows({ origin }: FundedSchedule, schedules: Schedule[]) {
 
 function invalidActions(schedule: Schedule, all: Schedule[]) {
   const { actionDate, actionValue, link, source, value, actionEvent, event } = schedule
-  const peers = all.filter(s => s.link.collectionId === link.collectionId)
+  const peers = all.filter(s => !s.shared && s.link.collectionId === link.collectionId)
   const amount = sql`a.${column(actionValue.id)}`
   const label = commonLabel(schedule)
   const goal = sql`a.${column(link.id)}`
@@ -74,9 +74,29 @@ function invalidActions(schedule: Schedule, all: Schedule[]) {
     WHERE NOT a.deleted AND ((${orphan}) OR (${goal} IS NOT NULL AND (${sql.join(invalid, sql` OR `)})))`
 }
 
+export async function invalidDeadline(tx: Tx, collectionId: string, date: string, object: string, value: string) {
+  const [issue] = (await tx.execute<{ id: string }>(sql`
+    SELECT id FROM ${table(collectionId)}
+    WHERE NOT deleted AND (${column(date)} IS NULL OR ${column(object)} IS NULL
+      OR ${column(value)} IS NULL OR ${column(value)} <= 0) LIMIT 1`)).rows
+  return issue
+}
+
 // Одни и те же ограничения для распределения, ручной записи, изменения норм и отмены.
 export async function validateSchedules(tx: Tx, schedules: Schedule[], calendar: QueryCalendar) {
   for (const schedule of schedules) {
+    if (schedule.shared) {
+      const { date, value, collectionId, shared } = schedule
+      const issue = await invalidDeadline(tx, collectionId, date.id, shared.object.id, value.id)
+      if (issue) throw new EngineError('VALIDATION', 'У каждого срока укажите дату, объект и положительную норму.', { recordId: issue.id })
+      if (shared.movement) {
+        const [row] = (await tx.execute<{ id: string }>(ambiguousTransfers(schedule, calendar))).rows
+        if (row) throw new EngineError('VALIDATION',
+          'Неясно, какая сторона перемещения связана с объектом срока. Свяжите с ним ровно одного участника. Для постороннего перемещения уберите ссылку на объект.',
+          { collectionId: schedule.link.collectionId, recordId: row.id })
+      }
+      continue
+    }
     const [violation] = (await tx.execute<{ id: string, goal: boolean }>(sql`
       SELECT id, true AS goal FROM (${progressRows(schedule, calendar)}) p
         WHERE due IS NULL OR total IS NULL OR total <= 0 OR available < 0

@@ -11,6 +11,10 @@ export function eventSchema(id: z.ZodType<string>) {
     labelFieldId: id.optional(),
     obligation: z.strictObject({
       linkFieldId: id,
+      objectFieldId: id.optional(),
+      includePast: z.boolean().optional(),
+      // Задаёт сервер. Повторная настройка той же пары сохраняет исходную границу.
+      start: z.strictObject({ at: z.iso.datetime(), recordedAt: z.iso.datetime({ offset: true }) }).optional(),
       priorityFieldId: id.optional(),
       sourceFieldId: id.optional(),
       direction: z.enum(['negative', 'positive']).optional(),

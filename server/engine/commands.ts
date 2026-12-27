@@ -26,6 +26,7 @@ export type CommandContext = {
   access?: ChatAccess
   timeZone: string
   now: Date
+  planStartedAt?: string
 }
 type Context = CommandContext & { autoEventRoles?: boolean, createdSectionRefs?: Map<string, number> }
 type Registry = { [K in keyof Commands]: (context: Context, command: Commands[K]) => Promise<Change | Change[]> }
@@ -153,10 +154,25 @@ const registry: Registry = {
     changeCatalog(tx, 'collection', resolve(cmd.collectionId), { titleFieldId: cmd.fieldId ? resolve(cmd.fieldId) : null }),
   setExclusionField: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'collection', resolve(cmd.collectionId), { excludeFromTotalsFieldId: cmd.fieldId ? resolve(cmd.fieldId) : null }),
-  async setEvent({ tx, resolve, access, autoEventRoles }, cmd) {
+  async setEvent({ tx, resolve, access, autoEventRoles, now, planStartedAt }, cmd) {
     const collectionId = resolve(cmd.collectionId)
     const event = cmd.event && mapEventIds(cmd.event, resolve)
-    const inferredRoles = event && autoEventRoles ? await inferEventRoles(tx, await getCollection(tx, collectionId), event) : undefined
+    const collection = await getCollection(tx, collectionId)
+    const binding = event?.obligation
+    if (binding?.objectFieldId) {
+      const old = collection.event?.obligation
+      const same = old?.linkFieldId === binding.linkFieldId && old.objectFieldId === binding.objectFieldId
+      // Дата действия живёт во времени приложения, а created_at ставит PostgreSQL.
+      // Для действий без времени граница внутри дня проходит по началу плана.
+      if (binding.includePast ?? (same && old.includePast)) {
+        binding.includePast = true
+        delete binding.start
+      }
+      else {
+        binding.start = (same && old.start) || { at: now.toISOString(), recordedAt: planStartedAt ?? now.toISOString() }
+      }
+    }
+    const inferredRoles = event && autoEventRoles ? await inferEventRoles(tx, collection, event) : undefined
     const change = await changeCatalog(tx, 'collection', collectionId, {
       event: inferredRoles ? { ...event, ...inferredRoles } : event,
     }, undefined, access)

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { eventRecordPreview, tablePreviewFields } from '../app/utils/recordPreview'
+import { eventRecordPreview, mobilePreviewFields, tablePreviewFields } from '../app/utils/recordPreview'
 import { applyPlan, changeWidgets, readOverview } from '../server/engine'
 import type { CollectionMeta, FieldMeta, RecordRow } from '../shared/model'
 import { calculationFields, hiddenPreviewFields, selectRecordLabels, transferLabel } from '../shared/record-labels'
@@ -29,6 +29,21 @@ it('определяет служебные столбцы по назначен
   const catalog = { collections: [collection], fields }
   expect([...calculationFields(catalog)].sort()).toEqual(['estimate', 'recorded', 'recordedAt'])
   expect([...hiddenPreviewFields(catalog)].sort()).toEqual(['estimate', 'exclude', 'recorded', 'recordedAt'])
+})
+
+it('после назначения ролей у строк с общей ссылкой остаются дата и две самостоятельные величины', () => {
+  const date = field('date', 'date')
+  const count = field('count', 'integer')
+  const length = field('length', 'decimal')
+  const owner = field('owner', 'link')
+  const rows = ['2031-07-14', '2031-07-15'].map(day => ({
+    id: day, version: 1, date: day, owner: { id: 'one', label: 'Дорожка' }, count: 8, length: '3.25',
+  }))
+  const fields = mobilePreviewFields([date, owner, length, count], rows)
+  const event = { dateFieldId: date.id, valueFieldId: count.id, labelFieldId: owner.id }
+  const labels = selectRecordLabels(rows, fields, null, event.labelFieldId)
+  expect(labels.size).toBe(0)
+  expect(eventRecordPreview(rows[0]!, fields, event, false)).toEqual({ title: date, facts: [count, length] })
 })
 
 it('использует различающую подпись и оставляет дату и общую величину в карточке события', () => {

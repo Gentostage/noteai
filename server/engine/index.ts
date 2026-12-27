@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
@@ -14,6 +14,7 @@ import { catalogState, changeGroups, fields, journal } from '../db/schema'
 import type { Change } from '../db/schema'
 import { execute, type CommandContext } from './commands'
 import { finishEvents } from './event-data'
+import { setupNewEvents } from './new-events'
 import { finishFormulas, formulaInputs } from './set-formula'
 import { databaseError, EngineError, parse } from './errors'
 import { authorizeUndoTarget, reverseGroups, type UndoTarget } from './undo'
@@ -52,8 +53,12 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
     if (refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`)
     refs.set(ref, id)
   }
+  const mayBind = commands.some(c => (access && c.op === 'createCollection') || (c.op === 'setEvent' && c.event?.obligation?.objectFieldId))
+  const planStartedAt = mayBind
+    ? (await tx.execute<{ at: string }>(sql`SELECT to_json(clock_timestamp()) AS at`)).rows[0]!.at
+    : undefined
   const context: CommandContext = {
-    tx, resolve, bind, access, timeZone, now,
+    tx, resolve, bind, access, timeZone, now, planStartedAt,
     async run(command) {
       const result = await execute(context, command)
       if (Array.isArray(result)) throw new EngineError('DATABASE', 'Ожидался один шаг изменения.')
@@ -90,6 +95,10 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
       }
       throw error
     }
+  }
+  if (access && mayBind) {
+    const disabled = new Set(commands.flatMap(c => c.op === 'setEvent' && !c.event ? [resolve(c.collectionId)] : []))
+    await setupNewEvents(context, changes, disabled)
   }
   await finishEvents(tx, [changes], timeZone, now, access)
   await finishFormulas(context, changes, inputs)
@@ -143,6 +152,8 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
   const formulaChanges = changes.flatMap(({ after }) => 'formulaChange' in after && after.formulaChange ? [after.formulaChange] : [])
   const inferredRoles = changes.flatMap(({ after }) => 'inferredRoles' in after && after.inferredRoles
     ? [{ collectionId: after.id, ...after.inferredRoles }] : [])
+  const deadlines = changes.flatMap(({ after }) => 'event' in after && after.event?.obligation?.objectFieldId
+    ? [{ collectionId: after.id, ...after.event.obligation }] : [])
   let note: { id: string, version: number } | undefined
   if ('note' in operation) {
     const [entry] = changes
@@ -155,6 +166,7 @@ function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: O
     ...(allocations.length ? { allocations } : {}),
     ...(formulaChanges.length ? { formulaChanges } : {}),
     ...(inferredRoles.length ? { inferredRoles } : {}),
+    ...(deadlines.length ? { deadlines } : {}),
     ...(note ? { note } : {}),
     ...('entries' in operation ? { entries: changes.flatMap(({ after }) =>
       'setupStep' in after ? [] : [{ id: after.id, version: after.version }]) } : {}),
@@ -212,7 +224,8 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
             if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
           }
           else if (access.sectionId && (refs.has(entry.after.id) || 'allocation' in entry.after
-            || 'inferredRoles' in entry.after || 'formulaChange' in entry.after)) {
+            || 'inferredRoles' in entry.after || 'formulaChange' in entry.after
+            || ('event' in entry.after && entry.after.event?.obligation?.objectFieldId))) {
             await access.changeOwner(entry)
           }
         }

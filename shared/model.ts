@@ -38,5 +38,14 @@ export type CellError = { error: 'DIVISION_BY_ZERO' | 'MIXED_CURRENCIES' | 'MULT
 export type CellValue = FieldValue | { id: string, label: string } | Money[] | CellError
 export type QueryColumn = { key: string, type: FieldType, unit?: string | null }
 export type RecordRow = Record<string, CellValue> & { id: string, version: number }
-export type QueryResult = TimeBoundary & { columns: QueryColumn[], rows: Record<string, CellValue>[], plannedIds?: string[] }
+export type QueryTotals = {
+  count: number
+  sums: { amount: string, fieldId: string, currency?: string, unit?: string }[]
+}
+export type QueryResult = TimeBoundary & {
+  columns: QueryColumn[]
+  rows: Record<string, CellValue>[]
+  plannedIds?: string[]
+  totals?: QueryTotals
+}
 export type Session = { expiresAt: string | null, timeZone: string, currency: string, localAccess?: boolean }

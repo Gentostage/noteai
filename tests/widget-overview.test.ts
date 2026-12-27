@@ -121,11 +121,11 @@ it('хранит один график для обоих API и не позво�
 
 it('собирает карты по фактическим счетам, показывает расходы месяца в местном времени и не подставляет лимиты', async () => {
   const operations = [
-    ['$rub', '$marker', '2026-03-01', '20000', 'RUB'],
-    ['$rub', '$food', '2026-03-31', '-500', 'RUB'],
-    ['$rub', '$food', '2026-04-01', '-750', 'RUB'],
-    ['$usd', '$marker', '2026-04-01', '120', 'USD'],
-    ['$usd', '$food', '2026-04-01', '-10', 'USD'],
+    ['openingRub', '$rub', '$marker', '2026-03-01', '20000', 'RUB'],
+    ['marchAction', '$rub', '$food', '2026-03-31', '-500', 'RUB'],
+    ['aprilRub', '$rub', '$food', '2026-04-01', '-750', 'RUB'],
+    ['openingUsd', '$usd', '$marker', '2026-04-01', '120', 'USD'],
+    ['aprilUsd', '$usd', '$food', '2026-04-01', '-10', 'USD'],
   ]
   const { refs } = await applyPlan([
     { op: 'createSection', name: 'Путешествие', ref: 's' },
@@ -147,8 +147,9 @@ it('собирает карты по фактическим счетам, пок
       aggregate: 'sum', sourceCollectionId: '$ops', fieldId: '$amount', linkFieldId: '$owner',
       sinceLast: { dateFieldId: '$date', partitionFieldId: '$owner', markerFieldId: '$category', markerValue: '$marker' },
     } },
-    ...operations.map(([owner, category, date, amount, currency]) => ({
-      op: 'createRecord', collectionId: '$ops', values: { $owner: owner, $category: category, $date: date, $amount: { amount, currency } },
+    ...operations.map(([ref, owner, category, date, amount, currency]) => ({
+      op: 'createRecord', collectionId: '$ops', ref,
+      values: { $owner: owner, $category: category, $date: date, $amount: { amount, currency } },
     })),
   ], { ...context(), buildOverview: true })
   const read = (hour: number) => readOverview({ pool, sectionId: refs.s, timeZone, now: new Date(Date.UTC(2026, 2, 31, hour)) })
@@ -162,7 +163,13 @@ it('собирает карты по фактическим счетам, пок
   expect(march.items[2]!.data.data!.rows).toMatchObject([{ category: { label: 'Еда' }, amount: { amount: '-500', currency: 'RUB' } }])
   expect(april.items[2]!.data.data!.rows).toMatchObject([{ category: { label: 'Еда' },
     amount: [{ amount: '-750', currency: 'RUB' }, { amount: '-10', currency: 'USD' }] }])
-  expect(april.items[3]!.data.data!.rows).toHaveLength(5)
+  expect(march.items[3]!.data.data!.rows.map(row => row.id)).toEqual([refs.marchAction])
+  expect(april.items[3]!.data.data!.rows.map(row => row.id)).toEqual([refs.aprilUsd, refs.aprilRub, refs.marchAction])
+  expect(march.items[3]!.sources.data).toMatchObject({
+    excludeMarkers: true, filters: [{ field: { fieldId: refs.date }, op: 'lte', value: '2026-03-31' }],
+  })
+  expect(march.items[2]!.sources.data?.timeline).toBeUndefined()
+  expect(march.nextChangeAt).toBe('2026-03-31T21:00:00.000Z')
   expect(JSON.stringify(april.items.map(w => w.root))).not.toContain('"limit"')
   const added = await applyPlan([{
     op: 'createRecord', collectionId: refs.a, values: { [refs.name!]: 'В поездке' }, ref: 'newAccount',

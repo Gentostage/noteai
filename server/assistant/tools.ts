@@ -4,10 +4,11 @@ import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { commandSchema, planSchema } from '../../shared/commands'
 import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import { querySchema } from '../../shared/query'
+import { upcomingSchema } from '../../shared/upcoming'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
   applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listWidgets, listWidgetTemplates,
-  readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, type ChangeContext,
+  readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
 import { calculationSchema } from '../engine/calculate'
@@ -105,6 +106,8 @@ const tools = [
     z.strictObject({ sectionId: z.uuid().toLowerCase().optional() }), false, catalogDetails),
   tool('runQuery', 'Записи или агрегаты. via — ID ссылки. movements:true разворачивает обе стороны для суммы или детализации по fromFieldId.',
     querySchema, false, runQuery),
+  tool('upcoming', 'Сроки и остатки в «Ближайшем».', upcomingSchema, false,
+    (input, ctx) => upcoming(input, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })),
   tool('applyPlan', 'Настройки и записи атомарно. На Главной только настройки и начальные имена справочников. С createSection добавь rememberRule.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
     async ({ commands, expectedSchemaVersion }, ctx) => {

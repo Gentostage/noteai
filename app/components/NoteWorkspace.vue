@@ -333,7 +333,7 @@ function showSource(source: WidgetSource, widget: WidgetView) {
   if (target.sectionId !== sectionId.value) openArea(target.sectionId)
   selectTab(source.collectionId)
   widgetSource.value = source.filters.length || source.sinceLast || source.recordIds || source.excludeMarked
-    || source.timeline || source.movements !== undefined
+    || source.excludeMarkers || source.timeline || source.movements !== undefined
     ? { title: widget.title, query: source }
     : undefined
   void nextTick(() => selectedTab()?.focus({ preventScroll: true }))
@@ -522,7 +522,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
           <UTabs
             :model-value="tabId" :items="tabs" :unmount-on-hide="false" variant="link" size="lg"
             :ui="{
-              list: collection ? 'self-start max-w-[calc(100%_-_3.25rem)] overflow-x-auto gap-4 p-0 border-none'
+              list: collection ? 'self-start max-w-[calc(100%_-_5.75rem)] overflow-x-auto gap-4 p-0 border-none'
                 : 'overflow-x-auto gap-4 p-0 border-none',
               trigger: 'min-h-11 flex-none px-1 first-of-type:justify-start first-of-type:ps-0',
               indicator: 'bottom-0 h-0.5', label: 'max-w-60 truncate',
@@ -544,10 +544,18 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
               />
             </template>
           </UTabs>
-          <UButton
-            v-if="collection" ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"
-            color="neutral" variant="ghost" class="absolute end-0 top-0 size-11 justify-center" :disabled="!records" @click="records?.openAdd($event)"
-          />
+          <div v-if="collection" class="absolute end-0 top-0 flex">
+            <UButton
+              type="button" aria-label="Поиск и период" title="Поиск и период" icon="i-lucide-search"
+              :aria-expanded="records?.filterOpen ?? false" :aria-controls="records?.filterOpen ? records.filterId : undefined"
+              color="neutral" :variant="records?.filterOpen || records?.filterActive ? 'soft' : 'ghost'"
+              class="size-11 justify-center" :disabled="!records" @click="records?.toggleFilter($event)"
+            />
+            <UButton
+              ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"
+              color="neutral" variant="ghost" class="size-11 justify-center" :disabled="!records" @click="records?.openAdd($event)"
+            />
+          </div>
         </div>
       </div>
     </main>

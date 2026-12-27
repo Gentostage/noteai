@@ -3,7 +3,7 @@ import type { Query } from '../../../shared/query'
 import { EngineError } from '../errors'
 
 export type RowQuery = Pick<Query, 'collectionId' | 'recordIds' | 'sinceLast' | 'excludeMarked' | 'filters' | 'select'
-  | 'groupBy' | 'aggregates' | 'ratios' | 'timeline' | 'movements'> & {
+  | 'groupBy' | 'aggregates' | 'ratios' | 'timeline' | 'movements' | 'excludeMarkers'> & {
   magnitude?: boolean
   baseline?: RollupField['baseline']
 }

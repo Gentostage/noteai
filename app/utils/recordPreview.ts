@@ -62,8 +62,9 @@ export function eventRecordPreview(row: RecordRow, fields: FieldMeta[], event: E
   const parts = new Set([...(event.parts?.fieldIds ?? []), event.transfer?.receivedFieldId, event.transfer?.lossFieldId])
   const date = event.dateFieldId ? available.find(field => field.id === event.dateFieldId)
     : available.find(field => field.type === 'date' || field.type === 'datetime')
-  const value = event.valueFieldId ? available.find(field => field.id === event.valueFieldId)
-    : available.find(field => ['integer', 'decimal', 'money'].includes(field.type) && !parts.has(field.id))
+  const measures = available.filter(field => ['integer', 'decimal', 'money'].includes(field.type) && !parts.has(field.id))
+  const value = event.valueFieldId ? measures.find(field => field.id === event.valueFieldId) : measures[0]
   const title = hasLabel ? undefined : date
-  return { title, facts: [date === title ? undefined : date, value].filter((field): field is FieldMeta => !!field) }
+  const second = title && value ? measures.find(field => field !== value) : undefined
+  return { title, facts: [date === title ? undefined : date, value, second].filter((field): field is FieldMeta => !!field) }
 }

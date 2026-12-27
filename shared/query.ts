@@ -113,5 +113,18 @@ export const querySchema = z.strictObject({
   offset: z.int().nonnegative().optional(),
 })
 
-export type Query = z.infer<typeof querySchema>
+const tableDate = z.iso.date().refine(date => !date.startsWith('0000-'), 'Укажите дату нашей эры.')
+const tableFilterSchema = z.strictObject({
+  text: z.string().trim().optional(),
+  from: tableDate.optional(),
+  to: tableDate.optional(),
+}).refine(({ from, to }) => !from || !to || from <= to, 'Начало периода должно быть раньше окончания или совпадать с ним.')
+
+export const tableQuerySchema = querySchema.extend({
+  tableFilter: tableFilterSchema.optional(),
+  excludeMarkers: z.boolean().optional(),
+})
+
+export type Query = z.infer<typeof querySchema> & { excludeMarkers?: boolean }
+export type TableFilter = z.infer<typeof tableFilterSchema>
 export type QueryField = z.infer<typeof fieldReferenceSchema>
