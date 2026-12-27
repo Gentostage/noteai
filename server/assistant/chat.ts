@@ -7,6 +7,7 @@ import { chats, messages, proposalDeliveries, ruleSuggestions, sections, type Ch
 import { EngineError, parse } from '../engine/errors'
 import { ContextLimitError, ModelError, type ModelProvider, type ModelReply } from './provider'
 import type { ChatEvent } from '../../shared/chat'
+import type { DataChange } from '../../shared/live'
 import type { RuleSuggestion } from '../../shared/rules'
 import { changesByMessage, messagePage, summarizeStep } from './feed'
 import type { EntryDetail, EntryPage } from '../../shared/planner'
@@ -68,7 +69,7 @@ export function createChat({
 
   function notifyForwarded(chatId: string, parts: Forwarded[]) {
     for (const part of parts) emit({ type: 'accepted', ...part })
-    emit({ type: 'data_changed', chatId })
+    emit({ type: 'data_changed', chatId, change: { targets: ['chats'] } })
   }
 
   async function processTurn(message: ChatMessage, originalTime: Date | null) {
@@ -101,21 +102,26 @@ export function createChat({
           suggestion = candidate
           return true
         },
-        async onStep(step, changed) {
-          const summary = await summarizeStep(pool, messageId, step, timeZone)
-          // При очистке быстрой заметки её текст не должен остаться в протоколах чтения.
-          let result = step.result
-          if (step.ok && step.name === 'findEntries') {
-            result = { items: (result as EntryPage).items.map(({ id }) => ({ id })) }
+        async onStep(step, change) {
+          try {
+            const summary = await summarizeStep(pool, messageId, step, timeZone)
+            // При очистке быстрой заметки её текст не должен остаться в протоколах чтения.
+            let result = step.result
+            if (step.ok && step.name === 'findEntries') {
+              result = { items: (result as EntryPage).items.map(({ id }) => ({ id })) }
+            }
+            if (step.ok && step.name === 'readEntry') {
+              const { entry, children } = result as EntryDetail
+              result = { entry: { id: entry.id }, children: children.map(({ id }) => ({ id })) }
+            }
+            steps.push({ ...step, result, ...summary })
+            await database.update(messages).set({ steps }).where(eq(messages.id, reply.id))
+            emit({ type: 'step', chatId, messageId, step: summary, index: steps.length - 1 })
           }
-          if (step.ok && step.name === 'readEntry') {
-            const { entry, children } = result as EntryDetail
-            result = { entry: { id: entry.id }, children: children.map(({ id }) => ({ id })) }
+          finally {
+            // Изменение уже зафиксировано, даже если не удалось описать шаг.
+            if (change) emit({ type: 'data_changed', chatId, messageId, change })
           }
-          steps.push({ ...step, result, ...summary })
-          await database.update(messages).set({ steps }).where(eq(messages.id, reply.id))
-          emit({ type: 'step', chatId, messageId, step: summary, index: steps.length - 1 })
-          if (changed) emit({ type: 'data_changed', chatId, messageId })
         },
       })
       signal.throwIfAborted()
@@ -145,7 +151,7 @@ export function createChat({
       if (!next || shutdown.signal.aborted) return
       await database.update(messages).set({ startedAt: new Date() }).where(eq(messages.id, next.message.id))
       await processTurn(next.message, next.originalTime)
-      if (next.homeChatId) emit({ type: 'data_changed', chatId: next.homeChatId })
+      if (next.homeChatId) emit({ type: 'data_changed', chatId: next.homeChatId, change: { targets: ['chats'] } })
     }
   }
 
@@ -249,8 +255,8 @@ export function createChat({
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    notifyChange() {
-      emit({ type: 'data_changed' })
+    notifyChange(change: DataChange, windowId?: string) {
+      emit({ type: 'data_changed', change, windowId })
     },
     async close() {
       shutdown.abort()

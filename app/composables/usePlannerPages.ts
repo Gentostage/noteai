@@ -1,7 +1,7 @@
-import type { EntryArea } from '#shared/planner'
+import type { EntryArea, EntryDetail } from '#shared/planner'
 
 export type EntryTarget = {
-  area?: EntryArea, title?: string
+  area?: EntryArea, title?: string, path?: EntryDetail['path']
   id?: string, parentId?: string, day?: string, startAt?: string, endAt?: string, draftKey?: string, focusChildId?: string
 }
 type Page = {

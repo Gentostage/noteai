@@ -11,7 +11,12 @@ export class RequestError extends Error {
   }
 }
 
-type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, signal?: AbortSignal }
+type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, signal?: AbortSignal, notifySelf?: boolean }
+
+// Идентификатор живёт только в документе. При дублировании вкладки хранилища могут копироваться.
+export function useWindowId() {
+  return useState('noteai:window', newUuid).value
+}
 
 function readableError(path: string, error?: { code: string, message: string }) {
   if (!error?.message) return 'Не удалось получить ответ сервера.'
@@ -29,11 +34,15 @@ function readableError(path: string, error?: { code: string, message: string }) 
 export function useNoteApi() {
   const base = useRuntimeConfig().public.apiBase.replace(/\/$/, '')
   const session = useSession()
+  const windowId = useWindowId()
   return async function api<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
     const method = options.method ?? 'GET'
     const response = await fetch(base + path, {
       method, signal: options.signal, credentials: 'include',
-      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-NoteAI': '1' },
+      headers: method === 'GET' ? {} : {
+        'Content-Type': 'application/json', 'X-NoteAI': '1',
+        ...(!options.notifySelf && { 'X-NoteAI-Window': windowId }),
+      },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     })
     const result = await response.json().catch(() => null)

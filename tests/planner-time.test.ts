@@ -86,7 +86,7 @@ it('показывает все не поместившиеся подзапис
   await rejected([{ op: 'create', title: 'Следующий день', parentId: refs.plan!, startAt: '2030-07-16T21:00Z' }])
 })
 
-it('двигает три уровня один раз, не трогает недатированную запись и объединяет повторные сдвиги при автосохранении', async () => {
+it('двигает три уровня один раз, не трогает недатированную запись и разделяет сдвиги ветки при автосохранении', async () => {
   const { refs } = await changeEntries([
     { op: 'create', ref: 'a', title: 'Ночная работа', startAt: at('22:00'), durationMinutes: 210 },
     { op: 'create', parentId: '$a', ref: 'b', title: 'Первый зал', startAt: at('23:30'), durationMinutes: 80 },
@@ -98,16 +98,17 @@ it('двигает три уровня один раз, не трогает не
   const commands = [{ op: 'update', id: refs.a, expectedVersion: 1, startAt: at('23:00'), endAt: '2030-07-15T02:30' }]
   const first = await changeEntries(commands, request)
   const next = await changeEntries([{ op: 'update', id: refs.a, expectedVersion: 2, shiftMinutes: 30 }], { ...context(), editId })
-  expect(next.groupId).toBe(first.groupId)
+  expect(next.groupId).not.toBe(first.groupId)
   expect(await changeEntries(commands, request)).toEqual(first)
   expect(await read(refs.b!)).toMatchObject({ startAt: '2030-07-14T22:00:00.000Z', endAt: '2030-07-14T23:20:00.000Z', version: 3 })
   expect(await read(refs.c!)).toMatchObject({ startAt: '2030-07-14T22:45:00.000Z', version: 3 })
   expect(await read(refs.d!)).toMatchObject({ version: 1 })
   expect(await db(pool).select().from(journal).where(eq(journal.groupId, first.groupId))).toHaveLength(3)
-  await undoGroup(first.groupId, context())
-  expect(await read(refs.a!)).toMatchObject({ startAt: '2030-07-14T19:00:00.000Z' })
-  expect(await read(refs.b!)).toMatchObject({ startAt: '2030-07-14T20:30:00.000Z' })
-  expect(await read(refs.c!)).toMatchObject({ startAt: '2030-07-14T21:15:00.000Z' })
+  expect(await db(pool).select().from(journal).where(eq(journal.groupId, next.groupId))).toHaveLength(3)
+  await undoGroup(next.groupId, context())
+  expect(await read(refs.a!)).toMatchObject({ startAt: '2030-07-14T20:00:00.000Z' })
+  expect(await read(refs.b!)).toMatchObject({ startAt: '2030-07-14T21:30:00.000Z' })
+  expect(await read(refs.c!)).toMatchObject({ startAt: '2030-07-14T22:15:00.000Z' })
 })
 
 it.each([

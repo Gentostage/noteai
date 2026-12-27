@@ -25,7 +25,7 @@ const exceeded = computed(() => goal.value.direction === 'atMost' && !goal.value
 const failed = ref('')
 const loading = ref(false)
 const removing = ref(false)
-const schedule = useTimeBoundary(() => { void load() })
+const schedule = useTimeBoundary(() => { void load() }, 'sse')
 const clientId = newClientId()
 const menu = [
   { label: 'Изменить через чат', onSelect: () => leave(() => emit('edit')) },

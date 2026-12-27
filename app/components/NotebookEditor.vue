@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { defaultKeymap, history, historyKeymap, redo } from '@codemirror/commands'
-import { EditorState, Transaction } from '@codemirror/state'
+import { defaultKeymap, history, historyKeymap, isolateHistory, redo } from '@codemirror/commands'
+import { Annotation, EditorState, Transaction, type ChangeSet } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import type { EntryBinding, EntryLink, EntrySuggestions } from '#shared/planner'
-import { bindingsIn, editorLinks, refreshLinks, type FollowLink } from '~/utils/editor-links'
+import { bindingsIn, editorLinks, linkIndex, refreshLinks, type FollowLink } from '~/utils/editor-links'
+import { editorChanges } from '~/utils/editor-changes'
 import { markdownDisplay } from '~/utils/editor-markdown'
 
 const props = defineProps<{ text: string, label: string, autofocus?: boolean, links: EntryLink[], chosen?: EntryBinding[] }>()
@@ -11,7 +12,9 @@ const emit = defineEmits<{ edit: [patch: { body: string, links: EntryBinding[] }
 const api = useNoteApi()
 const root = useTemplateRef('root')
 const active = ref(false)
+const fromServer = Annotation.define<boolean>()
 let view: EditorView | undefined
+let separator = /\r\n?|\n/.exec(props.text)?.[0] ?? '\n'
 
 const buttons = [
   { title: 'Ссылка на запись', symbol: '[[ ]]', prefix: '[[', suffix: ']]' },
@@ -62,19 +65,19 @@ function startEditing() { view?.focus() }
 function finish() { view?.contentDOM.blur() }
 defineExpose({ startEditing, finish })
 
-function state(text: string) {
-  const separator = /\r\n?|\n/.exec(text)?.[0] ?? '\n'
+function chosenLinks() {
   const known = new Map(props.links.map(item => [item.targetId, item]))
-  const initial = props.chosen?.length
-    ? props.chosen.map(({ at, targetId }) => ({ title: null, area: null, ...known.get(targetId), at, targetId }))
-    : props.links
+  return props.chosen?.map(({ at, targetId }) => ({ title: null, area: null, ...known.get(targetId), at, targetId })) ?? []
+}
+
+function state() {
   return EditorState.create({
-    doc: text,
+    doc: props.text,
     extensions: [
       history(), editorLinks({
         open: link => emit('follow', link),
         find: (query, signal) => api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query }), { signal }),
-      }, initial),
+      }, props.chosen?.length ? chosenLinks() : props.links),
       markdownDisplay, EditorView.lineWrapping, placeholder('Добавить текст'),
       EditorView.contentAttributes.of({ 'aria-label': props.label, lang: 'ru', spellcheck: 'true' }),
       keymap.of([
@@ -85,7 +88,8 @@ function state(text: string) {
       ]),
       EditorView.updateListener.of((update) => {
         if (update.focusChanged) active.value = update.view.hasFocus
-        if (update.docChanged) emit('edit', {
+        if (update.transactions.some(tr => !tr.annotation(fromServer)
+          && (tr.docChanged || tr.startState.field(linkIndex) !== tr.state.field(linkIndex)))) emit('edit', {
           body: update.state.doc.sliceString(0, undefined, separator), links: bindingsIn(update.state),
         })
       }),
@@ -93,16 +97,47 @@ function state(text: string) {
   })
 }
 
+function keepScroll(view: EditorView, changes: ChangeSet) {
+  // CodeMirror удерживает позицию внешней прокрутки, пока редактор в фокусе.
+  if (view.hasFocus) return
+  let scroller = root.value?.parentElement
+  while (scroller && !scroller.scrollTop) scroller = scroller.parentElement
+  if (!scroller) return
+  const outer = scroller
+  const scrollTop = outer.scrollTop
+  const height = outer.getBoundingClientRect().top - view.documentTop
+  if (height < 0 || height >= view.contentHeight) return
+  const line = view.lineBlockAtHeight(height)
+  const anchor = changes.mapPos(line.from, 1)
+  const offset = line.top - height
+  return () => {
+    const { doc } = view.state
+    view.requestMeasure({
+      read: editor => editor.state.doc === doc
+        ? editor.documentTop + editor.lineBlockAt(anchor).top - outer.getBoundingClientRect().top - offset
+        : 0,
+      write: delta => { if (outer.scrollTop === scrollTop) outer.scrollTop += delta },
+    })
+  }
+}
+
 onMounted(() => {
-  view = new EditorView({ parent: root.value!, state: state(props.text) })
+  view = new EditorView({ parent: root.value!, state: state() })
   if (props.autofocus) view.focus()
 })
 watch([() => props.text, () => props.links], ([text, links], [, oldLinks]) => {
-  // Чужая правка не попадает в локальную историю Undo. Ввод, включая IME,
-  // не возвращаем обратно в редактор при обновлении реактивного черновика.
   if (!view) return
-  if (view.state.doc.toString() !== text.replace(/\r\n?/g, '\n')) view.setState(state(text))
-  else if (links !== oldLinks) view.dispatch({ effects: refreshLinks.of(links), annotations: Transaction.addToHistory.of(false) })
+  separator = /\r\n?|\n/.exec(text)?.[0] ?? separator
+  const anchor = view.hasFocus ? view.state.selection.main.from : Math.floor((view.viewport.from + view.viewport.to) / 2)
+  const changes = editorChanges(view.state.doc, text.replace(/\r\n?/g, '\n'), anchor)
+  if (changes.empty && links === oldLinks) return
+  const restoreScroll = changes.empty ? undefined : keepScroll(view, changes)
+  view.dispatch({
+    changes,
+    effects: refreshLinks.of(links === oldLinks ? chosenLinks() : links),
+    annotations: [fromServer.of(true), Transaction.addToHistory.of(false), isolateHistory.of('full')],
+  })
+  restoreScroll?.()
 })
 onBeforeUnmount(() => view?.destroy())
 </script>

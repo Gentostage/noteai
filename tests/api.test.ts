@@ -206,7 +206,7 @@ it('отдаёт шаги, текст и завершение, сохраняе�
   try {
     expect(await phone.next()).toMatchObject({ type: 'accepted', messageId: id })
     expect(await phone.next()).toMatchObject({ type: 'step', messageId: id, step: { label: 'Добавил раздел «Раздел из чата»', ok: true } })
-    expect(await phone.next()).toMatchObject({ type: 'data_changed', messageId: id })
+    expect(await phone.next()).toMatchObject({ type: 'data_changed', messageId: id, change: { targets: ['catalog'] } })
     expect((await request('messages')).items).toMatchObject([{ id }, { status: 'processing', text: '' }])
     await phone.close()
   }
@@ -420,6 +420,66 @@ it('решение по подсказке нельзя подменить, по
     expect(spy).not.toHaveBeenCalled()
   }
   finally { spy.mockRestore() }
+})
+
+it('SSE передаёт только область и ID зафиксированной правки, пропускает повторы и откаты', async () => {
+  const stream = await events(auth)
+  const windowId = randomUUID()
+  const editId = randomUUID()
+  async function save(input: unknown, status = 200) {
+    const response = await fetch(base + '/api/planner/entries', {
+      method: 'POST', headers: { ...auth, ...json, 'X-NoteAI-Window': windowId }, body: JSON.stringify(input),
+    })
+    const output = await response.json()
+    expect(response.status, JSON.stringify(output)).toBe(status)
+    return output
+  }
+  try {
+    const title = 'Набор эскизов'
+    const created = await save({ clientId: randomUUID(), editId, commands: [{ op: 'create', area: 'notes', title }] })
+    const { id } = created.entries[0]
+    const change = { targets: ['notes'], entryIds: [id] }
+    expect(await stream.next()).toEqual({ type: 'data_changed', windowId, change })
+    const input = {
+      clientId: randomUUID(), editId, commands: [{ op: 'update', id, expectedVersion: 1, body: 'Текст только для редактора' }],
+    }
+    const first = await save(input)
+    expect(await stream.next()).toEqual({ type: 'data_changed', windowId, change })
+    expect((await request('planner/entries?id=' + id)).entry.body).toBe(input.commands[0]!.body)
+    expect(await save(input)).toEqual(first)
+    await save({ clientId: randomUUID(), commands: [
+      { op: 'update', id, expectedVersion: 2, title: 'Отменённый текст' },
+      { op: 'update', id, expectedVersion: 1, title: 'Конфликт' },
+    ] }, 409)
+    const another = await save({
+      clientId: randomUUID(), editId: randomUUID(), commands: [{ op: 'update', id, expectedVersion: 2, body: 'Последняя версия' }],
+    })
+    expect(another.groupId).toBe(first.groupId)
+    expect(await stream.next()).toEqual({ type: 'data_changed', windowId, change })
+    await request('undo', { clientId: randomUUID(), groupId: first.groupId })
+    expect(await stream.next()).toEqual({ type: 'data_changed', change })
+    expect((await request('planner/entries?id=' + id)).entry).toMatchObject({ body: '', title, version: 4 })
+    await request('notes', { clientId: randomUUID(), note: { sectionId: null, title: 'Направление', text: 'Только текст', enabled: false } })
+    expect(await stream.next()).toEqual({ type: 'data_changed', change: { targets: ['memory'], sectionIds: [null] } })
+  }
+  finally { await stream.close() }
+})
+
+it('после вставки [[…]] отдаёт только цели ссылок из запрошенной версии без повторной загрузки текста', async () => {
+  const { refs } = await request('planner/entries', { clientId: randomUUID(), commands: [
+    { op: 'create', area: 'notes', ref: 'a', title: 'Пробный оттиск' },
+    { op: 'create', area: 'planner', ref: 'b', body: 'См. [[Пробный оттиск]]' },
+  ] })
+  const path = 'planner/links?sourceId=' + refs.b + '&version=1'
+  expect(await request(path)).toEqual({ links: [{ at: 4, title: 'Пробный оттиск', targetId: refs.a, area: 'notes' }] })
+  await request('planner/entries', { clientId: randomUUID(), commands: [{ op: 'update', id: refs.b, body: 'Ссылка убрана' }] })
+  expect(await request(path)).toEqual({ links: null })
+  expect(await request('planner/links?sourceId=' + refs.b + '&version=2')).toEqual({ links: [] })
+  await request('planner/links?sourceId=' + refs.b, undefined, 400)
+  await request('planner/entries', { clientId: randomUUID(), commands: [
+    { op: 'delete', id: refs.b, expectedVersion: 2 }, { op: 'delete', id: refs.a, expectedVersion: 1 },
+  ] })
+  expect(await request('planner/links?sourceId=' + refs.b + '&version=3')).toEqual({ links: null })
 })
 
 it('ежедневник через HTTP сохраняет длинный Markdown и открывает дерево, поиск, календарь и одну отмену', async () => {

@@ -30,7 +30,7 @@ function createRuntime() {
 
   async function expireQuickNotes() {
     try {
-      if (await clearExpiredEntries({ pool, timeZone })) chat.notifyChange()
+      if (await clearExpiredEntries({ pool, timeZone })) chat.notifyChange({ targets: ['planner'] })
     }
     catch {
       if (!shutdown.signal.aborted) console.error('NoteAI: очистку архива быстрых заметок повторим позже.')

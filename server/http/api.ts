@@ -1,4 +1,4 @@
-import { defineEventHandler, getQuery, getRequestURL, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
+import { defineEventHandler, getHeader, getQuery, getRequestURL, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { Chat } from '../assistant/chat'
@@ -8,7 +8,7 @@ import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
 import {
   applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
-  findEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readOverview, removeChart,
+  findEntryLinks, savedEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readOverview, removeChart,
   runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
@@ -17,6 +17,7 @@ import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { widgetPlanSchema } from '../../shared/widgets'
 import { noteWriteSchema } from '../../shared/notes'
 import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
+import type { DataChange } from '../../shared/live'
 import { readJson } from './body'
 import { HttpError } from './errors'
 import { eventStreams } from './events'
@@ -92,22 +93,27 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
     }
   })
 
-  async function mutate(path: string, input: unknown) {
+  async function mutate(path: string, input: unknown, windowId?: string) {
+    const onCommit = (change: DataChange) => chat.notifyChange(change, windowId)
     const context = (request: z.infer<typeof mutation>, label: string) => ({
-      pool, timeZone, source: request.source ?? label, clientId: request.clientId,
+      pool, timeZone, onCommit, source: request.source ?? label, clientId: request.clientId,
       expectedSchemaVersion: request.expectedSchemaVersion,
     })
     switch (path) {
       case 'POST /api/planner/entries': {
         const request = parse(editEntries, input)
-        return changeEntries(request.commands, { ...context(request, 'Ежедневник'), editId: request.editId })
+        return changeEntries(request.commands, { ...context(request, 'Ежедневник'), editId: request.editId, windowId })
       }
       case 'POST /api/notes': {
         const request = parse(editNote, input)
         // source участвует в проверке повторного запроса.
         return changeNote(request.note, { ...context(request, 'Правка заметки'), editId: request.editId })
       }
-      case 'POST /api/notes/suggestion': return decideRuleSuggestion(pool, input)
+      case 'POST /api/notes/suggestion': {
+        const result = await decideRuleSuggestion(pool, input)
+        onCommit({ targets: ['memory', 'chats'] })
+        return result
+      }
       case 'POST /api/widgets': {
         const request = parse(widgets, input)
         return changeWidgets(request.commands, context(request, 'Настройка обзора'))
@@ -144,6 +150,8 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       if (path === 'POST /api/auth/login') return await login(pool, event, await readJson(event))
       const session = event.context.noteaiSession as Awaited<ReturnType<typeof authenticate>> | undefined
       if (!session) throw new HttpError(401, 'UNAUTHORIZED', 'Требуется вход.')
+      const windowId = getHeader(event, 'X-NoteAI-Window')
+      if (windowId && !z.uuid().safeParse(windowId).success) throw new HttpError(400, 'VALIDATION', 'Некорректный идентификатор окна.')
       switch (path) {
         case 'GET /api/auth/session': return {
           expiresAt: session.expiresAt, timeZone, currency, ...(session.tokenHash === null && { localAccess: true }),
@@ -155,14 +163,18 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         case 'GET /api/chats': return await listChats(pool, getQuery(event))
         case 'PATCH /api/chats': {
           const result = await updateChat(pool, await readJson(event))
-          chat.notifyChange()
+          chat.notifyChange({ targets: ['chats'] }, windowId)
           return result
         }
         case 'GET /api/messages': return await chat.list(getQuery(event))
         case 'GET /api/journal': return await journalPage(pool, getQuery(event), timeZone)
         case 'GET /api/planner/calendar': return await plannerCalendar(getQuery(event), { pool, timeZone })
         case 'GET /api/planner/links': {
-          const query = parse(z.strictObject({ query: z.string().optional(), offset: z.coerce.number().optional() }), getQuery(event))
+          const query = parse(z.union([
+            z.strictObject({ sourceId: z.uuid(), version: z.coerce.number().int().positive() }),
+            z.strictObject({ query: z.string().optional(), offset: z.coerce.number().optional() }),
+          ]), getQuery(event))
+          if ('sourceId' in query) return await savedEntryLinks(pool, query.sourceId, query.version)
           return await findEntryLinks(query, { pool })
         }
         case 'GET /api/planner/entries': {
@@ -207,9 +219,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         case 'DELETE /api/charts': {
           // Текст до 100 000 символов с учётом экранирования JSON.
           const longText = path === 'POST /api/notes' || path === 'POST /api/planner/entries'
-          const result = await mutate(path, await readJson(event, longText ? 1280 : undefined))
-          chat.notifyChange()
-          return result
+          return await mutate(path, await readJson(event, longText ? 1280 : undefined), windowId)
         }
         default: throw new HttpError(404, 'NOT_FOUND', 'Маршрут не найден.')
       }

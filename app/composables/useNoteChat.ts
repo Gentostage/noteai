@@ -1,4 +1,5 @@
 import type { ChatEvent, ChatItem, MessageItem, MessagePage } from '#shared/chat'
+import type { DataChange } from '#shared/live'
 import { RequestError } from './useNoteApi'
 
 type Submission = {
@@ -71,8 +72,9 @@ export function forgetPending() {
   catch { /* Хранилище недоступно. */ }
 }
 
-export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => void) {
+export function useNoteChat(onChanged: (changes?: DataChange[]) => void) {
   const api = useNoteApi()
+  const windowId = useWindowId()
   const toast = useToast()
   const url = useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/events'
   const connected = ref(false)
@@ -87,6 +89,9 @@ export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => voi
   let alive = true
   let stream: EventSource | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+  let updateTimer: ReturnType<typeof setTimeout> | undefined
+  const updates: DataChange[] = []
 
   function needsDecisionRefresh(item: MessageItem) {
     return item.ruleSuggestion?.status === 'pending' || unrefreshedDecisions.has(item.id)
@@ -384,6 +389,7 @@ export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => voi
     ruleDecisions.add(messageId)
     try {
       await api('/notes/suggestion', { method: 'POST', body: { messageId, decision } })
+      if (decision === 'accept') onChanged([{ targets: ['memory'] }])
       if (!alive) return
       const suggestion = state.items.find(message => message.id === messageId)?.ruleSuggestion
       if (suggestion?.status === 'pending') {
@@ -428,15 +434,27 @@ export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => voi
     else if (reply.steps.length < event.index) void refresh(state)
   }
 
+  function queueChange(change: DataChange) {
+    // Несколько шагов одного плана или серии правок требуют только одного чтения.
+    updates.push(change)
+    updateTimer ??= setTimeout(() => {
+      updateTimer = undefined
+      if (document.visibilityState === 'visible') onChanged(updates.splice(0))
+    }, 90)
+  }
+
   function dispatch(event: ChatEvent) {
     const state = event.chatId ? chats.get(event.chatId) : undefined
     if (event.type === 'data_changed') {
-      onChanged('data_changed')
-      if (!event.chatId && active) {
+      if (event.windowId === windowId) return
+      queueChange(event.change)
+      if (!event.chatId && active && event.change.targets.includes('chats')) {
         void refreshArea(active)
         if (active.selected) void refresh(active.selected)
       }
     }
+    // В журнал попадают только завершённые ходы, включая ответы без изменений.
+    if (event.type === 'done') queueChange({ targets: ['chats'] })
     if (event.type === 'accepted' || event.type === 'done') {
       const area = state ? areaFor(state.sectionId) : active
       if (area) void refreshArea(area)
@@ -446,23 +464,34 @@ export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => voi
 
   function disconnect() {
     clearTimeout(reconnectTimer)
+    clearTimeout(heartbeatTimer)
+    clearTimeout(updateTimer)
+    updates.length = 0
+    updateTimer = undefined
     stream?.close()
     stream = undefined
     connected.value = false
   }
 
-  let interrupted = false
   function connect() {
     disconnect()
-    if (!navigator.onLine) return
+    if (!alive || !navigator.onLine || document.visibilityState !== 'visible') return
     const source = new EventSource(url, { withCredentials: true })
     stream = source
+    function heartbeat() {
+      if (source !== stream) return
+      clearTimeout(heartbeatTimer)
+      // После сна ОС соединение иногда остаётся формально открытым.
+      heartbeatTimer = setTimeout(connect, 45_000)
+    }
+    heartbeat()
+    source.addEventListener('heartbeat', heartbeat)
     source.addEventListener('ready', async () => {
       if (source !== stream) return
       connected.value = true
-      // Пропущенные во время обрыва изменения данных не переигрываются по SSE.
-      onChanged(interrupted ? 'data_changed' : 'ready')
-      interrupted = false
+      // Подписка уже действует. Даже после перезапуска процесса обычные чтения
+      // покрывают весь разрыв, не требуя хранить или воспроизводить события.
+      onChanged()
       const areasToRefresh = new Set([...submissions].map(state => areaFor(state.sectionId)))
       if (active) areasToRefresh.add(active)
       const resume = [...chats.values()].filter(state =>
@@ -477,9 +506,8 @@ export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => voi
     }
     source.onerror = () => {
       if (source !== stream) return
-      interrupted = true
       disconnect()
-      if (!navigator.onLine) return
+      if (!navigator.onLine || document.visibilityState !== 'visible') return
       // Обычное чтение обнаружит истечение сессии, EventSource не отдаёт HTTP-статус.
       if (active) void refreshArea(active)
       reconnectTimer = setTimeout(connect, 2000)
@@ -487,17 +515,24 @@ export function useNoteChat(onChanged: (reason: 'data_changed' | 'ready') => voi
   }
 
   function resume() {
-    if (document.visibilityState === 'visible') connect()
+    if (document.visibilityState !== 'visible') disconnect()
+    else if (!stream) connect()
+    else if (connected.value) onChanged()
   }
+  function restore(event: PageTransitionEvent) { if (event.persisted) connect() }
   onMounted(() => {
     window.addEventListener('online', connect)
     window.addEventListener('offline', disconnect)
+    window.addEventListener('pageshow', restore)
+    window.addEventListener('pagehide', disconnect)
     document.addEventListener('visibilitychange', resume)
     connect()
   })
   onBeforeUnmount(() => {
     window.removeEventListener('online', connect)
     window.removeEventListener('offline', disconnect)
+    window.removeEventListener('pageshow', restore)
+    window.removeEventListener('pagehide', disconnect)
     document.removeEventListener('visibilitychange', resume)
     disconnect()
     alive = false

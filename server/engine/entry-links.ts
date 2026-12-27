@@ -161,11 +161,26 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   await replaceIndex(tx, after.id, rows)
 }
 
-export async function entryRelations(tx: Tx, id: string, at: string) {
-  const links: EntryLink[] = await tx.select({
+function linkTargets(tx: Tx, id: string, at: string): Promise<EntryLink[]> {
+  return tx.select({
     at: entryLinks.at, targetId: entryLinks.targetId, area: entries.area, title: entries.title,
   }).from(entryLinks).leftJoin(entries, and(eq(entryLinks.targetId, entries.id), targets(at)))
     .where(and(eq(entryLinks.sourceId, id), gt(entryLinks.at, -1))).orderBy(entryLinks.at)
+}
+
+// Вставленные текстом ссылки могут получить привязки без выбора в подсказке.
+// Отдаём только их цели, пока позиции соответствуют версии открытого текста.
+export function savedEntryLinks(pool: Pool, sourceId: string, version: number) {
+  return withTransaction(pool, async (tx) => {
+    const now = new Date().toISOString()
+    const [source] = await tx.select({ id: entries.id }).from(entries)
+      .where(and(eq(entries.id, sourceId), eq(entries.version, version), targets(now)))
+    return { links: source ? await linkTargets(tx, source.id, now) : null }
+  }, 'read')
+}
+
+export async function entryRelations(tx: Tx, id: string, at: string) {
+  const links = await linkTargets(tx, id, at)
   const sources = await tx.selectDistinctOn([entries.id], {
     id: entries.id, title: entries.title, area: entries.area, body: entries.body, at: entryLinks.at,
   }).from(entryLinks).innerJoin(entries, eq(entryLinks.sourceId, entries.id))

@@ -32,7 +32,7 @@ export function eventStreams(pool: Pool, chat: Chat) {
     const timer = setInterval(async () => {
       try {
         await authenticate(pool, event)
-        if (!res.writableEnded) res.write(': heartbeat\n\n')
+        if (!res.writableEnded) res.write('event: heartbeat\ndata: {}\n\n')
       }
       catch { res.end() }
     }, 15000)

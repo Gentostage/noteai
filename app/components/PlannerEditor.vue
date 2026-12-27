@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { SectionMeta } from '#shared/model'
+import type { DataChange } from '#shared/live'
+import { entryTokens } from '#shared/entry-links'
 import {
   entryLines, type EntryArea, type EntryCommand, type EntryDetail, type EntryExtension,
   type EntryLink, type EntryPeriod, type EntrySuggestion, type EntrySuggestions,
@@ -16,7 +18,7 @@ const props = defineProps<{
   back: string
   sections: SectionMeta[]
   timeZone: string
-  revision: number
+  updates: DataChange[]
   store: ReturnType<typeof useEntryDrafts>
 }>()
 const emit = defineEmits<{
@@ -29,6 +31,10 @@ const emit = defineEmits<{
 const api = useNoteApi()
 const draft = shallowRef<EntryDraft>()
 const detail = shallowRef<EntryDetail>()
+// После создания известен путь из родительского редактора. Квитанции достаточно,
+// чтобы сразу предложить добавить подзапись без повторного чтения всего текста.
+const initialPath = props.target.path ?? []
+const entryPath = computed(() => detail.value?.path ?? initialPath)
 const notebook = computed(() => (draft.value?.area ?? props.target.area) === 'notes')
 const links = shallowRef<EntryLink[]>([])
 const choices = shallowRef<{ token: FollowLink, items: EntrySuggestion[] }>()
@@ -62,6 +68,17 @@ const label = computed(() => props.sections.find(section => section.id === draft
 const clock = computed(() => calendarTime(props.timeZone))
 const period = computed(() => values.value && calendarPeriod(values.value, clock.value))
 const name = computed(() => values.value?.title || values.value?.body.split(/\r?\n/)[0]?.slice(0, 60) || 'Запись')
+watch(() => values.value?.title, async (title) => {
+  const field = titleBox.value?.textareaRef
+  if (!field || field !== document.activeElement || title === undefined || field.value === title) return
+  // Браузер сбрасывает выделение при замене value. Код редактора загружается по требованию.
+  const { value, selectionStart: from, selectionEnd: to, selectionDirection } = field
+  const { editorChanges } = await import('~/utils/editor-changes')
+  if (field !== document.activeElement || field.value !== title) return
+  const changes = editorChanges(value, title, from)
+  const start = changes.mapPos(from, 1)
+  field.setSelectionRange(start, Math.max(start, changes.mapPos(to, -1)), selectionDirection)
+})
 const lines = computed(() => values.value?.checkedLines ? entryLines(values.value.body) : [])
 const checked = computed(() => new Set(values.value?.checkedLines))
 const now = useQuickNoteClock(() => [draft.value?.expiresAt ?? null], props.timeZone)
@@ -138,6 +155,7 @@ function addChild() {
   if (!draft.value?.id || !values.value) return
   emit('open', {
     parentId: draft.value.id, area: draft.value.area,
+    path: [...entryPath.value, { id: draft.value.id, title: values.value.title }],
     day: values.value.startDate ?? undefined, startAt: values.value.startAt ?? undefined,
   }, name.value)
 }
@@ -178,7 +196,7 @@ async function load(initial = false) {
   failed.value = ''
   try {
     const data = await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }), { signal: controller.signal })
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || (draft.value?.version ?? 0) > data.entry.version) return
     if (!draft.value) draft.value = props.store.begin(data.entry.parentId, data.entry)
     else props.store.reconcile(draft.value, data.entry)
     if (draft.value.values.body === data.entry.body && !dirty.value) links.value = data.links
@@ -235,11 +253,49 @@ onBeforeUnmount(() => {
 watch(() => draft.value?.id, (id) => {
   if (id && draft.value && !props.target.id) emit('identify', id, draft.value.key)
 })
-watch(() => draft.value?.version, (version) => {
-  if (version && version !== detail.value?.entry.version && values.value?.body.includes('[[')) void load()
+watch(() => draft.value?.version, async (version, _, cleanup) => {
+  const current = values.value
+  const id = draft.value?.id
+  if (!version || !id || !current || dirty.value || version === detail.value?.entry.version
+    || !current.body.includes('[[') || current.body === detail.value?.entry.body) return
+  // Новые ссылки, вставленные как текст без выбора в подсказке, разрешает сервер.
+  const bound = new Set(current.links?.map(link => link.at))
+  if (!entryTokens(current.body).some(token => !bound.has(token.at))) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  const query = new URLSearchParams({ sourceId: id, version: String(version) })
+  try {
+    const result = await api<{ links: EntryLink[] | null }>('/planner/links?' + query, { signal: controller.signal })
+    if (result.links && !dirty.value && draft.value?.version === version) links.value = result.links
+  }
+  catch { /* При открытии ссылки доступен обычный поиск цели. */ }
 }, { flush: 'post' })
-// Пока выбирается период, сохраняем исходную версию. Чужая правка вызовет обычный конфликт.
-watch(() => props.revision, () => { if (modal.value !== 'date') void load() })
+
+const invalidated = ref(false)
+watch(() => props.updates, (updates) => {
+  const current = draft.value?.id ?? props.target.id
+  if (!current && !draft.value?.busy) return
+  const related = new Set([current, ...links.value.map(item => item.targetId)])
+  for (const link of values.value?.links ?? []) related.add(link.targetId)
+  for (const item of entryPath.value) related.add(item.id)
+  for (const item of detail.value?.children ?? []) related.add(item.id)
+  for (const item of detail.value?.backlinks ?? []) related.add(item.id)
+  if (!updates.length || updates.some(change => !change.entryIds || change.entryIds.some(id => related.has(id)))) {
+    invalidated.value = true
+  }
+})
+// Не теряем уведомление, если другой клиент успел сохранить правку между
+// фиксацией нашего запроса и его ответом. При выборе периода проверится исходная версия.
+watch([invalidated, () => draft.value?.busy, () => draft.value?.pending, pending, modal], () => {
+  if (!invalidated.value || draft.value?.busy || draft.value?.pending || pending.value || modal.value === 'date') return
+  invalidated.value = false
+  void load()
+})
+
+function childChanged() {
+  emit('changed')
+  invalidated.value = true
+}
 watch(() => draft.value?.conflict, async (value) => {
   if (!value) return
   void textBox.value?.finish()
@@ -348,7 +404,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
   ]
   if (current.values.checkedLines) actions.push({ label: 'Изменить список', onSelect: () => { void textBox.value?.startEditing() } })
   if (!current.id) return [actions]
-  if (notebook.value && detail.value && detail.value.path.length < 4) {
+  if (notebook.value && entryPath.value.length < 4) {
     actions.push({ label: 'Добавить подзапись', disabled: !manageable.value, onSelect: addChild })
   }
   const placement: DropdownMenuItem[] = [
@@ -378,10 +434,10 @@ const menu = computed<DropdownMenuItem[][]>(() => {
           <span class="truncate">{{ notebook ? 'Заметки' : back }}</span>
         </UButton>
         <nav
-          v-if="notebook && detail?.path.length" aria-label="Путь к заметке" class="min-w-0 items-center overflow-x-auto"
+          v-if="notebook && entryPath.length" aria-label="Путь к заметке" class="min-w-0 items-center overflow-x-auto"
           :class="showStatus ? 'hidden sm:flex sm:max-w-1/2' : 'flex'"
         >
-          <template v-for="parent of detail.path" :key="parent.id">
+          <template v-for="parent of entryPath" :key="parent.id">
             <span class="text-muted" aria-hidden="true">/</span>
             <UButton color="neutral" variant="link" class="min-h-11 max-w-48 px-2 text-muted" @click="openNote(parent.id)">
               <span class="truncate">{{ parent.title || 'Без названия' }}</span>
@@ -462,15 +518,15 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 <UButton v-else variant="link" class="px-0" @click="addLine">Добавить</UButton>
               </template>
             </DocumentText>
-            <template v-if="!draft.expiresAt && draft.id && detail">
-              <h2 v-if="detail.children.length" class="mt-2 mb-1 text-[13px] text-muted">
+            <template v-if="!draft.expiresAt && draft.id">
+              <h2 v-if="detail?.children.length" class="mt-2 mb-1 text-[13px] text-muted">
                 Подзаписи<span v-if="detail.entry.taskCount">, {{ detail.entry.doneCount }} из {{ detail.entry.taskCount }}</span>
               </h2>
               <PlannerRow
-                v-for="child in detail.children" :key="child.id" :entry="child" :sections="sections" :time-zone="timeZone"
-                @open="emit('open', { id: $event, area: child.area }, name)" @changed="emit('changed')"
+                v-for="child in detail?.children" :key="child.id" :entry="child" :sections="sections" :time-zone="timeZone"
+                @open="emit('open', { id: $event, area: child.area }, name)" @changed="childChanged"
               />
-              <UButton v-if="!notebook && detail.path.length < 4" variant="link" class="px-0" @click="addChild">Добавить подзапись</UButton>
+              <UButton v-if="!notebook && entryPath.length < 4" variant="link" class="px-0" @click="addChild">Добавить подзапись</UButton>
             </template>
             <section v-if="detail?.backlinks.length" aria-label="Ссылаются сюда" class="mt-4 border-t border-default pt-4">
               <h2 class="mb-1 text-[13px] font-medium text-muted">Ссылаются сюда</h2>

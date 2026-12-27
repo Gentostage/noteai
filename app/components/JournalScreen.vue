@@ -4,7 +4,7 @@ import type { JournalEntry, JournalPage } from '#shared/chat'
 import { formatCell } from '#shared/format'
 import { RequestError } from '~/composables/useNoteApi'
 
-const props = defineProps<{ timeZone: string, fullscreen: boolean, opener?: HTMLElement }>()
+const props = defineProps<{ timeZone: string, fullscreen: boolean, opener?: HTMLElement, revision: number }>()
 const open = defineModel<boolean>('open', { required: true })
 const api = useNoteApi()
 const toast = useToast()
@@ -18,6 +18,7 @@ const loading = ref(false)
 const failed = ref(false)
 const entryId = useId()
 let request: AbortController | undefined
+let invalidated = false
 
 const days = computed(() => {
   const grouped = new Map<string, JournalEntry[]>()
@@ -45,19 +46,32 @@ const clock = computed(() => new Intl.DateTimeFormat('ru-RU', {
 }))
 
 async function load(event?: MouseEvent) {
-  if (loading.value || !open.value) return
-  const cursor = before.value
+  if (request || !open.value) return
+  const cursor = event ? before.value : null
   const control = event?.currentTarget
   const controller = new AbortController()
   request = controller
-  loading.value = true
+  loading.value = !!event || !items.value.length
   failed.value = false
   try {
-    const query = '/journal?limit=20' + (cursor === null ? '' : '&before=' + cursor)
-    const page = await api<JournalPage>(query, { signal: controller.signal })
-    if (controller.signal.aborted) return
-    items.value = cursor === null ? page.items : [...items.value, ...page.items]
-    totals.value = cursor === null ? page.days : { ...totals.value, ...page.days }
+    // Во время набора меняется и содержание уже раскрытого шага.
+    // Обновляем все показанные страницы за один проход, сохраняя их ключи.
+    const wanted = cursor === null ? Math.max(20, items.value.length) : 20
+    const rows: JournalEntry[] = []
+    const days: JournalPage['days'] = {}
+    let page: JournalPage
+    let next = cursor
+    do {
+      const limit = Math.min(50, wanted - rows.length)
+      const query = '/journal?limit=' + limit + (next === null ? '' : '&before=' + next)
+      page = await api<JournalPage>(query, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      rows.push(...page.items)
+      Object.assign(days, page.days)
+      next = page.nextBefore
+    } while (next !== null && rows.length < wanted)
+    items.value = cursor === null ? rows : [...items.value, ...rows]
+    totals.value = cursor === null ? days : { ...totals.value, ...days }
     before.value = page.nextBefore
     month.value = page.month
     if (cursor !== null && page.items[0] && control === document.activeElement) {
@@ -72,13 +86,22 @@ async function load(event?: MouseEvent) {
     if (request === controller) {
       request = undefined
       loading.value = false
+      if (invalidated) {
+        invalidated = false
+        void load()
+      }
     }
   }
 }
 
+watch(() => props.revision, () => {
+  if (request) invalidated = true
+  else void load()
+})
 watch(open, (shown) => {
   request?.abort()
   request = undefined
+  invalidated = false
   loading.value = false
   if (shown) {
     items.value = []
@@ -97,7 +120,7 @@ async function undoEdit(entry: JournalEntry) {
   const clientId = undoIds.get(groupId) ?? newUuid()
   undoIds.set(groupId, clientId)
   try {
-    await api('/undo', { method: 'POST', body: { clientId, groupId } })
+    await api('/undo', { method: 'POST', notifySelf: true, body: { clientId, groupId } })
     undoIds.delete(groupId)
     items.value = items.value.map(item => item.manualGroupId === groupId
       ? { ...item, manualGroupId: undefined, outcome: { ...item.outcome, label: 'Отменено' } }

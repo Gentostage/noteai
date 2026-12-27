@@ -87,7 +87,7 @@ async function undo() {
   error.value = ''
   undoId ??= newClientId()
   try {
-    await api('/undo', { method: 'POST', body: { messageId: props.message.replyTo, clientId: undoId } })
+    await api('/undo', { method: 'POST', notifySelf: true, body: { messageId: props.message.replyTo, clientId: undoId } })
     undone.value = true
     emit('undone')
   }

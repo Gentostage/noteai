@@ -180,6 +180,17 @@ function startSession(phrase: string, items: ResponseInput) {
       },
     } satisfies ReturnType<ModelProvider['start']>
   }
+  if (phrase === 'Запиши заметку «Схема подсветки»: Проверить лампы перед открытием.') {
+    return {
+      async step({ results }) {
+        return results.length
+          ? { calls: [], reply: { kind: 'saved', text: 'Записал схему подсветки.' } }
+          : { calls: [{ id: randomUUID(), name: 'changeEntries', arguments: JSON.stringify({
+            commands: [{ op: 'create', area: 'notes', title: 'Схема подсветки', body: 'Проверить лампы перед открытием.' }],
+          }) }] }
+      },
+    } satisfies ReturnType<ModelProvider['start']>
+  }
   if (phrase === 'да' || phrase === 'ага') return confirmProposalSession(items)
   if (phrase === computedPhrase) return computedSession()
   if (phrase === passBalancePhrase) return passBalanceSession()

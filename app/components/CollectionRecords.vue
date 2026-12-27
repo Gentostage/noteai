@@ -170,7 +170,7 @@ let filterTimer: ReturnType<typeof setTimeout> | undefined
 let filterOpener: HTMLElement | undefined
 let nextOffset = 0
 let refreshAt = Infinity
-const scheduleRows = useTimeBoundary(refresh)
+const scheduleRows = useTimeBoundary(refresh, 'sse')
 
 function isPlannedDate(row: RecordRow, fieldId: string) {
   return fieldId === eventDateFieldId.value && plannedIds.value.has(row.id)

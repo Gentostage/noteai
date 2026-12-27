@@ -167,8 +167,11 @@ it('обновляет «Ближайшее» после повторного а
 
     const { id, version } = first.entries[0]!
     const second = await changeEntries([{ op: 'update', id, expectedVersion: version, title: 'Проверить маршрут' }], { ...context(pool), editId })
-    expect(second.groupId).toBe(first.groupId)
+    expect(second.groupId).not.toBe(first.groupId)
     expect((await home(now)).upcoming).toMatchObject([{ id, label: 'Проверить маршрут' }])
+    const third = await changeEntries([{ op: 'update', id, expectedVersion: version + 1, title: 'Проверить путь' }], { ...context(pool), editId })
+    expect(third.groupId).toBe(second.groupId)
+    expect((await home(now)).upcoming).toMatchObject([{ id, label: 'Проверить путь' }])
   }))
 
 it('показывает переходящий интервал в обоих днях, окончание ровно в полночь только в первом, момент во втором', () =>

@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
+import type { DataChange } from '../../shared/live'
 import type { EntryExtension } from '../../shared/planner'
 import { db } from '../db'
 import { sections, type ChatStep } from '../db/schema'
@@ -32,7 +33,7 @@ type Turn = {
   offer?: OfferRule
   signal: AbortSignal
   requestTimeoutMs?: number
-  onStep: (step: ChatStep, changed: boolean) => Promise<void>
+  onStep: (step: ChatStep, change?: DataChange) => Promise<void>
 }
 
 const maxSteps = 20
@@ -214,7 +215,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       if (seen.has(call.id)) throw new ModelError('Модель повторила идентификатор вызова.')
       seen.add(call.id)
       let step: ChatStep
-      let changed = false
+      let change: DataChange | undefined
       let extensionQuestion: string | undefined
       try {
         if (builtin && !tools.some(t => t.name === call.name)) {
@@ -229,6 +230,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
               pool, scope, timeZone, now, source: message.text, messageId: message.id,
               clientId: `chat:${message.id}:${reads + writes}:${key}`, retryGroupIds: priorGroupIds,
               forwarded: turn.forwarded,
+              onCommit: notice => { change = notice },
               offer: turn.offer,
             })
         if (outcome.result && typeof outcome.result === 'object' && 'groupId' in outcome.result && !outcome.result.groupId) {
@@ -236,7 +238,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         }
         if (call.name === deniedTool) deniedTool = undefined
         failedWrites.delete(call.name)
-        changed = outcome.changed
+        const changed = outcome.changed
         if (changed && ['applyPlan', 'saveNote', 'changeEntries'].includes(call.name) && outcome.result && typeof outcome.result === 'object'
           && 'groupId' in outcome.result && typeof outcome.result.groupId === 'string') {
           completed.set(key, outcome.result)
@@ -265,7 +267,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         failures++
         step = { name: call.name, ok: false, result: { error: await toolFailure(pool, call.name, error) } }
       }
-      await turn.onStep(step, changed)
+      await turn.onStep(step, change)
       // Продление за пределы родителя требует нового хода с ответом пользователя.
       if (extensionQuestion) {
         const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)

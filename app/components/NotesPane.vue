@@ -117,12 +117,19 @@ watch(query, () => {
   loadRequest?.abort()
   searchTimer = setTimeout(() => { void load() }, 230)
 })
+const refreshPending = ref(false)
+watch(() => props.revision, () => {
+  refreshPending.value = true
+})
+watch([refreshPending, () => draft.value?.busy, () => draft.value?.pending, acting], () => {
+  if (!refreshPending.value || acting.value || draft.value?.busy || draft.value?.pending) return
+  refreshPending.value = false
+  if (draft.value) void props.store.refresh(draft.value).catch(() => undefined)
+})
 watch([() => props.revision, () => props.store.revision.value], () => {
   clearTimeout(searchTimer)
-  void load()
-  if (draft.value && !acting.value) void props.store.refresh(draft.value).catch(() => undefined)
+  if (!draft.value) void load()
 })
-watch(() => props.store.online.value, (online) => { if (online) void load() })
 onMounted(() => { void load() })
 onBeforeUnmount(() => {
   loadRequest?.abort()
@@ -201,6 +208,7 @@ async function closeNote() {
   props.store.release(current)
   draft.value = undefined
   editing.value = false
+  void load()
   await nextTick()
   if (noteList.value) noteList.value.scrollTop = listScroll
   const row = noteList.value?.querySelector<HTMLElement>(

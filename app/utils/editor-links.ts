@@ -1,10 +1,11 @@
 import { autocompletion, pickedCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete'
 import { invertedEffects } from '@codemirror/commands'
 import { syntaxTree } from '@codemirror/language'
-import { Facet, StateEffect, StateField, Transaction, type EditorState, type Text } from '@codemirror/state'
+import { Facet, MapMode, StateEffect, StateField, Transaction, type EditorState, type Text } from '@codemirror/state'
 import { WidgetType, type EditorView } from '@codemirror/view'
 import { entryToken, entryTokens, type EntryToken } from '#shared/entry-links'
 import type { EntryBinding, EntryLink, EntrySuggestion, EntrySuggestions } from '#shared/planner'
+import { editorChanges } from './editor-changes'
 
 export type FollowLink = EntryToken & { targetId?: string | null, area?: EntryLink['area'] }
 type Navigation = {
@@ -15,7 +16,7 @@ type Navigation = {
 const navigation = Facet.define<Navigation, Navigation>({ combine: values => values[0]! })
 export const refreshLinks = StateEffect.define<EntryLink[]>()
 const selected = StateEffect.define<EntryLink>()
-const rewind = StateEffect.define<ReadonlyMap<number, EntryLink>>()
+const rewind = StateEffect.define<{ before: Text, after: Text, restore: EntryLink[], remove: EntryLink[] }>()
 
 function tokenTitle(doc: Text, at: number) {
   return /^\[\[([^[\]|\n]+)(?:\||\]\])/.exec(doc.sliceString(at, at + 305))?.[1]?.trim()
@@ -26,25 +27,66 @@ export const linkIndex = StateField.define<ReadonlyMap<number, EntryLink>>({
   update(prev, tr) {
     const incoming = tr.effects.find(e => e.is(refreshLinks))
     if (incoming) return new Map(incoming.value.map(link => [link.at, link]))
-    const past = tr.effects.find(e => e.is(rewind))
-    if (past) return past.value
+    const past = tr.effects.filter(e => e.is(rewind))
     const choice = tr.effects.find(e => e.is(selected))?.value
-    if (!choice && (!tr.docChanged || !prev.size)) return prev
+    if (!choice && !past.length && (!tr.docChanged || !prev.size)) return prev
     const next = new Map<number, EntryLink>()
     for (const [pos, link] of prev) {
-      const at = tr.changes.mapPos(pos, 1)
-      if (tokenTitle(tr.startState.doc, pos) === tokenTitle(tr.newDoc, at)) next.set(at, { ...link, at })
+      const at = tr.changes.mapPos(pos, 1, MapMode.TrackAfter)
+      const title = tokenTitle(tr.startState.doc, pos)
+      if (at !== null && title && title === tokenTitle(tr.newDoc, at)) next.set(at, { ...link, at })
+    }
+    if (past.length) {
+      const text = tr.newDoc.toString()
+      for (const { value: { before, after, restore, remove } } of past) {
+        if (remove.length) {
+          const changes = editorChanges(after, text, remove[0]!.at)
+          for (const link of remove) {
+            const at = changes.mapPos(link.at, 1, MapMode.TrackAfter)
+            if (at !== null && next.get(at)?.targetId === link.targetId
+              && tokenTitle(after, link.at) === tokenTitle(tr.newDoc, at)) next.delete(at)
+          }
+        }
+        if (restore.length) {
+          const changes = editorChanges(before, text, restore[0]!.at)
+          for (const link of restore) {
+            const at = changes.mapPos(link.at, 1, MapMode.TrackAfter)
+            if (at !== null && !next.get(at)?.targetId && tokenTitle(before, link.at) === tokenTitle(tr.newDoc, at)) {
+              next.set(at, { ...link, at })
+            }
+          }
+        }
+      }
     }
     if (choice) next.set(choice.at, choice)
     return next
   },
 })
 
-// Привязка восстанавливается вместе с текстом при локальных Undo и Redo.
+// Undo и Redo возвращают только изменённые привязки. Позиции вычисляем
+// по итоговому тексту, в котором уже есть правки с другого устройства.
 const linkHistory = invertedEffects.of((tr) => {
   if (!tr.docChanged && !tr.effects.some(e => e.is(selected) || e.is(rewind))) return []
+  const { doc: before } = tr.startState
+  const after = tr.newDoc
   const prev = tr.startState.field(linkIndex)
-  return prev === tr.state.field(linkIndex) ? [] : [rewind.of(prev)]
+  const next = tr.state.field(linkIndex)
+  if (prev === next) return []
+  const restore: EntryLink[] = []
+  const remove: EntryLink[] = []
+  for (const link of prev.values()) {
+    const at = tr.changes.mapPos(link.at, 1, MapMode.TrackAfter)
+    if (link.targetId && (at === null || next.get(at)?.targetId !== link.targetId)) restore.push(link)
+  }
+  const inverse = tr.changes.invertedDesc
+  for (const link of next.values()) {
+    const at = inverse.mapPos(link.at, 1, MapMode.TrackAfter)
+    const title = tokenTitle(after, link.at)
+    if (link.targetId && at !== null && title && title === tokenTitle(before, at) && prev.get(at)?.targetId !== link.targetId) {
+      remove.push(link)
+    }
+  }
+  return restore.length || remove.length ? [rewind.of({ before, after, restore, remove })] : []
 })
 
 export function bindingsIn(state: EditorState) {

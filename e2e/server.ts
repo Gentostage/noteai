@@ -9,6 +9,7 @@ import { draftStarted, modelKey, releaseResponse } from './model-config'
 export async function startServer(databaseUrl: string, {
   waitForHealth = true,
   host = '127.0.0.1',
+  port = 0,
   localAccess = false,
 } = {}) {
   const child = fork('.output/server/index.mjs', [], {
@@ -17,7 +18,7 @@ export async function startServer(databaseUrl: string, {
     env: {
       NODE_ENV: 'production',
       NITRO_HOST: host,
-      NITRO_PORT: '0',
+      NITRO_PORT: String(port),
       NITRO_SHUTDOWN_TIMEOUT: '5000',
       NUXT_PUBLIC_API_BASE: '/api',
       DATABASE_URL: databaseUrl,
@@ -40,7 +41,7 @@ export async function startServer(databaseUrl: string, {
   child.on('error', ready.reject)
   child.stdout!.setEncoding('utf8').on('data', (text: string) => {
     output = (output + text).slice(-4096)
-    // Nitro сам занимает свободный порт, чтобы два проекта не делили один адрес.
+    // По умолчанию Nitro сам занимает свободный порт.
     const origin = /Listening on (http:\/\/(?:127\.0\.0\.1|0\.0\.0\.0):\d+)\s/.exec(output)?.[1]
     if (origin) ready.resolve(origin)
   })

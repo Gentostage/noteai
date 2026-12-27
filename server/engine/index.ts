@@ -22,13 +22,15 @@ import { authorizeUndoTarget, reverseGroups, type UndoTarget } from './undo'
 import { writeChart } from './charts'
 import { ruleSchema, writeAcceptedRule, writeNote, writeRule } from './rules'
 import { saveEdit, type NoteWrite } from './note-edits'
+import type { DataChange } from '../../shared/live'
+import { describeChange } from './live'
 import { writeEntries } from './entry-write'
 import { chatAccess, scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
 import { setupOverview, writeWidgets } from './widgets'
 
 export { listNotes, listRules, readNote } from './rules'
 export { findEntries, readEntry } from './entry-read'
-export { findEntryLinks } from './entry-links'
+export { findEntryLinks, savedEntryLinks } from './entry-links'
 export { clearExpiredEntries } from './entry-life'
 export { plannerCalendar } from './planner-calendar'
 export { upcoming } from './upcoming'
@@ -42,7 +44,10 @@ export { EngineError } from './errors'
 export { runQuery } from './query'
 export { listWidgets, listWidgetTemplates, readOverview } from './widget-views'
 
-export type ChangeContext = Message & { pool: Pool, messageId?: string, timeZone?: string, now?: Date, scope?: ChatScope, retryGroupIds?: string[] }
+export type ChangeContext = Message & {
+  pool: Pool, messageId?: string, timeZone?: string, now?: Date, scope?: ChatScope, retryGroupIds?: string[],
+  onCommit?: (change: DataChange) => void,
+}
 
 export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now: Date, access?: ChatAccess) {
   const refs = new Map<string, string>()
@@ -145,7 +150,7 @@ async function preventDuplicateRows(tx: Tx, changes: Change[], previous: string[
 type VerifyPlan = (tx: Tx, phase: 'before' | 'after') => Promise<void>
 type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | { note: NoteWrite, editId?: string }
-  | { entries: EntryCommand[], editId?: string }
+  | { entries: EntryCommand[], editId?: string, windowId?: string }
 
 // Итог возвращается также при повторе clientId, даже если позже записи изменились.
 function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: Operation) {
@@ -186,17 +191,23 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
   const { clientId: requestId, source, expectedSchemaVersion } = parse(messageSchema, {
     clientId: context.clientId, source: context.source, expectedSchemaVersion: context.expectedSchemaVersion,
   })
-  return withTransaction(pool, async (tx, currentVersion) => {
+  let notice: DataChange | undefined
+  const result = await withTransaction(pool, async (tx, currentVersion) => {
     const access = await chatAccess(tx, scope)
     if (messageId) await access?.message(messageId)
     const edit = { requestId, source, schemaVersion: currentVersion, expectedSchemaVersion }
     if ('note' in operation && operation.editId) {
-      return saveEdit(tx, 'rule', 'id' in operation.note ? operation.note : {}, operation.editId, edit, () => writeNote(tx, operation.note))
+      return saveEdit(tx, 'rule', 'id' in operation.note ? operation.note : {}, operation.editId, edit, async () => {
+        const change = await writeNote(tx, operation.note)
+        notice = describeChange([change])
+        return change
+      })
     }
     if ('entries' in operation && operation.editId) {
       const first = operation.entries[0]!
-      const saved = await saveEdit(tx, 'entry', 'id' in first ? first : {}, operation.editId, edit, async () => {
+      const saved = await saveEdit(tx, 'entry', 'id' in first ? first : {}, operation.editId, { ...edit, windowId: operation.windowId }, async () => {
         const { changes } = await writeEntries(tx, operation.entries, { timeZone, now })
+        notice = describeChange(changes)
         return changes
       })
       return { ...saved, entries: [saved.note] }
@@ -303,8 +314,13 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
           .map((change, i) => ({ ...change, groupId: group!.id, position: start + i })))
       }
     }
-    return { groupId, schemaVersion, refs, ...operationResult(batches.flatMap(b => b.changes), operation) }
+    const changes = batches.flatMap(b => b.changes)
+    if (changes.length) notice = describeChange(changes, 'undo' in operation && 'messageId' in operation.undo)
+    return { groupId, schemaVersion, refs, ...operationResult(changes, operation) }
   })
+  // Только после COMMIT. При повторе запроса квитанция не порождает новое событие.
+  if (notice) context.onCommit?.(notice)
+  return result
 }
 
 export async function applyPlan(commands: unknown, context: ChangeContext & { buildOverview?: boolean }, verify?: VerifyPlan) {
@@ -315,7 +331,7 @@ export async function changeWidgets(commands: unknown, context: ChangeContext) {
   return apply(context, { widgets: parse(widgetPlanSchema, commands) })
 }
 
-export async function changeEntries(input: unknown, context: ChangeContext & { editId?: string }): Promise<EntryResult> {
+export async function changeEntries(input: unknown, context: ChangeContext & { editId?: string, windowId?: string }): Promise<EntryResult> {
   const entries = parse(entryCommandsSchema, input)
   const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
   const first = entries[0]!
@@ -323,7 +339,8 @@ export async function changeEntries(input: unknown, context: ChangeContext & { e
     || (first.op !== 'create' && !(first.op === 'update' && first.expectedVersion)))) {
     throw new EngineError('VALIDATION', 'Автосохранение доступно только для одной ручной правки с версией или новой записи.')
   }
-  const result = await apply(context, { entries, editId })
+  const windowId = parse(z.uuid().toLowerCase().optional(), context.windowId)
+  const result = await apply(context, { entries, editId, windowId })
   return { groupId: result.groupId, refs: result.refs, entries: result.entries! }
 }
 

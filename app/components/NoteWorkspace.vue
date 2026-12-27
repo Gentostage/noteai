@@ -3,6 +3,7 @@ import { today } from '@internationalized/date'
 import type { ChatItem, ChatTransition } from '#shared/chat'
 import type { GoalView } from '#shared/goals'
 import type { HomePage as HomeSnapshot } from '#shared/home'
+import type { DataChange, DataTarget } from '#shared/live'
 import type { Catalog, Session } from '#shared/model'
 import { calculationFields } from '#shared/record-labels'
 import type { UpcomingItem } from '#shared/upcoming'
@@ -20,6 +21,7 @@ const sectionBody = useTemplateRef('sectionBody')
 const sectionTabs = useTemplateRef('sectionTabs')
 const chatOpen = ref(false)
 const journalOpen = ref(false)
+const journalRevision = ref(0)
 const journalOpener = shallowRef<HTMLElement>()
 const selectedGoal = shallowRef<{ goal: GoalView, opener: HTMLElement }>()
 const mobileControls = useTemplateRef('mobileControls')
@@ -27,6 +29,8 @@ const sectionControls = useTemplateRef('sectionControls')
 const profileButton = useTemplateRef('profileButton')
 const notesPane = useTemplateRef('notesPane')
 const notesRevision = ref(0)
+const goalRevision = ref(0)
+const entryUpdates = shallowRef<DataChange[]>([])
 const noteDrafts = useNoteDrafts()
 const entryDrafts = useEntryDrafts()
 const plannerPane = useTemplateRef('plannerPane')
@@ -58,7 +62,7 @@ const navigationId = computed(() => {
   const target = plannerPage.value?.target?.area
   return target ? catalog.value?.[target]?.id : sectionId.value
 })
-const plannerRevision = computed(() => notesRevision.value + entryDrafts.revision.value)
+const plannerRevision = ref(0)
 const activeDrafts = computed(() => entryDrafts.drafts.value.filter(d => (d.area === 'notes') === isNotebook.value))
 const transitionName = ref<string>()
 const overviewTab = 'overview'
@@ -196,6 +200,7 @@ function focusNotebookSearch(event: KeyboardEvent) {
     notebookPane.value?.focusSearch()
   }
 }
+let initialLoad: ReturnType<typeof setTimeout> | undefined
 onMounted(() => {
   if (window.history.state?.[homeChatHistoryKey] || window.history.state?.[memoryHistoryKey]) {
     const { [homeChatHistoryKey]: _open, [memoryHistoryKey]: _memory, ...state } = window.history.state
@@ -208,9 +213,14 @@ onMounted(() => {
   viewport?.addEventListener('scroll', resize)
   window.addEventListener('popstate', onPopState)
   window.addEventListener('keydown', focusNotebookSearch)
-  void refresh()
+  // Сначала подписываемся, затем читаем снимок, чтобы не потерять правку на старте.
+  // Если прокси блокирует SSE, сам экран всё равно доступен.
+  initialLoad = setTimeout(() => {
+    if (!catalog.value && document.visibilityState === 'visible') void refresh()
+  }, 800)
 })
 onBeforeUnmount(() => {
+  clearTimeout(initialLoad)
   desktop.removeEventListener('change', resize)
   homeDesktop.removeEventListener('change', resize)
   viewport?.removeEventListener('resize', resize)
@@ -222,8 +232,16 @@ onBeforeUnmount(() => {
 
 let request = 0
 let overviewRequest: AbortController | undefined
-const scheduleOverview = useTimeBoundary(() => { void refreshOverview() })
+const scheduleOverview = useTimeBoundary(() => { void refreshOverview() }, 'sse')
+let overviewStale = false
+const overviewVisible = computed(() => !plannerPage.value && !memory.value && (isHome.value || tabId.value === overviewTab))
+function invalidateOverview() {
+  if (overviewVisible.value) void refreshOverview()
+  else overviewStale = true
+}
+watch(overviewVisible, visible => { if (visible && overviewStale) void refreshOverview() })
 async function refreshOverview() {
+  overviewStale = false
   const id = sectionId.value
   overviewRequest?.abort()
   if (isPlanner.value || isNotebook.value) return
@@ -278,9 +296,29 @@ async function saveWidget(command: WidgetCommand) {
   }
 }
 
-const chatStore = useNoteChat((reason) => {
-  notesRevision.value++
-  if (!isHome.value || reason === 'data_changed') void refresh()
+const chatStore = useNoteChat((changes) => {
+  clearTimeout(initialLoad)
+  if (journalOpen.value) journalRevision.value++
+  // При переподключении набора изменений нет. Перечитываем текущее представление.
+  const affects = (target: DataTarget, id?: string | null) => !changes || changes.some(change =>
+    change.targets.includes(target) && (id === undefined || !change.sectionIds || change.sectionIds.includes(id)))
+  if (memory.value && affects('memory', profileOpen.value ? null : sectionId.value)) notesRevision.value++
+  const entries = changes?.filter(change => change.targets.includes('planner') || change.targets.includes('notes'))
+  if (!entries || entries.length) {
+    entryUpdates.value = entries ?? []
+    if (affects(isNotebook.value ? 'notes' : 'planner')) plannerRevision.value++
+  }
+  const structure = affects('catalog')
+  const rows = affects('records')
+  if (selectedGoal.value && (structure || rows || affects('goals', selectedGoal.value.goal.sectionId))) goalRevision.value++
+  if (structure) return void refresh()
+  if (isHome.value) {
+    if (rows || affects('planner') || affects('widgets') || affects('goals')) invalidateOverview()
+  }
+  else if (!isPlanner.value && !isNotebook.value) {
+    if (rows) revision.value++
+    if (rows || affects('widgets', sectionId.value) || affects('goals', sectionId.value)) invalidateOverview()
+  }
 })
 const area = computed(() => chatStore.areaFor(sectionId.value))
 const draft = computed({
@@ -291,10 +329,14 @@ watch(area, chatStore.activate, { immediate: true, flush: 'sync' })
 const { connected } = chatStore
 
 function plannerChanged() {
-  notesRevision.value++
-  if (isHome.value) void refreshOverview()
+  plannerRevision.value++
+  if (isHome.value) invalidateOverview()
 }
-watch(entryDrafts.revision, () => { if (isHome.value) void refreshOverview() })
+watch(entryDrafts.revision, plannerChanged)
+
+// Список остаётся смонтирован для сохранения прокрутки, но за редактором его не видно.
+const visibleListRevision = computed<number>(previous =>
+  plannerPage.value?.target || memory.value ? previous ?? 0 : plannerRevision.value)
 
 function openEntry(target: EntryTarget) {
   const back = isHome.value ? 'Главная' : isNotebook.value ? 'Заметки' : plannerTab.value === 'calendar' ? 'Календарь' : 'Дела'
@@ -586,7 +628,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
                 v-else-if="collection && collection.id === item.value" ref="records"
                 :collection="collection" :catalog="catalog!" :fields="fields" :revision="revision"
                 :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
-                :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="refresh"
+                :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="invalidateOverview"
               />
             </template>
           </UTabs>
@@ -609,13 +651,13 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
       v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage" ref="plannerPane"
       v-model:tab="plannerTab" v-model:day="plannerDay" class="home-data" :inert="!wide && chatOpen"
       :planner="catalog.planner" :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
-      :drafts="activeDrafts" :revision="plannerRevision" @changed="plannerChanged" @open="openEntry"
+      :drafts="activeDrafts" :revision="visibleListRevision" @changed="plannerChanged" @open="openEntry"
       @memory="openMemory('section')" @archive="openArchive"
     />
     <NotebookPane
       v-if="isNotebook && catalog?.notes" v-show="!memory && !plannerPage" ref="notebookPane"
       class="home-data" :inert="!wide && chatOpen" :section="catalog.notes" :sections="catalog.sections"
-      :desktop="wide" :time-zone="session.timeZone" :drafts="activeDrafts" :revision="plannerRevision"
+      :desktop="wide" :time-zone="session.timeZone" :drafts="activeDrafts" :revision="visibleListRevision"
       @open="openEntry" @changed="plannerChanged" @memory="openMemory('section')"
     />
     <main
@@ -638,7 +680,7 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
     <template v-if="plannerPage && !memory && catalog">
       <PlannerEditor
         v-if="plannerPage.target" :key="plannerPage.key" class="home-data" :target="plannerPage.target" :back="plannerPage.back"
-        :sections="catalog.sections" :store="entryDrafts" :revision="plannerRevision" :time-zone="session.timeZone"
+        :sections="catalog.sections" :store="entryDrafts" :updates="entryUpdates" :time-zone="session.timeZone"
         @identify="pages.identify" @back="pages.back" @changed="plannerChanged" @list="showEntryList"
         @open="(target, name) => pages.show(name, target)"
       />
@@ -662,10 +704,10 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
       :opener="historyOpener" :reload="reloadChats" :save="chatStore.changeChat"
       @select="selectChat" @select-draft="selectDraft" @create="createChat"
     />
-    <JournalScreen v-model:open="journalOpen" :fullscreen="!wide" :time-zone="session.timeZone" :opener="journalOpener" />
+    <JournalScreen v-model:open="journalOpen" :revision="journalRevision" :fullscreen="!wide" :time-zone="session.timeZone" :opener="journalOpener" />
     <LazyGoalDialog
       v-if="selectedGoal" :initial="selectedGoal.goal" :opener="selectedGoal.opener" :back="sectionName ?? 'Главная'"
-      :revision="notesRevision" :time-zone="session.timeZone" :fullscreen="!wide"
+      :revision="goalRevision" :time-zone="session.timeZone" :fullscreen="!wide"
       @edit="editGoal(selectedGoal.goal)"
       @record="id => openUpcoming({ ...selectedGoal!.goal, id })"
       @removed="refreshOverview" @close="selectedGoal = undefined"

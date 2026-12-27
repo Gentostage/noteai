@@ -121,18 +121,19 @@ function scheduleClock() {
   clockTimer = setTimeout(syncClock, Math.max(1, next - now))
 }
 
-function syncClock() {
+function syncClock(reload = true) {
+  if (document.visibilityState !== 'visible') return
   const previous = todayKey.value
   todayDate.value = today(props.timeZone)
   if (previous !== todayKey.value && props.day === previous) {
     selectDay(todayDate.value, Boolean(grid.value?.contains(document.activeElement)))
   }
-  refreshRevision.value++
+  if (reload) refreshRevision.value++
   scheduleClock()
 }
 
 function onVisible() {
-  if (!document.hidden) syncClock()
+  syncClock(false)
 }
 
 async function load() {
@@ -193,15 +194,15 @@ async function mark(entry: EntryPreview) {
   catch (error) {
     if (error instanceof RequestError && error.status < 500) retries.delete(entry.id)
     toast.add({ color: 'error', title: error instanceof RequestError ? error.message : 'Не удалось изменить отметку.' })
+    refreshRevision.value++
   }
   finally {
     pending.delete(entry.id)
-    refreshRevision.value++
   }
 }
 
 watch([path, () => props.timeZone, () => props.revision, refreshRevision], load)
-watch(() => props.timeZone, syncClock)
+watch(() => props.timeZone, () => syncClock(false))
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisible)
   window.addEventListener('focus', onVisible)

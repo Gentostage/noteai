@@ -7,7 +7,9 @@ export function timeBoundary(snapshot?: TimeBoundary) {
   return next > now ? performance.now() + next - now : Infinity
 }
 
-export function useTimeBoundary(refresh: () => void) {
+// Представления с серверными данными после сна перечитываются при ready в общем SSE.
+// Локальным часам нужен свой пересчёт при возврате на вкладку.
+export function useTimeBoundary(refresh: () => void, source: 'local' | 'sse' = 'local') {
   let timer: ReturnType<typeof setTimeout> | undefined
   let resumeTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -32,6 +34,7 @@ export function useTimeBoundary(refresh: () => void) {
   }
 
   onMounted(() => {
+    if (source === 'sse') return
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('focus', resume)
     window.addEventListener('pageshow', restore)
