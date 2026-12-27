@@ -1,11 +1,12 @@
 import type { Session } from '#shared/model'
+import type { EntryExtension } from '#shared/planner'
 
 export function useSession() {
   return useState<Session | null>('session', () => null)
 }
 
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly details?: { extension?: EntryExtension }) {
     super(message)
   }
 }
@@ -38,7 +39,7 @@ export function useNoteApi() {
     const result = await response.json().catch(() => null)
     if (response.status === 401 && path !== '/auth/login') session.value = null
     if (!response.ok || result === null) {
-      throw new RequestError(readableError(path, result?.error), response.status)
+      throw new RequestError(readableError(path, result?.error), response.status, result?.error?.details)
     }
     return result as T
   }

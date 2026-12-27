@@ -1,4 +1,6 @@
-export type EntryTarget = { id?: string, parentId?: string, day?: string, draftKey?: string, focusChildId?: string }
+export type EntryTarget = {
+  id?: string, parentId?: string, day?: string, startAt?: string, endAt?: string, draftKey?: string, focusChildId?: string
+}
 type Page = {
   key: string
   area: string | null

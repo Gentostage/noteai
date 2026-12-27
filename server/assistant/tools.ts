@@ -89,7 +89,7 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'Ежедневник, атомарно. create: ref?, title, body?, parentId?, labelSectionId?, quick?. Остальные: id, expectedVersion. update меняет поля или append. move: parentId (null в корень), beforeId?. mark: done. keep снимает срок только у существующей быстрой заметки, restore из архива.',
+  tool('changeEntries', 'Атомарно. create: ref?, title, body?, parentId?, labelSectionId?, quick?. Иначе id, expectedVersion. update: поля, append, extendMinutes, shiftDays или shiftMinutes. move: parentId (null в корень), beforeId?. mark: done. keep снимает срок у быстрой заметки, restore из архива.',
     z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
     z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
   tool('readRecipe', 'Техническая справка о командах.',

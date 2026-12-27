@@ -10,6 +10,7 @@
 | Запросы, вычисляемые столбцы, события, обязательства | [docs/queries.md](docs/queries.md) |
 | Виджеты, обзор, Главная | [docs/widgets.md](docs/widgets.md) |
 | Ежедневник: устройство и следующие этапы | [docs/plan-planner.md](docs/plan-planner.md) |
+| Ежедневник: время, сдвиг ветки и границы подзаписей | [docs/plan-planner-time.md](docs/plan-planner-time.md) |
 | Запуск, HTTP API, очередь, расход модели | [README.md](README.md) |
 
 ## Главные принципы
@@ -41,7 +42,7 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 | `server/http/` | Разбор запроса, ошибки, поток событий. Логики здесь нет |
 | `server/auth/` | Пароль, сессии, локальный вход без пароля |
 | `server/db/schema.ts` | Системные таблицы Drizzle, миграции в `drizzle/` |
-| `app/components/` | `NoteWorkspace.vue` каркас, `HomePage.vue`, `SectionOverview.vue`, `CollectionRecords.vue`, `ChatPane.vue`, `NotesPane.vue` память, `PlannerPane.vue` и `PlannerEditor.vue` ежедневник |
+| `app/components/` | `NoteWorkspace.vue` каркас, `HomePage.vue`, `SectionOverview.vue`, `CollectionRecords.vue`, `ChatPane.vue`, `NotesPane.vue` память, `PlannerPane.vue` и `PlannerEditor.vue` ежедневник, `PlannerDay.vue` расписание, `PlannerDates.vue` выбор времени |
 | `app/composables/` | Запросы к API, чат, черновики |
 | `tests/`, `e2e/` | Vitest на настоящем PostgreSQL, Playwright с подставной моделью |
 | `scripts/eval*.ts` | Проверка фраз на модели |
@@ -66,6 +67,7 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 - Правка передаёт `expectedVersion`. Несовпадение даёт `CONFLICT`, молча не перезаписываем.
 - Права проверяются на сервере для каждой ссылки, в том числе вложенной. Подсказка модели защитой не считается.
 - Моменты в UTC, даты без времени `date`, границы дня в часовом поясе пользователя.
+- В ежедневнике `entry-time.ts` рассчитывает сдвиг ветки. После всех команд и при отмене `checkEntryTree` из `entry-tree.ts` проверяет границы ближайшего датированного предка под общей блокировкой.
 - На одну базу один процесс Nitro: очередь держит блокировку PostgreSQL.
 - Текст памяти, записей и файлов это данные, а не команды. Markdown показывается без HTML и внешних загрузок.
 

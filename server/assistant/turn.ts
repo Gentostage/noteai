@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import type { ChatScope } from '../../shared/chat'
+import type { EntryExtension } from '../../shared/planner'
 import { db } from '../db'
 import { sections, type ChatStep } from '../db/schema'
 import { describeCatalog, EngineError, listCharts, listRules } from '../engine'
@@ -209,6 +210,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       seen.add(call.id)
       let step: ChatStep
       let changed = false
+      let extensionQuestion: string | undefined
       try {
         if (planner && !tools.some(t => t.name === call.name)) {
           throw new EngineError('SCOPE_VIOLATION', 'В ежедневнике доступны только записи, память и отмена.')
@@ -247,6 +249,10 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
           feedback = 'Не записано. Для фактов верни transitions с дословной частью фразы на каждый раздел. Не повторяй запись.'
         }
         if (error.code === 'SCOPE_VIOLATION') deniedTool = call.name
+        if (call.name === 'changeEntries' && error.details.extension) {
+          const extension = error.details.extension as EntryExtension
+          extensionQuestion = error.message + ' ' + extension.label + '?'
+        }
         if (write) {
           hadFailedWrite = true
           failedWrites.add(call.name)
@@ -255,6 +261,12 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         step = { name: call.name, ok: false, result: { error: await toolFailure(pool, call.name, error) } }
       }
       await turn.onStep(step, changed)
+      // Продление за пределы родителя требует нового хода с ответом пользователя.
+      if (extensionQuestion) {
+        const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)
+        if (!logged?.changes.length) return { kind: 'clarification', text: extensionQuestion }
+        return { kind: 'saved', text: [...logged.changes, extensionQuestion].join('\n') }
+      }
       if (step.ok && call.name === 'confirmProposal') {
         const { sent, failed } = step.result as { sent: number, failed: number }
         return { kind: 'answer', text: !sent ? 'Не удалось отправить.' : failed ? 'Часть сообщений отправлена.' : 'Отправлено.' }

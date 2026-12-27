@@ -170,3 +170,17 @@ it('обновляет «Ближайшее» после повторного а
     expect(second.groupId).toBe(first.groupId)
     expect((await home(now)).upcoming).toMatchObject([{ id, label: 'Проверить маршрут' }])
   }))
+
+it('показывает переходящий интервал в обоих днях, окончание ровно в полночь только в первом, момент во втором', () =>
+  withTemporaryDatabase(async (pool) => {
+    const { refs } = await changeEntries([
+      { op: 'create', ref: 'day', title: 'День', startDate: '2030-07-14' },
+      { op: 'create', ref: 'until', parentId: '$day', title: 'До полуночи', startAt: '2030-07-14T23:00', durationMinutes: 60 },
+      { op: 'create', ref: 'through', title: 'Через полночь', startAt: '2030-07-14T23:30', durationMinutes: 60 },
+      { op: 'create', ref: 'point', title: 'Начало дня', startAt: '2030-07-15T00:00' },
+    ], context(pool))
+    const result = await plannerCalendar({ from: '2030-07-14', to: '2030-07-15' }, context(pool))
+    expect(result.days.map(day => day.items.map(itemId))).toEqual([
+      [refs.day, refs.until, refs.through], [refs.through, refs.point],
+    ])
+  }))

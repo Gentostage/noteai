@@ -20,20 +20,25 @@ export function useEntryAction(changed: () => void) {
   const toast = useToast()
   const pending = ref(false)
   let retry: { key: string, clientId: string } | undefined
-  async function send(command: EntryCommand) {
+  async function send(command: EntryCommand | EntryCommand[], onBounds?: (error: RequestError) => void) {
     if (pending.value) return
-    const key = JSON.stringify(command)
+    const commands = Array.isArray(command) ? command : [command]
+    const key = JSON.stringify(commands)
     if (retry?.key !== key) retry = { key, clientId: newClientId() }
     pending.value = true
     try {
       const result = await api<EntryResult>('/planner/entries', {
-        method: 'POST', body: { clientId: retry.clientId, commands: [command] },
+        method: 'POST', body: { clientId: retry.clientId, commands },
       })
       retry = undefined
       changed()
       return result
     }
     catch (error) {
+      if (error instanceof RequestError && error.details?.extension && onBounds) {
+        onBounds(error)
+        return
+      }
       toast.add({ color: 'error', title: error instanceof RequestError ? error.message : 'Не удалось сохранить. Проверьте подключение.' })
       if (error instanceof RequestError && [404, 409].includes(error.status)) changed()
     }

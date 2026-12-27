@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { SectionMeta } from '#shared/model'
-import { entryLines, type EntryCommand, type EntryDetail } from '#shared/planner'
+import { entryLines, type EntryCommand, type EntryDetail, type EntryExtension, type EntryPeriod } from '#shared/planner'
 import { entryDirty, entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
 import { calendarPeriod, calendarTime } from '~/utils/plannerCalendar'
@@ -26,11 +26,19 @@ const draft = shallowRef<EntryDraft>()
 const detail = shallowRef<EntryDetail>()
 const editor = useTemplateRef('editor')
 const backButton = useTemplateRef('backButton')
+const dateButton = useTemplateRef('dateButton')
+const timeButton = useTemplateRef('timeButton')
+const chooseTime = ref(false)
 const titleBox = useTemplateRef('titleBox')
 const textBox = useTemplateRef('textBox')
 const conflict = useTemplateRef('conflict')
 const failed = ref('')
 const modal = ref<'date' | 'parent' | 'order' | 'label' | 'delete'>()
+const problem = shallowRef<RequestError>()
+const extension = computed(() => problem.value?.details?.extension)
+const accepted: EntryExtension['command'][] = []
+let proposedDate: EntryPeriod | undefined
+let proposedMove: EntryCommand | undefined
 const { send, pending } = useEntryAction(() => emit('changed'))
 const dirty = computed(() => !!draft.value && entryDirty(draft.value))
 const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
@@ -112,7 +120,7 @@ async function load(initial = false) {
 }
 
 onMounted(async () => {
-  const { id, parentId, day, draftKey } = props.target
+  const { id, parentId, day, startAt, endAt, draftKey } = props.target
   const local = props.store.drafts.value.find(item => draftKey === item.key || (id && item.id === id))
   if (local) {
     draft.value = local
@@ -125,6 +133,8 @@ onMounted(async () => {
     const fresh = props.store.begin(parentId ?? null)
     // Выбор дня сам по себе ещё не создаёт запись или черновик.
     if (day) fresh.base.startDate = fresh.values.startDate = day
+    if (startAt) fresh.base.startAt = fresh.values.startAt = startAt
+    if (endAt) fresh.base.endAt = fresh.values.endAt = endAt
     draft.value = fresh
     await nextTick()
     titleBox.value?.textareaRef?.focus()
@@ -140,7 +150,8 @@ onBeforeUnmount(() => {
 watch(() => draft.value?.id, (id) => {
   if (id && draft.value && !props.target.id) emit('identify', id, draft.value.key)
 })
-watch(() => props.revision, () => { void load() })
+// Пока выбирается период, сохраняем исходную версию. Чужая правка вызовет обычный конфликт.
+watch(() => props.revision, () => { if (modal.value !== 'date') void load() })
 watch(() => draft.value?.conflict, async (value) => {
   if (!value) return
   void textBox.value?.finish()
@@ -162,13 +173,76 @@ async function resolve(local: boolean) {
   }
 }
 
-async function perform(command: EntryCommand) {
-  if (!manageable.value) return
+function clearProblem() {
+  problem.value = undefined
+  accepted.length = 0
+  proposedDate = undefined
+  proposedMove = undefined
+}
+function openDates(time = false) {
   request?.abort()
-  const result = await send(command)
+  chooseTime.value = time
+  modal.value = 'date'
+}
+watch(modal, (value, previous) => {
+  clearProblem()
+  if (!value && previous === 'date') void nextTick(() => {
+    const target = chooseTime.value && timeButton.value ? timeButton.value : dateButton.value
+    target?.$el.focus({ preventScroll: true })
+    void load()
+  })
+})
+
+async function retry() {
+  const current = draft.value
+  if (!current) return
+  const error = await props.store.flush(current)
+  // При выборе времени до ввода заголовка границы впервые проверит автосохранение.
+  if (error?.details?.extension && !modal.value && current === draft.value) {
+    openDates()
+    await nextTick()
+    const { startAt, endAt, startDate, endDate } = current.values
+    proposedDate = { startAt, endAt, startDate, endDate }
+    problem.value = error
+  }
+}
+
+async function saveDate(period: EntryPeriod, extending = false) {
+  const current = draft.value
+  if (!current || current.busy || pending.value) return
+  if (!extending) clearProblem()
+  const { startAt, endAt, startDate, endDate } = current.values
+  edit(period)
+  const error = extending ? await props.store.extend(current, accepted) : await props.store.flush(current)
+  if (error && !current.conflict && !current.pending) {
+    // Отклонённый период остаётся в диалоге. При его закрытии черновик не повторяет неверную правку.
+    edit({ startAt, endAt, startDate, endDate })
+    proposedDate = period
+    problem.value = error
+    return
+  }
+  modal.value = undefined
+}
+
+async function perform(command: EntryCommand, extending = false) {
+  if (!manageable.value) return
+  if (!extending) clearProblem()
+  request?.abort()
+  const result = await send([command, ...accepted], (error) => {
+    proposedMove = command
+    problem.value = error
+  })
+  if (!result && problem.value) return
   modal.value = undefined
   if (result && (command.op === 'delete' || command.op === 'restore')) emit('back')
   else await load()
+}
+function extend() {
+  if (!extension.value || pending.value || draft.value?.busy) return
+  accepted.push(extension.value.command)
+  problem.value = undefined
+  if (proposedDate) void saveDate(proposedDate, true)
+  else if (proposedMove) void perform(proposedMove, true)
 }
 function act(op: 'keep' | 'delete' | 'restore') {
   const current = draft.value
@@ -178,7 +252,7 @@ function act(op: 'keep' | 'delete' | 'restore') {
 const menu = computed<DropdownMenuItem[][]>(() => {
   const current = draft.value!
   const actions: DropdownMenuItem[] = [
-    { label: 'Дата и время', onSelect: () => { modal.value = 'date' } },
+    { label: 'Дата и время', onSelect: () => openDates() },
     { label: current.values.done === null ? 'Сделать делом' : 'Убрать галочку дела',
       onSelect: () => edit({ done: current.values.done === null ? false : null }) },
   ]
@@ -206,7 +280,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
         </UButton>
         <DocumentStatus
           v-if="draft && !expired" :draft="draft" :dirty="dirty" :validation="validation" :online="store.online.value"
-          class="ms-auto flex-1" status-test-id="entry-save-status" @retry="store.flush(draft)"
+          class="ms-auto flex-1" status-test-id="entry-save-status" @retry="retry"
         />
         <UDropdownMenu v-if="draft && !expired && !draft.conflict" :items="menu" :content="{ align: 'end' }">
           <UButton aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="-me-2 size-11 shrink-0 justify-center" />
@@ -239,8 +313,15 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 @update:model-value="edit({ title: String($event) })" @keydown.enter.prevent="textBox?.startEditing()"
               />
             </div>
-            <div v-if="period || label" class="flex min-w-0 items-center gap-3 text-sm text-muted">
-              <UButton v-if="period" variant="link" class="min-w-0 px-0 text-start wrap-anywhere" @click="modal = 'date'">{{ period }}</UButton>
+            <div class="flex min-w-0 items-center gap-3 text-sm text-muted">
+              <UButton
+                ref="dateButton" variant="link" class="min-h-11 min-w-0 px-0 text-start wrap-anywhere" data-testid="planner-set-date"
+                @click="openDates()"
+              >{{ period || 'Дата и время' }}</UButton>
+              <UButton
+                v-if="values.startDate" ref="timeButton" variant="link" class="min-h-11 shrink-0 px-0"
+                @click="openDates(true)"
+              >Задать время</UButton>
               <span v-if="label" class="min-w-0 truncate">{{ label }}</span>
             </div>
             <DocumentText ref="textBox" label="Текст записи" :text="values.body" phones @edit="edit({ body: $event })">
@@ -270,7 +351,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
               />
               <UButton
                 v-if="detail.path.length < 4" variant="link" class="px-0"
-                @click="emit('open', { parentId: draft.id }, name)"
+                @click="emit('open', { parentId: draft.id, day: values.startDate ?? undefined, startAt: values.startAt ?? undefined }, name)"
               >Добавить подзапись</UButton>
             </template>
           </div>
@@ -287,8 +368,9 @@ const menu = computed<DropdownMenuItem[][]>(() => {
       </div>
     </footer>
     <PlannerDates
-      v-if="modal === 'date' && values" :time-zone="timeZone" :period="values"
-      @close="modal = undefined" @save="edit($event); modal = undefined"
+      v-if="modal === 'date' && values" :time-zone="timeZone" :period="values" :choose-time="chooseTime"
+      :busy="draft?.busy" :problem="problem?.message" :extension="extension?.label"
+      @close="modal = undefined" @save="saveDate" @clear-problem="clearProblem" @extend="extend"
     />
     <UModal v-else-if="modal === 'delete'" open title="Удалить запись?" :ui="{ content: 'max-w-sm' }" @update:open="!$event && (modal = undefined)">
       <template #body>
@@ -301,7 +383,8 @@ const menu = computed<DropdownMenuItem[][]>(() => {
     </UModal>
     <PlannerPlacement
       v-else-if="modal && modal !== 'date' && draft?.id && draft.version" :id="draft.id" :mode="modal" :parent-id="draft.parentId"
-      :sections="sections" :version="draft.version" :busy="pending" @close="modal = undefined" @save="perform"
+      :sections="sections" :version="draft.version" :busy="pending" :problem="problem?.message" :extension="extension?.label"
+      @close="modal = undefined" @save="perform" @extend="extend"
     />
   </main>
 </template>

@@ -19,11 +19,13 @@ function entryDates(calendar: QueryCalendar) {
   const startAt = sql`coalesce(${entries.startAt}, ${entries.endAt})`
   const endAt = sql`coalesce(${entries.endAt}, ${entries.startAt})`
   const localDay = (instant: SQL) => sql`(${instant} AT TIME ZONE ${calendar.timeZone})::date`
+  // У интервала в 00:00 нет длительности на следующем дне. Для момента оставляем саму дату.
+  const lastInstant = sql`case when ${endAt} > ${startAt} then ${endAt} - interval '1 microsecond' else ${endAt} end`
   const today = throughNow('date', calendar)
   const now = throughNow('datetime', calendar)
   return {
     startDay: sql`coalesce(${startDate}, ${localDay(startAt)})`,
-    endDay: sql`coalesce(${endDate}, ${localDay(endAt)})`,
+    endDay: sql`coalesce(${endDate}, ${localDay(lastInstant)})`,
     passed: sql`CASE WHEN ${endDate} IS NOT NULL THEN ${endDate} < ${today} ELSE ${endAt} < ${now} END`,
     future: sql`CASE WHEN ${startDate} IS NOT NULL THEN ${startDate} > ${today} ELSE ${startAt} > ${now} END`,
     startAt,

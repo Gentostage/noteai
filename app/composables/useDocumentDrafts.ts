@@ -141,14 +141,16 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
     if (editId === draft.editId && version === draft.version) reconcile(draft, remote)
   }
 
-  async function flush(draft: Draft) {
+  async function flush(draft: Draft, prepared?: Pending) {
     cancelTimer(draft)
-    if (draft.busy || draft.conflict || !online.value || !options.dirty(draft)) return
+    if (draft.busy || draft.conflict || (!online.value && !prepared) || !options.dirty(draft)) return
     if (!draft.pending) {
       if (options.validate(draft.values)) return
-      draft.pending = options.prepare(draft)
+      draft.pending = prepared ?? options.prepare(draft)
       persist(draft)
     }
+    // После подтверждения сохраняем полную команду и при обрыве связи до отправки.
+    if (!online.value) return
     draft.busy = true
     const { pending, editId } = draft
     try {
@@ -179,6 +181,7 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
           catch { if (draft.editId === editId) draft.pending = pending }
         }
       }
+      if (error instanceof RequestError) return error
     }
     finally {
       draft.busy = false

@@ -1,10 +1,10 @@
-import { entryCheckedLines, entryLines, type EntryCommand, type EntryDetail, type EntryItem, type EntryResult } from '#shared/planner'
+import { entryCheckedLines, entryLines, type EntryCommand, type EntryDetail, type EntryExtension, type EntryItem, type EntryResult } from '#shared/planner'
 import { useDocumentDrafts, type DocumentDraft } from './useDocumentDrafts'
 
 export type EntryFields = Pick<EntryItem, 'title' | 'body' | 'startDate' | 'endDate' | 'startAt' | 'endAt' | 'done' | 'checkedLines'>
 type EntryContext = Pick<EntryItem, 'parentId' | 'labelSectionId' | 'expiresAt'>
 type EntryChange = EntryFields & Extract<EntryCommand, { op: 'create' | 'update' }>
-type Pending = { clientId: string, commands: [EntryChange] }
+type Pending = { clientId: string, commands: [EntryChange, ...EntryExtension['command'][]] }
 export type EntryDraft = DocumentDraft<EntryFields, EntryItem, Pending, EntryContext>
 
 const empty: EntryFields = {
@@ -46,6 +46,13 @@ export function entryValidation({ title, body, startDate, endDate, startAt, endA
 
 export function useEntryDrafts() {
   const api = useNoteApi()
+  function prepare(draft: EntryDraft): Pending {
+    const values = fields(draft.values)
+    const command: EntryChange = draft.id && draft.version !== undefined
+      ? { op: 'update', id: draft.id, expectedVersion: draft.version, ...values }
+      : { op: 'create', parentId: draft.parentId, ...(!draft.parentId && { labelSectionId: draft.labelSectionId }), ...values }
+    return { clientId: newUuid(), commands: [command] }
+  }
   const store = useDocumentDrafts<EntryFields, EntryItem, Pending, EntryContext>({
     storagePrefix: 'noteai:entry-draft:',
     empty,
@@ -54,17 +61,12 @@ export function useEntryDrafts() {
     dirty: entryDirty,
     validate: entryValidation,
     read: async id => (await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }))).entry,
-    prepare(draft) {
-      const values = fields(draft.values)
-      const command: EntryChange = draft.id && draft.version !== undefined
-        ? { op: 'update', id: draft.id, expectedVersion: draft.version, ...values }
-        : { op: 'create', parentId: draft.parentId, ...(!draft.parentId && { labelSectionId: draft.labelSectionId }), ...values }
-      return { clientId: newUuid(), commands: [command] }
-    },
+    prepare,
     async write(pending, editId) {
-      const saved = await api<EntryResult>('/planner/entries', { method: 'POST', body: { ...pending, editId } })
+      const body = pending.commands.length === 1 ? { ...pending, editId } : pending
+      const saved = await api<EntryResult>('/planner/entries', { method: 'POST', body })
       const entry = saved.entries[0]
-      if (!entry || saved.entries.length !== 1) throw new Error('В ответе нет квитанции записи.')
+      if (!entry) throw new Error('В ответе нет квитанции записи.')
       return { ...entry, groupId: saved.groupId }
     },
     writtenFields: pending => fields(pending.commands[0]),
@@ -86,5 +88,14 @@ export function useEntryDrafts() {
     store.update(draft, patch)
   }
 
-  return { ...store, begin, update }
+  function extend(draft: EntryDraft, commands: EntryExtension['command'][]) {
+    if (draft.busy || draft.pending || draft.conflict) return
+    // У подтверждённого продления своя группа. Повтор сети должен отправить тот же список целиком.
+    const pending = prepare(draft)
+    pending.commands.push(...commands)
+    draft.editId = newUuid()
+    return store.flush(draft, pending)
+  }
+
+  return { ...store, begin, update, extend }
 }

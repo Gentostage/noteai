@@ -3,7 +3,9 @@ import { entryCheckedLines, entryLines, type EntryCommand } from '../../shared/p
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
-import { entryTime, quickExpiry } from './entry-life'
+import { quickExpiry } from './entry-life'
+import { entryPeriod, shiftedPeriod, type EntryShift } from './entry-time'
+import { checkEntryTree } from './entry-tree'
 import { activeEntry, archiveUntil } from './entry-read'
 import { EngineError } from './errors'
 import { scopeViolation, type ChatAccess } from './scope'
@@ -41,7 +43,7 @@ async function writable(tx: Tx, id: string, { now, timeZone }: Clock, access?: C
   return entry
 }
 
-function values(cmd: Content, before: Row | null, timeZone: string) {
+function values(cmd: Content, before: Row | null) {
   const title = cmd.title ?? before?.title ?? ''
   let body = cmd.body ?? before?.body ?? ''
   if (cmd.op === 'update' && cmd.append !== undefined) {
@@ -51,16 +53,6 @@ function values(cmd: Content, before: Row | null, timeZone: string) {
   }
   if (!title && !body.trim()) invalid('Укажите заголовок или текст записи.')
   const done = cmd.done === undefined ? before?.done ?? null : cmd.done
-  const startDate = cmd.startDate === undefined ? before?.startDate ?? null : cmd.startDate
-  const endDate = cmd.endDate === undefined ? before?.endDate ?? null : cmd.endDate
-  const startAt = cmd.startAt === undefined ? before?.startAt ?? null : entryTime(cmd.startAt, timeZone)
-  const endAt = cmd.endAt === undefined ? before?.endAt ?? null : entryTime(cmd.endAt, timeZone)
-  if ((startDate && startAt) || (endDate && !startDate) || (endAt && !startAt)) {
-    invalid('Выберите даты без времени или укажите начало и конец со временем. Очистите прежний вид даты.')
-  }
-  if ((endDate && startDate && endDate < startDate) || (endAt && startAt && Date.parse(endAt) < Date.parse(startAt))) {
-    invalid('Конец периода не может быть раньше начала.')
-  }
   const lines = entryLines(body)
   const quick = cmd.op === 'create' ? cmd.quick : !!before?.expiresAt
   let checkedLines = cmd.checkedLines === undefined ? before?.checkedLines ?? null : cmd.checkedLines
@@ -71,36 +63,13 @@ function values(cmd: Content, before: Row | null, timeZone: string) {
   if (checkedLines && (checkedLines.some(index => index >= lines.length) || new Set(checkedLines).size !== checkedLines.length)) {
     invalid('В списке нет такого пункта или галочка указана дважды.')
   }
-  return { title, body, done, startDate, endDate, startAt, endAt, checkedLines }
+  return { title, body, done, checkedLines }
 }
 
 async function save(tx: Tx, before: Row, patch: Partial<Row>, now: Date) {
   const [after] = await tx.update(entries).set({ ...patch, version: before.version + 1, updatedAt: now.toISOString() })
     .where(eq(entries.id, before.id)).returning()
   return after!
-}
-
-// Все изменения сериализуются блокировкой catalog_state. Проверка после плана
-// охватывает и потомков перемещённой ветки, и детей, добавленных перед отменой.
-export async function checkEntryTree(tx: Tx, changes: Change[]) {
-  const ids = [...new Set(changes.filter(c => c.kind === 'entry').map(c => c.after.id))]
-  if (!ids.length) return
-  const { rows } = await tx.execute(sql`
-    with recursive affected(id) as (
-      select unnest(${sql.param(ids)}::uuid[])
-      union
-      select e.id from app.entries e join affected a on e.parent_id = a.id where not e.archived
-    ), parents as (
-      select e.id, e.parent_id, e.label_section_id, 1 depth
-      from app.entries e join affected a on a.id = e.id where not e.archived
-      union all
-      select e.id, e.parent_id, e.label_section_id, p.depth + 1
-      from parents p join app.entries e on e.id = p.parent_id where p.depth < 5
-    )
-    select 1 from parents p left join app.entries e on e.id = p.parent_id
-    where p.parent_id is not null and (p.depth = 5 or e.id is null or e.archived
-      or e.expires_at is not null or e.label_section_id is distinct from p.label_section_id) limit 1`)
-  if (rows.length) throw new EngineError('DEPENDENCY', 'Проверьте подзаписи. Нужен доступный родитель с той же меткой, без циклов и не более пяти уровней.')
 }
 
 async function descendants(tx: Tx, id: string) {
@@ -127,14 +96,29 @@ function journalRow(parentId: string, before: Row | null, after: Row, technical 
 }
 
 async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<Partial<Row>, 'labelSectionId' | 'archived'>,
-  now: Date, access?: ChatAccess) {
+  { now, timeZone }: Clock, access?: ChatAccess, shift?: EntryShift) {
   if (!ids.length) return []
   const before = await tx.select().from(entries).where(inArray(entries.id, ids))
   for (const row of before) access?.entryLabel(row.labelSectionId)
-  const after = await tx.update(entries).set({ ...patch, updatedAt: now.toISOString(), version: sql`version + 1` })
-    .where(inArray(entries.id, ids)).returning()
   const originals = new Map(before.map(row => [row.id, row]))
-  return after.map(row => journalRow(section, originals.get(row.id)!, row, !patch.archived))
+  const common = { ...patch, updatedAt: now.toISOString(), version: sql`version + 1` }
+  if (!shift) {
+    const after = await tx.update(entries).set(common).where(inArray(entries.id, ids)).returning()
+    return after.map(row => journalRow(section, originals.get(row.id)!, row, !patch.archived))
+  }
+  // Передаём каждой подзаписи сдвиг исходного родителя ровно один раз независимо от глубины.
+  const periods = before.flatMap((row) => {
+    if (!row.startDate && !row.startAt && !('labelSectionId' in patch)) return []
+    return [{ entry_id: row.id, ...shiftedPeriod(row, shift, timeZone) }]
+  })
+  if (!periods.length) return []
+  const after = await tx.update(entries).set({
+    ...common, startDate: sql`p."startDate"`, endDate: sql`p."endDate"`,
+    startAt: sql`p."startAt"`, endAt: sql`p."endAt"`,
+  }).from(sql`jsonb_to_recordset(${JSON.stringify(periods)}::jsonb)
+    as p(entry_id uuid, "startDate" date, "endDate" date, "startAt" timestamptz, "endAt" timestamptz)`)
+    .where(sql`${entries.id} = p.entry_id`).returning(getTableColumns(entries))
+  return after.map(row => journalRow(section, originals.get(row.id)!, row))
 }
 
 async function reposition(tx: Tx, section: string, row: Row, parentId: string | null, beforeId: string | null,
@@ -197,7 +181,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       before ? before.labelSectionId : access?.entrySection ?? null, access)
     if (cmd.op === 'create') {
       if (cmd.ref && refs.has(cmd.ref)) invalid('Имя локальной ссылки уже занято.')
-      const data = values(cmd, null, timeZone)
+      const data = { ...values(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
       const [after] = await tx.insert(entries).values({
         ...data, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
         expiresAt: cmd.quick && !parentId ? quickExpiry(data, now, timeZone) : null, doneAt: data.done ? at : null,
@@ -208,6 +192,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     }
     if (!before) invalid('Выберите запись.')
     let patch: Partial<Row> = {}
+    let shift: EntryShift | undefined
     const extra: Change[] = []
     if (cmd.op === 'move') {
       if (parentId === before.id || (parentId && (await descendants(tx, before.id)).includes(parentId))) {
@@ -219,7 +204,9 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     }
     if (cmd.op === 'update') {
       if (!Object.keys(cmd).some(key => !['op', 'id', 'expectedVersion'].includes(key))) invalid('Укажите, что изменить.')
-      patch = { ...values(cmd, before, timeZone), labelSectionId: label }
+      const timing = entryPeriod(cmd, before, timeZone)
+      shift = timing.shift
+      patch = { ...values(cmd, before), ...timing.period, labelSectionId: label }
     }
     if (cmd.op === 'mark') patch.done = cmd.done
     if (cmd.op === 'delete') patch.archived = true
@@ -228,9 +215,10 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     if (before.expiresAt && !patch.archived) {
       patch.expiresAt = cmd.op === 'keep' || parentId ? null : quickExpiry({ ...before, ...patch }, now, timeZone, cmd.op === 'restore')
     }
-    if (patch.archived || before.labelSectionId !== label) {
+    if (patch.archived || before.labelSectionId !== label || shift) {
       const ids = await descendants(tx, before.id)
-      extra.push(...await changeBranch(tx, section, ids, patch.archived ? { archived: true } : { labelSectionId: label }, now, access))
+      const cascade = patch.archived ? { archived: true } : before.labelSectionId !== label ? { labelSectionId: label } : {}
+      extra.push(...await changeBranch(tx, section, ids, cascade, clock, access, shift))
     }
     changes.push(journalRow(section, before, await save(tx, before, patch, now)), ...extra)
   }
@@ -241,7 +229,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       throw error
     }
   }
-  await checkEntryTree(tx, changes)
+  await checkEntryTree(tx, changes, timeZone)
   return { changes, refs: Object.fromEntries(refs) }
 }
 

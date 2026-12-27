@@ -43,6 +43,7 @@ const ref = z.string().regex(/^[\p{L}][\p{L}\p{N}_-]{0,62}$/u)
 const entryId = z.union([uuid, z.string().startsWith('$').refine(id => ref.safeParse(id.slice(1)).success)])
 const target = { id: entryId, expectedVersion: z.int().positive().optional() }
 const day = z.iso.date()
+const maxDayShift = (Date.parse('9999-12-31') - Date.parse('0001-01-01')) / 86_400_000
 const time = z.union([
   z.iso.datetime({ local: true, offset: true }),
   z.iso.datetime({ local: true, offset: true, precision: -1 }),
@@ -56,6 +57,7 @@ const content = {
   done: z.boolean().nullable().optional(),
   startDate: day.nullable().optional(), endDate: day.nullable().optional(),
   startAt: time.nullable().optional(), endAt: time.nullable().optional(),
+  durationMinutes: z.int().positive().optional(),
   checkedLines: z.array(z.int().nonnegative()).max(50000).nullable().optional(),
 }
 
@@ -64,7 +66,12 @@ export const entryCommandSchema = z.discriminatedUnion('op', [
     op: z.literal('create'), ref: ref.optional(), parentId: entryId.nullable().optional(),
     quick: z.boolean().optional(), ...content,
   }),
-  z.strictObject({ op: z.literal('update'), ...target, ...content, append: z.string().min(1).optional() }),
+  z.strictObject({
+    op: z.literal('update'), ...target, ...content, append: z.string().min(1).optional(),
+    extendMinutes: z.int().positive().optional(),
+    shiftDays: z.int().min(-maxDayShift).max(maxDayShift).optional(),
+    shiftMinutes: z.int().optional(),
+  }),
   z.strictObject({
     op: z.literal('move'), ...target, parentId: entryId.nullable(), beforeId: entryId.nullable().optional(),
     labelSectionId: uuid.nullable().optional(),
@@ -76,6 +83,11 @@ export const entryCommandSchema = z.discriminatedUnion('op', [
 ])
 export const entryCommandsSchema = z.array(entryCommandSchema).min(1).max(100)
 export type EntryCommand = z.infer<typeof entryCommandSchema>
+
+export type EntryExtension = {
+  label: string
+  command: Extract<EntryCommand, { op: 'update' }>
+}
 
 export const findEntriesSchema = z.strictObject({
   query: z.string().trim().max(300).optional(),

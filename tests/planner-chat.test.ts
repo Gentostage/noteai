@@ -134,3 +134,32 @@ it('обрабатывает время приложения и дополнен
   const [stored] = await db(pool).select().from(messages).where(eq(messages.id, reply.id))
   expect(JSON.stringify(stored!.steps)).not.toContain('Вспомогательный ориентир')
 })
+
+it('вне границ спрашивает о продлении и не выполняет следующую команду до отдельного согласия', async () => {
+  const { planner } = await describeCatalog({ pool })
+  const { refs } = await changeEntries([
+    { op: 'create', ref: 'a', title: 'Пробный показ', startAt: '2032-04-02T10:00', durationMinutes: 120 },
+  ], context())
+  const parentId = refs.a!
+  const child = { op: 'create', title: 'Обсуждение', parentId, startAt: '2032-04-02T11:30', durationMinutes: 60 }
+  const extend = { op: 'update', id: parentId, expectedVersion: 1, extendMinutes: 30 }
+  let steps = 0
+  start(input => ({ async step({ results }) {
+    steps++
+    if (input.history.at(-1)?.content === 'Да') {
+      return results.length ? finish('saved', 'Продлил показ и добавил обсуждение.') : call('changeEntries', { commands: [extend, child] })
+    }
+    return { calls: [...call('changeEntries', { commands: [child] }).calls, ...call('changeEntries', { commands: [extend] }).calls] }
+  } }))
+  const request = await chat.send({ clientId: randomUUID(), sectionId: planner!.id, text: 'В показ добавь обсуждение с 11:30 до 12:30' })
+  await chat.idle()
+  const [answer] = await db(pool).select().from(messages).where(eq(messages.replyTo, request.id))
+  expect(answer).toMatchObject({ status: 'done', resultKind: 'clarification', text: expect.stringContaining('Продлить «Пробный показ» до 12:30?') })
+  expect(steps).toBe(1)
+  expect((await readEntry(parentId, context())).entry).toMatchObject({ childCount: 0, version: 1 })
+  await chat.send({ clientId: randomUUID(), chatId: request.chatId, sectionId: planner!.id, text: 'Да' })
+  await chat.idle()
+  const saved = await readEntry(parentId, context())
+  expect(saved.entry).toMatchObject({ childCount: 1, endAt: '2032-04-02T03:30:00.000Z' })
+  expect(saved.children[0]).toMatchObject({ startAt: '2032-04-02T02:30:00.000Z', endAt: saved.entry.endAt })
+})

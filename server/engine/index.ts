@@ -174,8 +174,7 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       const first = operation.entries[0]!
       const saved = await saveEdit(tx, 'entry', 'id' in first ? first : {}, operation.editId, edit, async () => {
         const { changes } = await writeEntries(tx, operation.entries, { timeZone, now })
-        if (changes.length !== 1) throw new EngineError('CONFLICT', 'Перенесите подзаписи отдельным действием.')
-        return changes[0]!
+        return changes
       })
       return { ...saved, entries: [saved.note] }
     }

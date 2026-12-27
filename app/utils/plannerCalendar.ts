@@ -1,7 +1,6 @@
 import { endOfMonth, endOfWeek, fromDate, parseDate, startOfMonth, startOfWeek, toCalendarDate, today, type CalendarDate } from '@internationalized/date'
 import type { EntryPeriod } from '../../shared/planner'
 
-export const agendaLength = 7
 export const calendarLocale = 'ru-RU'
 
 export function calendarWeekStart(day: CalendarDate) {
@@ -52,7 +51,9 @@ export function calendarPeriod(period: EntryPeriod, time: Intl.DateTimeFormat, h
       return `${formatDate.format(day.toDate('UTC'))}, ${time.format(instant)}`
     }
     if (!start) return end ? `до ${format(end)}` : ''
-    return end && start.getTime() !== end.getTime() ? `${format(start)}–${format(end)}` : format(start)
+    if (!end || start.getTime() === end.getTime()) return format(start)
+    const sameDay = localDay(start).compare(localDay(end)) === 0
+    return `${format(start)}–${sameDay ? time.format(end) : format(end)}`
   }
   const first = startDate ?? endDate
   const last = endDate ?? startDate

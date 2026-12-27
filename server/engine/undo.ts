@@ -5,7 +5,8 @@ import type { Change } from '../db/schema'
 import { changeCatalog } from './catalog'
 import { restoreInput } from './convert-to-computed'
 import { EngineError } from './errors'
-import { checkEntryTree, restoreEntry } from './entry-write'
+import { checkEntryTree } from './entry-tree'
+import { restoreEntry } from './entry-write'
 import { validateComputedField } from './query'
 import { writeEdge, writeRecord } from './records'
 import { restoreRule } from './rules'
@@ -145,6 +146,6 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
     }
     batches.push({ changes, undoOf: id })
   }
-  await checkEntryTree(tx, batches.flatMap(batch => batch.changes))
+  await checkEntryTree(tx, batches.flatMap(batch => batch.changes), timeZone)
   return batches
 }

@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { fromDate, parseDate, toCalendarDate, today, type CalendarDate } from '@internationalized/date'
-import { entryTitle, type EntryPreview } from '#shared/planner'
+import { parseDate, today, type CalendarDate } from '@internationalized/date'
+import type { EntryPreview } from '#shared/planner'
 import type { PlannerCalendar, PlannerCalendarEntry } from '#shared/planner-calendar'
 import { RequestError } from '~/composables/useNoteApi'
-import { agendaLength, calendarGrid, calendarLocale, calendarPeriod, calendarTime, calendarWeekEnd, calendarWeekStart } from '~/utils/plannerCalendar'
+import { calendarGrid, calendarLocale, calendarPeriod, calendarTime, calendarWeekEnd, calendarWeekStart } from '~/utils/plannerCalendar'
+import { layoutPlannerDay, plannerDayBounds, plannerEntryInDay, type PlannerHour } from '~/utils/plannerDay'
 
 const props = defineProps<{ day: string, timeZone: string, desktop: boolean, revision: number }>()
 const emit = defineEmits<{
   'update:day': [day: string]
   'open': [id: string]
   'changed': []
+  'create': [period: PlannerHour]
 }>()
 
 const api = useNoteApi()
@@ -33,13 +35,17 @@ const todayKey = computed(() => todayDate.value.toString())
 const selected = computed(() => parseDate(props.day))
 const time = computed(() => calendarTime(props.timeZone))
 const period = computed(() => calendarGrid(selected.value, props.desktop))
+const dayHeading = computed(() => props.day === todayKey.value
+  ? `Сегодня, ${compactDay.format(selected.value.toDate('UTC'))}`
+  : capitalize(fullDay.format(selected.value.toDate('UTC'))))
 const periodHeading = computed(() => props.desktop
   ? capitalize(monthFormat.format(selected.value.toDate('UTC')).replace(/\sг\.$/, ''))
   : weekFormat.formatRange(period.value.first.toDate('UTC'), period.value.last.toDate('UTC')).replace(/\sг\.$/, ''))
-const path = computed(() => `/planner/calendar?from=${period.value.first}&to=${period.value.last.add({ days: agendaLength - 1 })}`)
+const path = computed(() => `/planner/calendar?from=${period.value.first}&to=${period.value.last}`)
 
 const snapshot = shallowRef<PlannerCalendar>()
-const loadedPath = ref('')
+const loadedFor = shallowRef<{ path: string, timeZone: string }>()
+const ready = computed(() => loadedFor.value?.path === path.value && loadedFor.value.timeZone === props.timeZone)
 const loading = ref(false)
 const failed = ref(false)
 const refreshRevision = ref(0)
@@ -50,58 +56,26 @@ let clockTimer: ReturnType<typeof setTimeout> | undefined
 
 const dayItems = computed(() => new Map(snapshot.value?.days.map(({ date, items }) => [date, items])))
 const overdue = computed(() => snapshot.value?.overdue ?? [])
+const undated = computed(() => Map.groupBy(props.desktop ? snapshot.value?.undatedTasks ?? [] : [], entry => entry.parentId))
+const bounds = computed(() => plannerDayBounds(selected.value, props.timeZone))
+const dayLayout = computed(() => layoutPlannerDay(dayItems.value.get(props.day) ?? [], props.day, props.timeZone, bounds.value))
 const markedDays = computed(() => {
-  const days = new Set(dayItems.value.keys())
-  const dateOf = (date: string | null, instant: string | null) => date
-    ?? (instant ? toCalendarDate(fromDate(new Date(instant), props.timeZone)).toString() : null)
-  for (const { entry } of overdue.value) {
-    const from = dateOf(entry.startDate, entry.startAt)
-    const to = dateOf(entry.endDate, entry.endAt)
-    const start = from ?? to
-    const end = to ?? from
-    if (!start || !end) continue
-    for (const week of period.value.weeks) {
-      for (const day of week) {
-        const key = day.toString()
-        if (key >= start && key <= end) days.add(key)
-      }
+  const days = new Set<string>()
+  for (const day of period.value.weeks.flat()) {
+    const key = day.toString()
+    const bounds = plannerDayBounds(day, props.timeZone)
+    const includesDay = ({ entry }: PlannerCalendarEntry) => plannerEntryInDay(entry, key, bounds)
+    if (dayItems.value.get(key)?.some(includesDay) || overdue.value.some(includesDay)) {
+      days.add(key)
     }
   }
   return days
 })
 
-function calendarRow(entry: EntryPreview, context: string | null, day: string, nested = false) {
-  return {
-    id: entry.id, title: entryTitle(entry), context, when: calendarPeriod(entry, time.value, day),
-    task: entry.done === null ? undefined : entry, nested,
-    progress: entry.taskCount ? `${entry.doneCount} из ${entry.taskCount}` : '',
-  }
-}
-
-const groups = computed(() => {
-  const children = Map.groupBy(props.desktop ? snapshot.value?.undatedTasks ?? [] : [], entry => entry.parentId)
-  function displayRows(items: PlannerCalendarEntry[], day: string) {
-    return items.flatMap(({ entry, contextLabel }) => {
-      const row = calendarRow(entry, contextLabel, day)
-      const tasks = children.get(row.id)
-      if (!tasks) return [row]
-      children.delete(row.id)
-      return [row, ...tasks.map(task => calendarRow(task, null, day, true))]
-    })
-  }
-  const result = Array.from({ length: agendaLength }, (_, index) => {
-    const day = selected.value.add({ days: index })
-    const key = day.toString()
-    const current = key === todayKey.value
-    const heading = current ? `Сегодня, ${compactDay.format(day.toDate('UTC'))}` : capitalize(fullDay.format(day.toDate('UTC')))
-    return { key, heading, current, late: false, rows: displayRows(dayItems.value.get(key) ?? [], key) }
-  }).filter((group, index, days) => group.key !== days[index - 1]?.key
-    && (group.rows.length || (index === 0 && loadedPath.value === path.value)))
-  if (overdue.value.length) {
-    result.unshift({ key: 'overdue', heading: 'Просрочено', current: false, late: true, rows: displayRows(overdue.value, '') })
-  }
-  return result
-})
+const overdueRows = computed(() => overdue.value.flatMap(({ entry, contextLabel }) => [
+  { entry, context: contextLabel, nested: false },
+  ...(undated.value.get(entry.id) ?? []).map(entry => ({ entry, context: null, nested: true })),
+]))
 
 function selectDay(day: CalendarDate, focus = false) {
   const key = day.toString()
@@ -166,21 +140,24 @@ async function load() {
   const active = new AbortController()
   request = active
   const url = path.value
+  const timeZone = props.timeZone
   loading.value = true
   failed.value = false
   try {
     const result = await api<PlannerCalendar>(url, { signal: active.signal })
     if (active.signal.aborted) return
     const focused = document.activeElement
-    const checkbox = focused instanceof HTMLElement && agenda.value?.contains(focused) && focused.getAttribute('role') === 'checkbox'
+    const trigger = focused instanceof HTMLElement && agenda.value?.contains(focused) && focused.dataset.entryId
       ? focused : undefined
     snapshot.value = result
-    loadedPath.value = url
+    loadedFor.value = { path: url, timeZone }
     scheduleClock()
-    if (checkbox) {
+    if (trigger) {
       await nextTick()
-      if (!checkbox.isConnected && document.activeElement === document.body) {
-        const replacement = agenda.value?.querySelector<HTMLElement>(`[role="checkbox"][data-entry-id="${checkbox.dataset.entryId}"]`)
+      if (!trigger.isConnected && document.activeElement === document.body) {
+        const replacement = agenda.value?.querySelector<HTMLElement>(
+          `[data-testid="${trigger.dataset.testid}"][data-entry-id="${trigger.dataset.entryId}"]`,
+        )
         if (replacement) replacement.focus({ preventScroll: true })
         else grid.value?.querySelector<HTMLElement>('[data-selected="true"]')?.focus()
       }
@@ -197,8 +174,8 @@ async function load() {
   }
 }
 
-async function mark(entry: EntryPreview | undefined) {
-  if (!entry || entry.done === null || pending.has(entry.id) || loading.value || failed.value) return
+async function mark(entry: EntryPreview) {
+  if (entry.done === null || pending.has(entry.id) || loading.value || failed.value) return
   const done = !entry.done
   let retry = retries.get(entry.id)
   if (retry?.version !== entry.version || retry.done !== done) {
@@ -240,8 +217,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    data-testid="planner-calendar" class="grid min-w-0 items-start gap-5"
-    :class="desktop ? 'grid-cols-1 gap-x-7 @min-[36rem]:grid-cols-[19.25rem_minmax(0,1fr)]' : 'grid-cols-1'"
+    data-testid="planner-calendar" class="grid h-full min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] items-start gap-5"
+    :class="{ 'gap-x-7 @min-[36rem]:grid-cols-[19.25rem_minmax(0,1fr)] @min-[36rem]:grid-rows-1': desktop }"
   >
     <div class="min-w-0" :class="{ 'max-w-[22rem]': desktop }">
       <div class="mb-1 flex min-w-0 items-center gap-1">
@@ -283,8 +260,8 @@ onBeforeUnmount(() => {
                 data-testid="planner-calendar-date" :data-date="date.toString()"
                 :data-selected="date.toString() === day" :data-has-items="markedDays.has(date.toString())"
                 :tabindex="date.toString() === day ? 0 : -1"
-                class="calendar-date relative w-full min-w-0 justify-center rounded-lg p-0"
-                :class="[desktop ? 'min-h-8' : 'min-h-11', date.month === selected.month || !desktop ? 'text-highlighted' : 'text-muted']"
+                class="calendar-date relative min-h-11 w-full min-w-0 justify-center rounded-lg p-0"
+                :class="date.month === selected.month || !desktop ? 'text-highlighted' : 'text-muted'"
                 @click="selectDay(date, true)" @keydown="navigate($event, date)"
               >{{ date.day }}</UButton>
             </td>
@@ -293,48 +270,31 @@ onBeforeUnmount(() => {
       </table>
     </div>
 
-    <div ref="agenda" :aria-busy="loading" data-testid="planner-calendar-agenda" class="min-w-0 space-y-4">
+    <div ref="agenda" :aria-busy="loading" data-testid="planner-calendar-agenda" class="flex h-full min-w-0 flex-col gap-4">
       <UAlert
         v-if="failed" title="Не удалось обновить календарь" color="error" variant="soft"
         :actions="[{ label: 'Повторить', onClick: load }]"
       />
-      <p v-else-if="loading && !snapshot" role="status" class="text-sm text-muted">Загрузка…</p>
-      <section
-        v-for="group in groups" :key="group.key"
-        :data-testid="group.late ? 'planner-calendar-overdue' : 'planner-calendar-agenda-day'"
-        :data-date="group.late ? undefined : group.key"
-      >
-        <h3 class="text-sm" :class="group.late ? 'font-medium text-error' : group.current ? 'font-medium text-primary' : 'text-muted'">
-          {{ group.heading }}
-        </h3>
-        <ul v-if="group.rows.length" class="divide-y divide-default border-b border-default">
-          <li v-for="row in group.rows" :key="row.id" class="flex min-w-0 items-start" :class="{ 'ms-7': row.nested }">
-            <UCheckbox
-              v-if="row.task" :aria-label="row.title" :model-value="row.task.done === true"
-              :aria-disabled="pending.has(row.id) || loading || failed"
-              :aria-busy="pending.has(row.id)" data-testid="planner-calendar-mark" :data-entry-id="row.id"
-              :ui="plannerCheck" @update:model-value="mark(row.task)"
-            />
-            <span v-else aria-hidden="true" class="flex h-11 w-11 shrink-0 items-center justify-center text-muted">
-              <span class="size-1 rounded-full bg-current" />
-            </span>
-            <button
-              type="button" data-testid="planner-calendar-entry" :data-entry-id="row.id"
-              class="flex min-h-11 min-w-0 flex-1 items-baseline justify-between gap-2 rounded-sm py-2.5 text-start text-sm hover:bg-elevated"
-              @click="emit('open', row.id)"
-            >
-              <span class="min-w-0 wrap-anywhere">
-                <span :class="row.task?.done ? 'text-muted line-through' : 'text-highlighted'">{{ row.title }}</span>
-                <span v-if="row.context" class="block text-xs text-muted">{{ row.context }}</span>
-              </span>
-              <span v-if="row.when || row.progress" class="max-w-[46%] flex-none text-end text-xs text-muted tabular-nums">
-                <span v-if="row.when" class="block">{{ row.when }}</span>
-                <span v-if="row.progress" class="block"><span class="sr-only">Выполнено подзаписей </span>{{ row.progress }}</span>
-              </span>
-            </button>
-          </li>
+      <p v-else-if="loading && !ready" role="status" class="text-sm text-muted">Загрузка…</p>
+      <section v-if="overdueRows.length" class="shrink-0" data-testid="planner-calendar-overdue">
+        <h3 class="text-sm font-medium text-error">Просрочено</h3>
+        <ul class="divide-y divide-default border-b border-default">
+          <PlannerDayRow
+            v-for="row in overdueRows" :key="row.entry.id" :entry="row.entry" :context="row.context" :nested="row.nested"
+            :when="calendarPeriod(row.entry, time)" :pending="pending.has(row.entry.id)" :locked="loading || failed"
+            @open="emit('open', $event)" @mark="mark"
+          />
         </ul>
-        <p v-else class="mt-1 text-sm text-muted">Нет записей</p>
+      </section>
+      <section v-if="ready" class="flex min-h-0 flex-1 flex-col" data-testid="planner-calendar-agenda-day" :data-date="day">
+        <h3 class="mb-1 flex items-center text-sm font-semibold lg:min-h-11" :class="day === todayKey ? 'text-primary' : 'text-highlighted'">
+          {{ dayHeading }}
+        </h3>
+        <PlannerDay
+          :key="`${day}:${timeZone}`" :day="day" :time-zone="timeZone" :time="time" :bounds="bounds" :layout="dayLayout"
+          :children="undated" :pending="pending" :locked="loading || failed"
+          @open="emit('open', $event)" @mark="mark" @create="emit('create', $event)"
+        />
       </section>
     </div>
   </div>

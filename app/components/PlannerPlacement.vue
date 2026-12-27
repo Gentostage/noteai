@@ -9,8 +9,10 @@ const props = defineProps<{
   version: number
   sections: SectionMeta[]
   busy: boolean
+  problem?: string
+  extension?: string
 }>()
-const emit = defineEmits<{ save: [command: EntryCommand], close: [] }>()
+const emit = defineEmits<{ save: [command: EntryCommand], close: [], extend: [] }>()
 const { text, query } = usePlannerSearch()
 const { items, loading, failed, more, fetchPage } = useEntryList(() => {
   if (props.mode === 'label') return
@@ -39,6 +41,10 @@ function choose(id: string | null) {
 <template>
   <UModal open :title="options[mode][0]" :ui="{ content: 'max-w-md' }" @update:open="!$event && emit('close')">
     <template #body>
+      <p v-if="problem" role="alert" class="text-sm wrap-anywhere text-error">{{ problem }}</p>
+      <UButton v-if="extension" variant="link" class="px-0 text-start wrap-anywhere" :disabled="busy" @click="emit('extend')">
+        {{ extension }}
+      </UButton>
       <UInput v-if="mode !== 'label' || sections.length > 10" v-model="text" class="mb-2 w-full" aria-label="Поиск" placeholder="Поиск…" :maxlength="300" />
       <UButton variant="link" class="w-full justify-start" :disabled="busy" @click="choose(null)">{{ options[mode][1] }}</UButton>
       <UButton
