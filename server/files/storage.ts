@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { maxFileSize } from '../../shared/files'
 import { cleanImage } from './image'
@@ -62,6 +62,16 @@ export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/fi
       }
       catch (error) {
         await rm(temp, { force: true })
+        throw error
+      }
+    },
+    async available(id: string, size: number) {
+      try {
+        const info = await lstat(path(id))
+        return info.isFile() && info.size === size
+      }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
         throw error
       }
     },

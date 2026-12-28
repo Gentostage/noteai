@@ -13,7 +13,7 @@ import type { ChatAccess } from './scope'
 
 type Row = Record<string, FieldValue> & { id: string, version: number, deleted: boolean }
 
-function projection(fields: Field[]) {
+export function recordProjection(fields: Field[]) {
   const columns = fields.filter(field => !field.computed).map((field) => {
     const c = column(field.id)
     let value = c
@@ -40,7 +40,7 @@ async function selectRecord(tx: Tx, target: SQL, returning: SQL, id: string) {
 }
 
 export async function readRecord(tx: Tx, collectionId: string, recordId: string, fields: Field[]) {
-  const record = await selectRecord(tx, table(collectionId), projection(fields), recordId)
+  const record = await selectRecord(tx, table(collectionId), recordProjection(fields), recordId)
   if (record.deleted) throw new EngineError('NOT_FOUND', 'Запись удалена.', { recordId })
   return record
 }
@@ -133,7 +133,7 @@ export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) =
   if (recordId) await access?.record(collectionId, recordId)
   await getCollection(tx, collectionId)
   const fields = await listFields(tx, collectionId)
-  const returning = projection(fields)
+  const returning = recordProjection(fields)
   const target = table(collectionId)
   let before: RecordSnapshot | null = null
   if (recordId) {

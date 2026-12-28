@@ -1,0 +1,79 @@
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import type { Tx } from '../db'
+import { entries, entryLinks, type PlannerEntry } from '../db/schema'
+import { activeEntry, archiveUntil } from '../engine/entry-read'
+import { plannerMarkdown, quickMarkdown } from './markdown'
+import { array, pages, selectColumns, type Staging } from './staging'
+
+async function documentPaths(tx: Tx, stage: Staging) {
+  const tree = await tx.select({
+    id: entries.id, parentId: entries.parentId, area: entries.area, title: entries.title, folder: entries.folder,
+  }).from(entries).where(and(eq(entries.archived, false), isNull(entries.expiresAt))).orderBy(entries.position, entries.id)
+  const children = Map.groupBy(tree, entry => entry.parentId)
+  const paths = new Map<string, string>()
+  function visit(parentId: string | null, directory?: string) {
+    for (const entry of children.get(parentId) ?? []) {
+      const parent = directory ?? (entry.area === 'notes' ? 'Заметки' : 'Ежедневник')
+      if (entry.folder) {
+        const path = stage.directory(stage.paths.allocate(parent, entry.title))
+        paths.set(entry.id, path + '/')
+        visit(entry.id, path)
+      }
+      else {
+        const path = stage.paths.allocate(parent, entry.title, '.md')
+        paths.set(entry.id, path)
+        if (children.has(entry.id)) {
+          const stem = path.slice(parent.length + 1, -3)
+          visit(entry.id, stage.directory(stage.paths.allocate(parent, stem)))
+        }
+      }
+    }
+  }
+  visit(null)
+  if (paths.size !== tree.length) throw new Error('Не удалось собрать дерево записей.')
+  return paths
+}
+
+export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZone: string) {
+  const quickPath = stage.paths.allocate('Ежедневник', 'Быстрые заметки', '.md')
+  const paths = await documentPaths(tx, stage)
+  const at = now.toISOString()
+  const keep = and(eq(entries.archived, false), isNull(entries.clearedAt),
+    or(isNull(entries.expiresAt), sql`${archiveUntil(timeZone)} > ${at}::timestamptz`))
+  const columns = selectColumns(entries, [
+    'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
+    'startDate', 'endDate', 'startAt', 'endAt', 'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt',
+  ])
+  async function* documents() {
+    const query = sql`${columns} where ${keep} order by ${entries.position}, ${entries.id}`
+    for await (const batch of pages<PlannerEntry>(tx, stage.signal, query, 16)) {
+      const rows = []
+      for (const entry of batch) {
+        const quick = entry.expiresAt !== null
+        const path = quick ? (new Date(entry.expiresAt!) > now ? quickPath : null) : paths.get(entry.id)!
+        if (path && !quick && !entry.folder) {
+          await stage.write(path, entry.area === 'notes' ? entry.body : plannerMarkdown(entry, timeZone))
+        }
+        rows.push({ ...entry, path })
+      }
+      yield rows
+    }
+  }
+  async function* quickNotes() {
+    let first = true
+    const query = sql`${columns} where ${activeEntry(entries, at)} and expires_at is not null order by ${entries.position}, ${entries.id}`
+    for await (const batch of pages<PlannerEntry>(tx, stage.signal, query, 16)) {
+      yield (first ? '' : '\n\n---\n\n') + batch.map(quickMarkdown).join('\n\n---\n\n')
+      first = false
+    }
+  }
+  yield* array('entries', documents())
+  await stage.write(quickPath, quickNotes())
+  // Сохраняем позиции ссылок, в том числе у неразрешённых. Исчезнувшую
+  // цель при восстановлении нельзя подменять похожим названием.
+  const links = sql`with kept as (select id from ${entries} where ${keep})
+    select l.source_id as "sourceId", l.at, target.id as "targetId"
+    from ${entryLinks} l join kept source on source.id = l.source_id
+    left join kept target on target.id = l.target_id order by l.source_id, l.at`
+  yield* array('entryLinks', pages(tx, stage.signal, links))
+}
