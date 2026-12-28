@@ -1,23 +1,27 @@
 import { defineConfig } from '@playwright/test'
 
+// Параллельные запуски --shard не должны очищать трассы соседей.
+const shard = process.argv.join(' ').match(/--shard[= ](\d+)\/\d+/)?.[1]
+
 export default defineConfig({
   testDir: './e2e',
-  outputDir: '.data/playwright',
+  outputDir: shard ? `test-results/shard-${shard}` : 'test-results/all',
+  fullyParallel: true,
   workers: 2,
+  retries: 0,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   use: {
     browserName: 'chromium',
+    // Диктовка получает синтетический звук. Далее работают обычные AudioWorklet и загрузка WAV.
+    launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
     serviceWorkers: 'block',
     locale: 'ru-RU',
     timezoneId: 'Europe/Moscow',
-    trace: 'retain-on-failure',
+    trace: { mode: 'retain-on-failure', screenshots: false },
   },
   projects: [
-    { name: 'mobile', use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
-    { name: 'mobile-360', testMatch: ['**/chats.spec.ts', '**/widgets.spec.ts', '**/event-display.spec.ts', '**/rules.spec.ts', '**/planner.spec.ts', '**/goals.spec.ts', '**/notebook*.spec.ts'], use: { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true } },
-    { name: 'desktop', use: { viewport: { width: 1440, height: 960 } } },
-    { name: 'home-760', testMatch: '**/home.spec.ts', use: { viewport: { width: 760, height: 820 } } },
-    { name: 'home-380', testMatch: '**/home.spec.ts', use: { viewport: { width: 380, height: 844 }, isMobile: true, hasTouch: true } },
+    { name: 'mobile', grepInvert: /@desktop/, use: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+    { name: 'desktop', grepInvert: /@touch/, use: { viewport: { width: 1440, height: 960 } } },
   ],
 })

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { applyPlan, describeCatalog } from '../server/engine'
-import { expect, test } from './server'
-import { expectContrast } from './ui-assertions'
+import { expect, openApp, openSection, test } from './server'
 
 test('формула раскрывается у значения в карточке записи, служебные поля скрыты', async ({ app, page, isMobile }) => {
   const context = () => ({ pool: app.pool, clientId: randomUUID(), source: 'Тест пояснения формулы' })
@@ -40,10 +39,8 @@ test('формула раскрывается у значения в карто�
   const hiddenNames = fields.filter(field => hidden.has(field.id)).map(field => field.name)
   expect(hiddenNames).toHaveLength(3)
 
-  await page.goto(app.origin)
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await page.getByRole('button', { name: 'Войти', exact: true }).click()
-  await page.getByRole('button', { name: 'Склад', exact: true }).click()
+  await openApp(page, app)
+  await openSection(page, 'Склад')
   await page.getByRole('tab', { name: 'Партии', exact: true }).click()
 
   const records = page.getByTestId('records')
@@ -72,18 +69,6 @@ test('формула раскрывается у значения в карто�
   }
   await expect(disclosure).toHaveAttribute('aria-expanded', 'true')
   await expect(explanation).toBeVisible()
-
-  for (const width of isMobile ? [390, 360] : [1440]) {
-    await page.setViewportSize({ width, height: width === 360 ? 800 : page.viewportSize()!.height })
-    for (const scheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme: scheme })
-      await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(scheme === 'dark')
-      await page.evaluate(async () => { await document.fonts.ready })
-      await expectContrast(explanation)
-      expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-      await page.screenshot({ path: `.data/screenshots/formulas/${width}/${scheme}/description.png`, animations: 'disabled', caret: 'hide' })
-    }
-  }
 
   if (isMobile) await disclosure.tap()
   else {

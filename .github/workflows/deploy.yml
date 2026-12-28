@@ -47,6 +47,34 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx vitest run --shard=${{ matrix.part }}/4
 
+  # Пока только показывают результат и выкладку не задерживают. Чтобы сделать обязательными,
+  # добавьте ui в needs задачи deploy.
+  ui:
+    name: Интерфейс ${{ matrix.part }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: {part: [1, 2, 3, 4]}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: noteai, POSTGRES_DB: noteai, POSTGRES_PASSWORD: noteai_local}
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U noteai" --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://noteai:noteai_local@127.0.0.1:5433/noteai_test
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 24, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npx playwright test --shard=${{ matrix.part }}/4
+
   deploy:
     name: Выкладка
     needs: [code, tests]

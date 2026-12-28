@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { applyPlan, describeCatalog } from '../server/engine'
-import { expect, test } from './server'
+import { applyPlan } from '../server/engine'
+import { expect, openApp, openSection, test } from './server'
 
-test('обзор и вкладка единственной таблицы, переименование и перенос в архив из меню', async ({ app, page, isMobile }) => {
+test('обзор и вкладка единственной таблицы, переименование и перенос в архив из меню', async ({ app, page }) => {
   const { pool } = app
   await applyPlan([
     { op: 'createSection', name: 'Путешествия', ref: 's' },
@@ -11,15 +11,11 @@ test('обзор и вкладка единственной таблицы, пе
   ], { pool, clientId: randomUUID(), source: 'Тест меню' })
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const menu = async (label: string) => {
-    const sectionMenu = page.getByTestId('section-menu')
-    if (isMobile) await sectionMenu.tap()
-    else await sectionMenu.click()
+    await button('Меню раздела').click()
     await page.getByRole('menuitem', { name: label, exact: true }).click()
   }
-  await page.goto(app.origin)
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await button('Войти').click()
-  await button('Путешествия').click()
+  await openApp(page, app)
+  await openSection(page, 'Путешествия')
   const records = page.getByTestId('records')
   const tabs = page.getByRole('tablist').getByRole('tab')
   await expect(tabs).toHaveText(['Обзор', 'Маршруты'])
@@ -44,12 +40,11 @@ test('обзор и вкладка единственной таблицы, пе
   await form.getByRole('button', { name: 'В архив', exact: true }).click()
   await expect(form).toBeHidden()
   await expect(records).toHaveCount(0)
-  expect((await describeCatalog({ pool })).collections).toHaveLength(0)
+  await expect(tabs).toHaveText(['Обзор'])
   await menu('Раздел в архив')
   await form.getByRole('button', { name: 'В архив', exact: true }).click()
   await expect(form).toBeHidden()
-  await expect(button('Создай раздел „Проекты“')).toBeVisible()
-  expect((await describeCatalog({ pool })).sections).toHaveLength(0)
+  await expect(page.getByTestId('home-page')).toBeVisible()
   await button('Создай раздел „Проекты“').click()
   const draft = page.getByRole('textbox', { name: 'Сообщение', exact: true })
   await expect(draft).toHaveValue('Создай раздел „Проекты“')

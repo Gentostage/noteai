@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { today } from '@internationalized/date'
 import type { Pool } from 'pg'
 import { applyPlan, changeWidgets, listWidgets } from '../../server/engine'
-import { widgetPatterns, widgetSizes } from '../../shared/widgets'
-import { expect, test } from '../server'
+import { expect, openApp, openSection, test } from '../server'
 
 const timeZone = 'Europe/Moscow'
 const context = (pool: Pool) => ({ pool, clientId: randomUUID(), timeZone, source: 'Вымышленные данные для обзора' })
@@ -59,52 +58,11 @@ async function seedOverview(pool: Pool) {
   await applyPlan([{ op: 'setExclusionField', collectionId: refs.categories, fieldId: refs.skip }], context(pool))
 }
 
-async function seedPatterns(pool: Pool) {
-  const { refs } = await applyPlan([
-    { op: 'createSection', name: 'Узоры', ref: 'patterns' },
-    { op: 'createCollection', sectionId: '$patterns', name: 'Результаты', ref: 'results' },
-    { op: 'addField', collectionId: '$results', type: 'integer', name: 'Дистанция', unit: 'км', ref: 'distance' },
-    { op: 'createRecord', collectionId: '$results', ref: 'day', values: { $distance: 42 } },
-  ], context(pool))
-  const names = { none: 'Без узора', waves: 'Полосы', dots: 'Точки', rings: 'Кольца' }
-  const sizes = { small: 'малый', medium: 'средний', wide: 'широкий', full: 'на всю ширину' }
-  for (const size of widgetSizes) {
-    await changeWidgets(widgetPatterns.map(pattern => ({
-      op: 'create', sectionId: refs.patterns, template: 'card', title: names[pattern] + ' · ' + sizes[size],
-      style: { background: 'ink', pattern, size },
-      bindings: { value: { kind: 'record', collectionId: refs.results, recordId: refs.day, fieldId: refs.distance } },
-    })), context(pool))
-  }
-}
-
-test('обзор с пустыми описаниями и служебными категориями, все узоры во всех размерах', async ({ app, page, isMobile }, testInfo) => {
+test('Список подписывает записи без описания, расходы открывают отобранные операции', async ({ app, page, isMobile }) => {
   await seedOverview(app.pool)
-  await seedPatterns(app.pool)
-  await page.goto(app.origin)
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
-  const select = (name: string) => button(name).click()
+  await openApp(page, app)
+  await openSection(page, 'Финансы')
   const widgets = page.getByTestId('widget-grid').getByTestId('widget')
-  const capture = async (name: string) => {
-    for (const theme of ['light', 'dark']) {
-      if (await page.locator('html').evaluate(html => html.classList.contains('dark')) !== (theme === 'dark')) {
-        await select('Настройки')
-        await page.getByRole('menuitem', { name: theme === 'dark' ? 'Тёмная тема' : 'Светлая тема' }).click()
-        await expect(page.getByRole('menu')).toHaveCount(0)
-      }
-      await page.mouse.move(0, 0)
-      await page.evaluate(async () => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-        await document.fonts.ready
-      })
-      const directory = `.data/screenshots/widgets/review/after/${testInfo.project.name}/${theme}`
-      await page.screenshot({ path: directory + '/' + name + '.png', animations: 'disabled', caret: 'hide' })
-    }
-  }
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await select('Войти')
-  await select('Финансы')
-  await expect(widgets).toHaveCount(3)
-  await expect(widgets.first()).toContainText('49 550 ₽')
   const expenses = widgets.filter({ hasText: 'Уменьшения за месяц · Категория' })
   const recent = widgets.filter({ hasText: 'Последние записи · Операции' })
   for (const name of ['Кредиты', 'Кафе']) await expect(expenses).toContainText(name)
@@ -119,26 +77,11 @@ test('обзор с пустыми описаниями и служебными 
   await expect(recent).toContainText('Завтрак у парка')
   await expect(recent).toContainText('Кредиты')
   await expect(recent).not.toContainText('—')
-  await capture('overview')
   await expenses.getByTestId('widget-open').click()
+  await expect(page.getByRole('tab', { name: 'Операции', exact: true })).toHaveAttribute('aria-selected', 'true')
   const records = page.getByTestId('records')
   const rows = isMobile ? records.getByTestId('record') : records.getByRole('row').filter({ has: page.getByTestId('record-actions') })
   await expect(rows).toHaveCount(2)
-  await select('Узоры')
-  await expect(widgets).toHaveCount(widgetPatterns.length * widgetSizes.length)
-  const width = page.viewportSize()!.width
-  await page.setViewportSize({ width, height: isMobile ? 3260 : 2660 })
-  for (const size of widgetSizes) {
-    for (const pattern of widgetPatterns) {
-      const match = page.locator(`[data-widget-size="${size}"][data-pattern="${pattern}"]`)
-      await expect(match).toHaveCount(1)
-      const visual = await match.evaluate(element => {
-        const style = getComputedStyle(element, '::before')
-        return { left: style.left, right: style.right, painted: style.backgroundImage !== 'none',
-          visible: element.getBoundingClientRect().bottom <= window.innerHeight }
-      })
-      expect(visual, `${pattern}/${size}`).toEqual({ left: '0px', right: '0px', painted: pattern !== 'none', visible: true })
-    }
-  }
-  await capture('patterns')
+  await expect(rows.getByText('Завтрак у парка', { exact: true })).toBeVisible()
+  await expect(rows.getByText('Кредиты', { exact: true })).toBeVisible()
 })

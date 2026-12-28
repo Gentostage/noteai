@@ -1,27 +1,29 @@
+import 'dotenv/config'
 import { fork } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as deadline } from 'node:timers/promises'
-import { test as base, expect } from '@playwright/test'
-import { setPassword } from '../server/auth'
-import { temporaryDatabase } from '../tests/temp-db'
+import { test as base, expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test'
+import { Pool } from 'pg'
+import type { RegistryConfig } from '../server/accounts/model'
+import { bindFiles } from '../server/files/storage'
+import type { TestDatabase } from './database'
 import { draftStarted, modelKey, releaseResponse } from './model-config'
 
-export async function startServer(databaseUrl: string, {
-  waitForHealth = true,
-  host = '127.0.0.1',
-  port = 0,
-  localAccess = false,
-} = {}) {
+async function startServer(config: RegistryConfig, localAccess: boolean, port = 0) {
   const child = fork('.output/server/index.mjs', [], {
     execArgv: ['--import', 'tsx', '--import', './e2e/mock.ts'],
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     env: {
       NODE_ENV: 'production',
-      NITRO_HOST: host,
+      NITRO_HOST: '127.0.0.1',
       NITRO_PORT: String(port),
       NITRO_SHUTDOWN_TIMEOUT: '5000',
       NUXT_PUBLIC_API_BASE: '/api',
-      DATABASE_URL: databaseUrl,
+      DATABASE_URL: config.databaseUrl,
+      NOTEAI_ACCOUNTS_URL: config.databaseUrl + '_accounts',
+      NOTEAI_ADMIN_NAME: config.adminName,
+      NOTEAI_FILES_DIR: config.filesDir,
+      NOTEAI_SECRET: testSecret,
       NOTEAI_TIME_ZONE: 'Europe/Moscow',
       NOTEAI_CURRENCY: 'RUB',
       ...(localAccess && { NOTEAI_LOCAL_ACCESS: '1' }),
@@ -42,7 +44,7 @@ export async function startServer(databaseUrl: string, {
   child.stdout!.setEncoding('utf8').on('data', (text: string) => {
     output = (output + text).slice(-4096)
     // По умолчанию Nitro сам занимает свободный порт.
-    const origin = /Listening on (http:\/\/(?:127\.0\.0\.1|0\.0\.0\.0):\d+)\s/.exec(output)?.[1]
+    const origin = /Listening on (http:\/\/127\.0\.0\.1:\d+)\s/.exec(output)?.[1]
     if (origin) ready.resolve(origin)
   })
   child.stderr!.setEncoding('utf8').on('data', (text: string) => {
@@ -50,14 +52,13 @@ export async function startServer(databaseUrl: string, {
   })
 
   async function terminate() {
-    const startedAt = performance.now()
     child.kill('SIGTERM')
     const timer = new AbortController()
     try {
       if (!await Promise.race([closed.then(() => true), deadline(7000, false, { signal: timer.signal })])) {
         child.kill('SIGKILL')
       }
-      return { ...await closed, elapsedMs: performance.now() - startedAt }
+      return await closed
     }
     finally { timer.abort() }
   }
@@ -75,18 +76,16 @@ export async function startServer(databaseUrl: string, {
         throw new Error(`Nitro не открыл порт.\n${output}`)
       }),
     ])
-    if (waitForHealth) {
-      const signal = AbortSignal.timeout(5000)
-      try {
-        while (true) {
-          const health = await fetch(origin + '/api/health', { signal })
-          if ((await health.json()).ok && health.ok) break
-          await deadline(100, undefined, { signal })
-        }
+    const signal = AbortSignal.timeout(12_000)
+    try {
+      while (true) {
+        const health = await fetch(origin + '/api/health', { signal })
+        if ((await health.json()).ok && health.ok) break
+        await deadline(100, undefined, { signal })
       }
-      catch {
-        throw new Error(`Nitro не прошёл проверку /api/health.\n${output}`)
-      }
+    }
+    catch {
+      throw new Error(`Nitro не прошёл проверку /api/health.\n${output}`)
     }
     return {
       origin,
@@ -104,30 +103,200 @@ export async function startServer(databaseUrl: string, {
   finally { timer.abort() }
 }
 
-type App = Awaited<ReturnType<typeof startServer>> & {
-  password: string
-  pool: ReturnType<typeof temporaryDatabase>['pool']
+const admin = 'admin'
+const testSecret = randomBytes(32).toString('hex')
+
+async function withTestDatabase(run: (database: TestDatabase) => Promise<void>) {
+  const child = fork('./e2e/database.ts', [], {
+    detached: true,
+    execArgv: ['--import', 'tsx'],
+    env: { TEST_DATABASE_URL: process.env.TEST_DATABASE_URL, DOTENV_CONFIG_PATH: '.env.example' },
+  })
+  const ready = Promise.withResolvers<TestDatabase>()
+  child.once('message', ready.resolve)
+  const closed = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('exit', resolve)
+  })
+  try {
+    const database = await Promise.race([
+      ready.promise,
+      closed.then(() => { throw new Error('Не удалось подготовить временную базу.') }),
+    ])
+    await run(database)
+  }
+  finally {
+    if (child.connected) child.disconnect()
+    expect(await closed, 'Завершение процесса временной базы и очистка ресурсов').toBe(0)
+  }
 }
 
-export const test = base.extend<{ app: App }>({
-  app: async ({ context }, use) => {
-    const database = temporaryDatabase()
-    try {
-      await database.start()
-      const password = randomBytes(24).toString('base64url')
-      await setPassword(database.pool, password)
-      const databaseUrl = database.pool.options.connectionString
-      if (!databaseUrl) throw new Error('Временная БД создана без строки подключения')
-      const server = await startServer(databaseUrl)
-      try {
-        await context.route('**/*', route => new URL(route.request().url()).origin === server.origin
-          ? route.continue()
-          : route.abort())
-        await use({ ...server, password, pool: database.pool })
+type Credentials = { origin: string, password: string }
+type Server = Awaited<ReturnType<typeof startServer>>
+export type App = Server & Credentials & {
+  pool: Pool
+  restart(): Promise<void>
+  otherPage(): Promise<Page>
+  allowApiFailure(path: string, reason: number | 'ERR_FAILED'): void
+}
+
+export async function login(request: APIRequestContext, app: Credentials) {
+  const response = await request.post(app.origin + '/api/auth/login', {
+    headers: { 'X-NoteAI': '1' }, data: { name: admin, password: app.password },
+  })
+  await expect(response).toBeOK()
+}
+
+export async function openApp(page: Page, app: Credentials) {
+  await login(page.request, app)
+  await page.goto(app.origin)
+  await expect(page.getByTestId('home-page')).toBeVisible()
+}
+
+export async function openChat(page: Page) {
+  const messages = page.getByTestId('chat-messages')
+  if (!await messages.isVisible()) {
+    const opener = page.getByRole('button', { name: 'Чат', exact: true })
+    if (await opener.isVisible()) await opener.click()
+    else await page.getByRole('textbox', { name: 'Сообщение', exact: true }).click()
+  }
+  await expect(messages).toBeVisible()
+}
+
+export async function closeChat(page: Page) {
+  const chat = page.getByTestId('chat-pane')
+  await chat.getByRole('button', { name: /^(Закрыть|К данным раздела)$/ }).click()
+  await expect(chat.getByTestId('chat-messages')).toBeHidden()
+}
+
+export async function openPanel(page: Page) {
+  const panel = page.getByTestId('sidebar')
+  const opener = page.getByRole('button', { name: 'Показать панель', exact: true })
+  await expect(panel.or(opener).filter({ visible: true }).first()).toBeVisible()
+  if (!await panel.isVisible()) {
+    if ((page.viewportSize()?.width ?? 0) <= 820 && await page.getByTestId('chat-messages').isVisible()) await closeChat(page)
+    await opener.click()
+  }
+  await expect(panel).toBeVisible()
+  return panel
+}
+
+export async function openSection(page: Page, name: string) {
+  const panel = await openPanel(page)
+  await panel.getByRole('button', { name, exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Разделы' })).toBeHidden()
+}
+
+export async function openJournal(page: Page) {
+  await openSection(page, 'Профиль')
+  await page.getByRole('button', { name: 'Журнал', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Журнал', exact: true })).toBeVisible()
+}
+
+type Diagnostics = {
+  errors: string[]
+  expected: Set<string>
+  restarting: boolean
+}
+
+async function watchPages(context: BrowserContext, diagnostics: Diagnostics) {
+  const { errors, expected } = diagnostics
+  context.on('weberror', event => errors.push(String(event.error())))
+  context.on('console', message => {
+    if (message.type() !== 'error') return
+    // Chromium также присылает сетевую диагностику без аргументов.
+    // console.error приложения не подавляем даже при таком же тексте.
+    const text = message.text()
+    const { url } = message.location()
+    if (!message.args().length && text.startsWith('Failed to load resource:')) {
+      if (text.endsWith('net::ERR_INTERNET_DISCONNECTED')) return
+      if (/^http:\/\/127\.0\.0\.1:\d+\/api\//.test(url)) {
+        const path = new URL(url).pathname
+        const reason = /(?:status of |net::)(\w+)/.exec(text)?.[1]
+        if (expected.has(path + ' ' + reason)) return
+        if (diagnostics.restarting && reason?.startsWith('ERR_CONNECTION_')) return
+        errors.push(path + ' ' + text)
+        return
       }
-      finally { await server.stop() }
     }
-    finally { await database.close() }
+    errors.push(text)
+  })
+  await context.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', event => {
+      console.error('CSP', event.violatedDirective, event.blockedURI)
+    })
+  })
+}
+
+type Fixtures = {
+  localAccess: boolean
+  app: App
+  diagnostics: Diagnostics
+}
+
+export const test = base.extend<Fixtures>({
+  localAccess: [false, { option: true }],
+  diagnostics: [async ({ context }, use) => {
+    const diagnostics: Diagnostics = {
+      errors: [], restarting: false,
+      expected: new Set(['/api/auth/session 401', '/api/account 401']),
+    }
+    await watchPages(context, diagnostics)
+    await use(diagnostics)
+    expect(diagnostics.errors, 'Ошибки страницы, консоли и политики содержимого').toEqual([])
+  }, { auto: true }],
+
+  app: async ({ context, browser, isMobile, localAccess, diagnostics }, use) => {
+    await withTestDatabase(async ({ config, connection, password }) => {
+      const pool = new Pool({ connectionString: connection, max: 2 })
+      bindFiles(pool, config.filesDir)
+      const others: BrowserContext[] = []
+      let server: Server | undefined
+      try {
+        server = await startServer(config, localAccess)
+        const { origin } = server
+        const localOnly = (target: BrowserContext) => target.route('**/*', route =>
+          new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+        await localOnly(context)
+        await use({
+          origin, password, pool,
+          get draft() { return server!.draft },
+          completeResponse: () => server!.completeResponse(),
+          allowApiFailure(path, reason) { diagnostics.expected.add(path + ' ' + reason) },
+          stop() {
+            diagnostics.restarting = true
+            return server!.stop()
+          },
+          async restart() {
+            await server!.stop()
+            server = await startServer(config, localAccess, Number(new URL(origin).port))
+            expect(server.origin).toBe(origin)
+            diagnostics.restarting = false
+          },
+          async otherPage() {
+            const other = await browser.newContext({
+              viewport: isMobile ? { width: 1440, height: 960 } : { width: 390, height: 844 },
+              isMobile: !isMobile, hasTouch: !isMobile, serviceWorkers: 'block',
+              locale: 'ru-RU', timezoneId: 'Europe/Moscow',
+            })
+            others.push(other)
+            await watchPages(other, diagnostics)
+            await localOnly(other)
+            return other.newPage()
+          },
+        })
+      }
+      finally {
+        // Сначала закрываем страницы. Иначе после остановки Nitro ещё живой
+        // клиент успевает начать переподключение SSE к уже закрытому порту.
+        try {
+          await Promise.all([...context.pages().map(page => page.close()), ...others.map(other => other.close())])
+        }
+        finally {
+          await Promise.all([server?.stop(), pool.end()])
+        }
+      }
+    })
   },
 })
 

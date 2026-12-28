@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { applyPlan, changeWidgets, readHome, readOverview, runQuery } from '../server/engine'
-import { expect, test } from './server'
+import { expect, openApp, openSection, test } from './server'
 
 const timeZone = 'Europe/Moscow'
-const initial = new Date('2031-06-17T20:59:50Z')
-const midnight = new Date('2031-06-17T21:00:00Z')
-const starts = new Date('2031-06-17T21:00:30Z')
+const initial = new Date('2020-06-17T20:59:50Z')
+const midnight = new Date('2020-06-17T21:00:00Z')
+const starts = new Date('2020-06-17T21:00:30Z')
 
 async function seedEvents(pool: Pool) {
   const context = () => ({ pool, timeZone, clientId: randomUUID(), source: 'Тест плана и факта' })
@@ -18,8 +18,8 @@ async function seedEvents(pool: Pool) {
     { op: 'addField', collectionId: '$tasks', name: 'День', type: 'date', ref: 'day' },
     { op: 'addField', collectionId: '$tasks', name: 'Объём', type: 'integer', ref: 'size' },
     { op: 'setEvent', collectionId: '$tasks', event: { dateFieldId: '$day', valueFieldId: '$size' } },
-    { op: 'createRecord', collectionId: '$tasks', values: { $task: 'Подбор источников', $day: '2031-06-17', $size: 3 } },
-    { op: 'createRecord', collectionId: '$tasks', values: { $task: 'Чтение статей', $day: '2031-06-18', $size: 7 } },
+    { op: 'createRecord', collectionId: '$tasks', values: { $task: 'Подбор источников', $day: '2020-06-17', $size: 3 } },
+    { op: 'createRecord', collectionId: '$tasks', values: { $task: 'Чтение статей', $day: '2020-06-18', $size: 7 } },
     { op: 'createCollection', sectionId: '$section', name: 'Занятия', ref: 'lessons' },
     { op: 'addField', collectionId: '$lessons', name: 'Начало', type: 'datetime', ref: 'starts' },
     { op: 'addField', collectionId: '$lessons', name: 'Длительность', type: 'integer', ref: 'duration' },
@@ -39,6 +39,12 @@ async function seedEvents(pool: Pool) {
         { key: 'task', field: { fieldId: refs.task } }, { key: 'day', field: { fieldId: refs.day } },
       ] } },
     } },
+    { op: 'create', sectionId, title: 'Объём по заданиям', template: 'list', bindings: {
+      data: { kind: 'query', query: { collectionId: refs.tasks, timeline: 'all',
+        groupBy: [{ key: 'task', field: { fieldId: refs.task } }],
+        aggregates: [{ key: 'size', field: { fieldId: refs.size }, op: 'sum' }],
+      } },
+    } },
     { op: 'create', sectionId, title: 'Прошедшие занятия', template: 'number', bindings: {
       value: { kind: 'query', query: { collectionId: refs.lessons, timeline: 'current', aggregates: [
         { key: 'total', field: { fieldId: refs.duration }, op: 'sum' },
@@ -51,64 +57,63 @@ async function seedEvents(pool: Pool) {
 
 test('планы становятся фактом по местной полуночи и после возвращения на вкладку', async ({ app, page, isMobile }) => {
   const tasks = await seedEvents(app.pool)
-  let now = initial
+  let now: Date | undefined
+  const context = async () => ({ pool: app.pool, timeZone, now: now ?? new Date(await page.evaluate(() => Date.now())) })
   let delayRecords = false
   const resumeRecords = Promise.withResolvers<undefined>()
-  // Часы запросов и страницы управляются сценарием независимо. Ответы строит движок на временной БД.
+  // До полуночи движок получает время страницы. Затем сценарий управляет границей ответа.
   await page.route(app.origin + '/api/query', async (route) => {
     const body = route.request().postDataJSON()
     if (delayRecords && body.collectionId === tasks) await resumeRecords.promise
-    await route.fulfill({ json: await runQuery(body, { pool: app.pool, timeZone, now }) })
+    await route.fulfill({ json: await runQuery(body, await context()) })
   })
   await page.route(app.origin + '/api/overview*', async (route) => {
     const sectionId = new URL(route.request().url()).searchParams.get('sectionId') ?? undefined
-    await route.fulfill({ json: await readOverview({ pool: app.pool, sectionId, timeZone, now }) })
+    await route.fulfill({ json: await readOverview({ ...await context(), sectionId }) })
   })
   await page.route(app.origin + '/api/home*', async (route) => {
-    await route.fulfill({ json: await readHome({ pool: app.pool, timeZone, now }) })
+    await route.fulfill({ json: await readHome(await context()) })
   })
-  await page.clock.install({ time: new Date('2031-06-17T20:30:00Z') })
-  await page.clock.pauseAt(initial)
-  await page.goto(app.origin)
+  await page.clock.install({ time: new Date('2020-06-17T20:59:30Z') })
+  await openApp(page, app)
+  await openSection(page, 'Семинар')
 
   const button = (name: string) => page.getByRole('button', { name, exact: true })
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await button('Войти').click()
-  await button('Семинар').click()
-
   const total = page.getByRole('article', { name: 'Выполненный объём', exact: true })
   const future = page.getByRole('article', { name: 'Запланированные задания', exact: true })
   const futureRow = future.getByRole('listitem').filter({ hasText: 'Чтение статей' })
   const futureMark = futureRow.getByRole('img', { name: 'План', exact: true })
   await expect(total.getByText('3', { exact: true })).toBeVisible()
   await expect(futureMark).toBeVisible()
-  await expect(futureMark.locator('..')).toContainText('18 июня')
+  await expect(futureRow.getByText('18 июня', { exact: true })).toBeVisible()
   await expect(future.getByText('Подбор источников')).toHaveCount(0)
+  const grouped = page.getByRole('article', { name: 'Объём по заданиям', exact: true }).getByRole('listitem')
+  await expect(grouped.filter({ hasText: 'Подбор источников' }).getByText('3', { exact: true })).toBeVisible()
+  await expect(grouped.filter({ hasText: 'Чтение статей' }).getByText('7', { exact: true })).toBeVisible()
 
-  // При замороженных часах Vue считает клик уже начавшимся до подключения
-  // вложенного обработчика, если первый обработчик был на фазе capture.
-  await page.clock.runFor(1)
-  const details = page.waitForRequest(request => request.url() === app.origin + '/api/query')
+  const details = page.waitForRequest(request => request.url() === app.origin + '/api/query'
+    && request.postDataJSON()?.collectionId === tasks)
   await future.getByTestId('widget-open').click()
   expect((await details).postDataJSON()).toMatchObject({ collectionId: tasks, timeline: 'future', movements: false })
   const records = page.getByTestId('records')
   const rows = isMobile ? records.getByTestId('record') : records.getByRole('row').filter({ has: page.getByTestId('record-actions') })
   const plan = rows.filter({ hasText: 'Чтение статей' })
   const fact = rows.filter({ hasText: 'Подбор источников' })
-  const mark = (row: typeof plan) => row.locator('[aria-label="План"]')
+  const mark = (row: typeof plan) => row.getByRole('img', { name: 'План', exact: true })
   await expect(plan).toBeVisible()
   await expect(fact).toHaveCount(0)
-  await page.clock.runFor(1)
   await button('Сбросить фильтры').click()
   await expect(fact).toBeVisible()
   await expect(mark(fact)).toHaveCount(0)
   await expect(mark(plan)).toBeVisible()
 
+  await page.clock.pauseAt(initial)
   now = midnight
   delayRecords = true
-  const refreshed = page.waitForRequest(request => request.url() === app.origin + '/api/query')
+  const refreshed = page.waitForRequest(request => request.url() === app.origin + '/api/query'
+    && request.postDataJSON()?.collectionId === tasks)
   try {
-    await page.clock.runFor(midnight.getTime() - initial.getTime() + 1)
+    await page.clock.runFor(midnight.getTime() - initial.getTime() + 1000)
     await refreshed
     await expect(mark(plan)).toBeVisible()
     await expect(fact).toBeVisible()
@@ -121,11 +126,12 @@ test('планы становятся фактом по местной полу�
   await expect(total.getByText('10', { exact: true })).toBeVisible()
   await expect(future.getByText('Нет записей', { exact: true })).toBeVisible()
 
-  await button('Главная').click()
+  await openSection(page, 'Главная')
   const pinned = page.getByTestId('home-page').getByRole('article', { name: 'Прошедшие занятия', exact: true })
   await expect(pinned.getByText('12', { exact: true })).toBeVisible()
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
   })
   now = starts
@@ -133,6 +139,7 @@ test('планы становятся фактом по местной полу�
   await expect(pinned.getByText('12', { exact: true })).toBeVisible()
   await page.evaluate(() => {
     Reflect.deleteProperty(document, 'visibilityState')
+    Reflect.deleteProperty(document, 'hidden')
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await page.clock.runFor(1)

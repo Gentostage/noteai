@@ -247,6 +247,7 @@ const sections = computed(() => {
                 />
                 <button
                   type="button" data-testid="home-upcoming-item" :data-record-id="item.id"
+                  :data-open-entry="item.collectionId === null ? item.id : undefined"
                   class="upcoming-row min-h-11 w-full rounded-lg py-2 text-start hover:bg-elevated focus-visible:outline-2 focus-visible:outline-primary"
                   @click="item.collectionId === null ? emit('openEntry', item.id) : emit('openRecord', item)"
                 >

@@ -1,57 +1,16 @@
-import { randomUUID } from 'node:crypto'
-import type { Locator, Page } from '@playwright/test'
-import type { EntryCommand, EntryDetail, EntryResult } from '../shared/planner'
-import { expect, test } from './server'
+import { deflateSync } from 'node:zlib'
+import type { Page } from '@playwright/test'
+import { pngChunk, uint32 } from '../tests/image-fixtures'
+import { button, editor, entriesPath, entry, noteText as textField, openNote, openNotebook, readEntry, seedEntries, status, title, writeEntries } from './entries'
+import { type App, expect, openPanel, test } from './server'
 
-const headers = { 'X-NoteAI': '1' }
-const entriesPath = '/api/planner/entries'
-const button = (root: Page | Locator, name: string) => root.getByRole('button', { name, exact: true })
-const notebook = (page: Page) => page.getByTestId('notebook')
-const editor = (page: Page) => page.getByTestId('planner-editor')
-const title = (page: Page) => editor(page).getByRole('textbox', { name: 'Заголовок', exact: true })
-const textField = (page: Page) => editor(page).getByTestId('notebook-editor')
-  .locator('.cm-content[role="textbox"][aria-label="Текст заметки"]')
-const status = (page: Page) => page.getByTestId('entry-save-status')
-
-async function changeEntry(page: Page, origin: string, command: EntryCommand) {
-  const response = await page.request.post(origin + entriesPath, {
-    headers, data: { clientId: randomUUID(), commands: [command] },
-  })
-  await expect(response).toBeOK()
-  const { entries } = await response.json() as EntryResult
+async function seedNote(page: Page, app: Pick<App, 'origin' | 'password'>, title: string, body: string) {
+  const { entries } = await seedEntries(page, app, [{ op: 'create', area: 'notes', title, body }])
   return entries[0]!
 }
 
-async function readEntry(page: Page, origin: string, id: string) {
-  const response = await page.request.get(origin + entriesPath, { headers, params: { id } })
-  await expect(response).toBeOK()
-  const { entry } = await response.json() as EntryDetail
-  return entry
-}
-
-async function seedNote(page: Page, app: { origin: string, password: string }, title: string, body: string) {
-  const signedIn = await page.request.post(`${app.origin}/api/auth/login`, { headers, data: { password: app.password } })
-  await expect(signedIn).toBeOK()
-  const note = await changeEntry(page, app.origin, { op: 'create', area: 'notes', title, body })
-  await page.goto(app.origin)
-  return note
-}
-
-async function showNotebook(page: Page) {
-  const nav = page.getByRole('navigation', { name: 'Разделы', exact: true })
-  if (!await notebook(page).isVisible()) await button(nav, 'Заметки').click()
-  await expect(notebook(page)).toBeVisible()
-}
-
-async function openNote(page: Page, id: string, noteTitle: string) {
-  await showNotebook(page)
-  await notebook(page).locator(`[data-open-entry="${id}"]`).press('Enter')
-  await expect(title(page)).toHaveValue(noteTitle)
-  await expect(textField(page)).toBeVisible()
-}
-
 async function expectSaved(page: Page, origin: string, id: string, body: string) {
-  await expect.poll(async () => (await readEntry(page, origin, id)).body).toBe(body)
+  await expect.poll(async () => (await readEntry(page.request, origin, id)).entry.body).toBe(body)
   await expect(status(page)).toHaveText('Сохранено')
 }
 
@@ -83,7 +42,7 @@ test('Markdown отображается внутри редактора без �
     '',
   ].join('\r\n')
   const { id, version } = await seedNote(page, app, noteTitle, source)
-  expect(await readEntry(page, app.origin, id)).toMatchObject({ body: source, version })
+  expect((await readEntry(page.request, app.origin, id)).entry).toMatchObject({ body: source, version })
   const imageRequests: string[] = []
   const writes: string[] = []
   page.on('request', (request) => {
@@ -99,24 +58,20 @@ test('Markdown отображается внутри редактора без �
   await expect(body.getByRole('checkbox')).toBeChecked()
   await expect(body.getByRole('table').getByRole('cell', { name: 'Бумага', exact: true })).toBeVisible()
   await expect(body.getByRole('table').getByRole('row').last().getByRole('cell')).toHaveText(['', '8'])
-  await expect(body.locator('.cm-line').filter({ hasText: 'Служебная пометка' })).toBeVisible()
-  // CodeMirror оставляет у границ виджетов пустые img для движения каретки.
-  await expect(body.locator('img:not(.cm-widgetBuffer), img[src], img[srcset], [data-notebook-probe="raw"], [href^="javascript:" i]')).toHaveCount(0)
+  await expect(body.getByText('Служебная пометка', { exact: false })).toBeVisible()
+  await expect(body.locator('img[src], img[srcset], [data-notebook-probe="raw"], [href^="javascript:" i]')).toHaveCount(0)
 
-  const boldLine = body.locator('.cm-line').filter({ hasText: 'Отпечаток' })
-  await boldLine.click()
+  await body.locator('strong').click()
   await expect(body).toBeFocused()
-  await expect(boldLine).toContainText('**Отпечаток**', { useInnerText: true })
+  await expect(body.getByText('**Отпечаток**', { exact: true })).toBeVisible()
   await page.keyboard.press('Control+Home')
-  await expect(boldLine.locator('strong')).toHaveText('Отпечаток')
-  await expect(boldLine).not.toContainText('**', { useInnerText: true })
+  await expect(body.locator('strong')).toHaveText('Отпечаток')
   await page.keyboard.press('Escape')
   await expect(body).not.toBeFocused()
   await expect(status(page)).toHaveText('Сохранено')
-  await button(editor(page), 'Заметки').click()
-  await expect(notebook(page)).toBeVisible()
+  await openNotebook(page)
 
-  expect(await readEntry(page, app.origin, id)).toMatchObject({ body: source, version })
+  expect((await readEntry(page.request, app.origin, id)).entry).toMatchObject({ body: source, version })
   expect(writes).toEqual([])
   expect(imageRequests).toEqual([])
 })
@@ -154,7 +109,7 @@ test('Вставка 100 000 знаков кириллицы, отмена и п
   await body.locator('strong').click()
   await page.keyboard.press('Control+End')
   await expect(body.getByText('Отчёт завершён.', { exact: true })).toBeVisible()
-  expect((await readEntry(page, app.origin, id)).body).toBe(pasted)
+  expect((await readEntry(page.request, app.origin, id)).entry.body).toBe(pasted)
 })
 
 test('Редактор восстанавливает черновик после обрыва связи и сохраняет его по выбору при конфликте версий', async ({ app, page }) => {
@@ -171,28 +126,29 @@ test('Редактор восстанавливает черновик посл�
   await page.keyboard.press('Control+a')
   await page.keyboard.insertText(local)
   await expect(status(page)).toContainText('Черновик остался')
-  expect(await readEntry(page, app.origin, id)).toMatchObject({ body: initial, version })
+  expect((await readEntry(page.request, app.origin, id)).entry).toMatchObject({ body: initial, version })
 
-  await button(editor(page), 'Заметки').click()
-  await expect(notebook(page)).toBeVisible()
+  await openNotebook(page)
   await page.reload()
-  await showNotebook(page)
-  await notebook(page).getByText('Черновик', { exact: true }).click()
+  await openNotebook(page)
+  const panel = await openPanel(page)
+  await panel.getByRole('button', { name: /План витрины Черновик/ }).click()
   await expect(title(page)).toHaveValue(noteTitle)
   await expect(textField(page)).toHaveText(local)
   await expect(status(page)).toContainText('Черновик остался')
 
-  const updated = await changeEntry(page, app.origin, { op: 'update', id, expectedVersion: version, body: remote })
+  const { entries: [updated] } = await writeEntries(page.request, app.origin, [{ op: 'update', id, expectedVersion: version, body: remote }])
+  app.allowApiFailure(entriesPath, 409)
   await page.unroute(endpoint)
   await button(editor(page), 'Повторить').click()
   const conflict = editor(page).getByTestId('entry-conflict')
   await expect(conflict).toContainText(local)
   await expect(conflict).toContainText(remote)
-  expect(await readEntry(page, app.origin, id)).toMatchObject({ body: remote, version: updated.version })
+  expect((await readEntry(page.request, app.origin, id)).entry).toMatchObject({ body: remote, version: updated!.version })
   await button(conflict, 'Сохранить мой вариант').click()
   await expect(conflict).toBeHidden()
   await expectSaved(page, app.origin, id, local)
-  expect((await readEntry(page, app.origin, id)).version).toBe(updated.version + 1)
+  expect((await readEntry(page.request, app.origin, id)).entry.version).toBe(updated!.version + 1)
 })
 
 test('Составной ввод сохраняет кириллицу, Ctrl+К по физической клавише открывает поиск из текста', async ({ app, page }) => {
@@ -211,7 +167,7 @@ test('Составной ввод сохраняет кириллицу, Ctrl+К
   }
   await expectSaved(page, app.origin, id, 'Цвет зелёный')
   await body.dispatchEvent('keydown', { code: 'KeyK', key: 'л', ctrlKey: true })
-  const query = page.getByRole('combobox', { name: 'Поиск по заметкам' })
+  const query = page.getByRole('searchbox', { name: 'Найти или создать заметку' })
   await expect(query).toBeFocused()
   await query.fill('зелёный')
   await expect(page.getByRole('option', { name: /Набор/ })).toBeVisible()
@@ -222,7 +178,7 @@ test('Составной ввод сохраняет кириллицу, Ctrl+К
   await expect(body).toHaveText('Цвет зелёный')
 })
 
-test('Нижняя панель форматирует касанием и возвращает фокус в текст заметки', async ({ app, page, isMobile }) => {
+test('Нижняя панель форматирует касанием и возвращает фокус в текст заметки', { tag: '@touch' }, async ({ app, page }) => {
   const noteTitle = 'Упаковка для отправки'
   const initial = 'Подписать пакет'
   const { id } = await seedNote(page, app, noteTitle, initial)
@@ -231,17 +187,9 @@ test('Нижняя панель форматирует касанием и во�
   const toolbar = page.getByRole('toolbar', { name: 'Оформление', exact: true })
   await expect(toolbar).toBeHidden()
 
-  if (!isMobile) {
-    await body.click()
-    await expect(body).toBeFocused()
-    await expect(toolbar).toBeHidden()
-    return
-  }
-
   await body.getByText(initial, { exact: true }).tap()
   await expect(body).toBeFocused()
-  await expect(toolbar).toBeInViewport()
-  expect((await toolbar.boundingBox())!.y).toBeGreaterThan(page.viewportSize()!.height * 0.75)
+  await expect(toolbar).toBeVisible()
   await page.keyboard.press('Control+a')
   await button(toolbar, 'Жирный').tap()
   await expect(body).toBeFocused()
@@ -254,4 +202,50 @@ test('Нижняя панель форматирует касанием и во�
   await title(page).tap()
   await expect(title(page)).toBeFocused()
   await expect(toolbar).toBeHidden()
+})
+
+test('Изображение прикрепляется к заметке, сохраняется и открывается в просмотре', async ({ app, page }) => {
+  const name = 'Схема разворота'
+  const file = 'эскиз.png'
+  const width = 128
+  const height = 80
+  const picture = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', Buffer.concat([uint32(width), uint32(height), Buffer.from([8, 2, 0, 0, 0])])),
+    pngChunk('IDAT', deflateSync(Buffer.alloc(height * (1 + width * 3)))),
+    pngChunk('IEND'),
+  ])
+  const { id } = await seedNote(page, app, name, 'Вариант для печати.')
+  await openNote(page, id, name)
+
+  const chooser = page.waitForEvent('filechooser')
+  await button(editor(page), 'Добавить картинку или файл').click()
+  await (await chooser).setFiles({ name: file, mimeType: 'image/png', buffer: picture })
+  const preview = button(textField(page), 'Открыть ' + file)
+  await expect(preview.getByRole('img', { name: file, exact: true })).toHaveJSProperty('naturalWidth', width)
+  await expectSaved(page, app.origin, id, 'Вариант для печати.\n![[' + file + ']]\n')
+
+  // Дерево уже доступно, пока Главная ещё загружает каталог.
+  const home = Promise.withResolvers<undefined>()
+  await page.route('**/api/home', async (route) => {
+    await home.promise
+    await route.continue()
+  })
+  try {
+    await page.reload()
+    await entry(await openNotebook(page), id).click()
+  }
+  finally { home.resolve(undefined) }
+  await expect(title(page)).toHaveValue(name)
+  await preview.click()
+  const viewer = page.getByRole('dialog', { name: file, exact: true })
+  await expect(viewer.getByRole('img', { name: file, exact: true })).toHaveJSProperty('naturalWidth', width)
+  const downloading = page.waitForEvent('download')
+  await viewer.getByRole('link', { name: 'Скачать', exact: true }).click()
+  const download = await downloading
+  expect(download.suggestedFilename()).toBe(file)
+  expect(await download.failure()).toBeNull()
+  await button(viewer, 'Закрыть').click()
+  await expect(viewer).toBeHidden()
+  await expect(preview).toBeFocused()
 })

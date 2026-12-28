@@ -228,7 +228,7 @@ onMounted(async () => {
     if (local.expiresAt && local.id) return emit('quick', local.id)
     draft.value = local
     focusEditor()
-    await load()
+    await load(!!props.target.focusChildId)
     void props.store.flush(local)
   }
   else if (id) await load(true)
@@ -538,7 +538,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
               </h2>
               <PlannerRow
                 v-for="child in detail?.children" :key="child.id" :entry="child" :sections="sections" :time-zone="timeZone"
-                @open="emit('open', { id: $event, area: child.area }, name)" @changed="childChanged"
+                @open="emit('open', { id: $event, area: child.area, parentId: child.parentId ?? undefined }, name)" @changed="childChanged"
               />
               <UButton v-if="entryPath.length < 4" variant="link" class="px-0" @click="addChild">Добавить подзапись</UButton>
             </template>

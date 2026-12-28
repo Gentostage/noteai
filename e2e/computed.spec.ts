@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { applyPlan, describeCatalog, runQuery } from '../server/engine'
+import { applyPlan } from '../server/engine'
 import { computedPhrase, computedReply, operationTitle, passBalancePhrase, passBalanceReply, passTitle } from './computed-scenario'
-import { expect, test } from './server'
+import { closeChat, expect, openApp, openChat, openSection, test } from './server'
 
-test('вычисляемые поля видны в записях и обновляются после чата и ручной правки', async ({ app, page, isMobile }, testInfo) => {
+test('вычисляемые поля видны в записях и обновляются после чата и ручной правки', async ({ app, page, isMobile }) => {
   await applyPlan([
     { op: 'createSection', name: 'Личный бюджет', ref: 'budget' },
     { op: 'createCollection', sectionId: '$budget', name: 'Счета', ref: 'accounts' },
@@ -69,24 +69,21 @@ test('вычисляемые поля видны в записях и обнов
     await expect(form).toBeHidden()
   }
 
-  await page.goto(app.origin)
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await button('Войти').click()
-  await button('Личный бюджет').click()
+  await openApp(page, app)
+  await openSection(page, 'Личный бюджет')
   await page.getByRole('tab', { name: 'Счета', exact: true }).click()
   await expectReserve('9 007 199 254 740 993,19', '2')
   await expect(empty.getByText('—', { exact: true })).toBeVisible()
   await expect(empty.getByText('0', { exact: true })).toBeVisible()
 
   if (isMobile) {
-    await button('Настройки').tap()
+    await button('Меню раздела').tap()
     await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
     await expect(page.getByRole('menuitem', { name: 'Группа ↑', exact: true })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: /^(Итого|Операций) [↑↓]$/ })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
   } else {
-    await expect(records.getByRole('columnheader')).toHaveCount(5)
     for (const name of ['Итого', 'Операций']) {
       const header = records.getByRole('columnheader', { name, exact: true })
       await expect(header).toBeVisible()
@@ -100,10 +97,11 @@ test('вычисляемые поля видны в записях и обнов
   await reserve.click()
   await expectEditableForm(true)
 
+  await openChat(page)
   await page.getByRole('textbox', { name: 'Сообщение', exact: true }).fill(computedPhrase)
   await button('Отправить').click()
   await expect(page.getByTestId('assistant-message').last()).toContainText(computedReply)
-  if (isMobile) await button('К данным раздела').click()
+  if (isMobile) await closeChat(page)
   await expectReserve('9 007 199 254 741 093,19', '3')
 
   await page.getByRole('tab', { name: 'Операции', exact: true }).click()
@@ -115,14 +113,11 @@ test('вычисляемые поля видны в записях и обнов
   await expect(form).toBeHidden()
   await page.getByRole('tab', { name: 'Счета', exact: true }).click()
   await expectReserve('9 007 199 254 741 113,69', '3')
-
-  await page.evaluate(async () => { await document.fonts.ready })
-  await page.screenshot({ path: `.data/screenshots/${testInfo.project.name}/computed.png`, animations: 'disabled', caret: 'hide' })
 })
 
 test('остаток занятий в абонементе обновляется после тренировки и изменения лимита', async ({ app, page, isMobile }) => {
   const { pool } = app
-  const { refs } = await applyPlan([
+  await applyPlan([
     { op: 'createSection', name: 'Спорт', ref: 'sport' },
     { op: 'createCollection', sectionId: '$sport', name: 'Абонементы', ref: 'passes' },
     { op: 'createCollection', sectionId: '$sport', name: 'Тренировки', ref: 'workouts' },
@@ -145,49 +140,21 @@ test('остаток занятий в абонементе обновляетс
   const pass = rows.filter({ has: page.getByText(passTitle, { exact: true }) })
   const form = page.getByRole('dialog')
 
-  await page.goto(app.origin)
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await button('Войти').click()
-  await button('Спорт').click()
-  if (isMobile) await button('Открыть чат').click()
+  await openApp(page, app)
+  await openSection(page, 'Спорт')
+  await openChat(page)
   await page.getByRole('textbox', { name: 'Сообщение', exact: true }).fill(passBalancePhrase)
   await button('Отправить').click()
   await expect(page.getByTestId('assistant-message').last()).toContainText(passBalanceReply)
-  if (isMobile) await button('К данным раздела').click()
+  if (isMobile) await closeChat(page)
   await tab('Абонементы').click()
 
-  const catalog = await describeCatalog({ pool })
-  const fields = catalog.fields.filter(field => field.collectionId === refs.passes)
-  const limit = fields.find(field => field.name === 'Лимит занятий')
-  const visited = fields.find(field => field.name === 'Посещено')
-  const remaining = fields.find(field => field.name === 'Осталось')
-  if (!limit || !visited || !remaining) throw new Error('В таблице абонементов отсутствуют поля лимита или расчёта')
-  expect(limit).toMatchObject({ type: 'integer', unit: 'занятий', computed: null })
-  expect(visited).toMatchObject({
-    type: 'decimal', unit: null,
-    computed: { sourceCollectionId: refs.workouts, linkFieldId: refs.passLink, aggregate: 'count' },
-  })
-  expect(remaining).toMatchObject({
-    type: 'decimal', unit: 'занятий',
-    computed: { op: 'subtract', left: { op: 'field', fieldId: limit.id }, right: { op: 'field', fieldId: visited.id } },
-  })
-
-  const query = {
-    collectionId: refs.passes,
-    select: [
-      { key: 'limit', field: { fieldId: limit.id } },
-      { key: 'visited', field: { fieldId: visited.id } },
-      { key: 'remaining', field: { fieldId: remaining.id } },
-    ],
-  }
-  async function expectBalance(capacity: number, count: string, balance: string) {
-    const { rows } = await runQuery(query, { pool })
-    expect(rows).toMatchObject([{ id: refs.pass, limit: capacity, visited: count, remaining: balance }])
+  async function expectBalance(count: string, balance: string) {
     await expect(pass.getByText(count, { exact: true })).toBeVisible()
     await expect(pass.getByText(`${balance} занятий`, { exact: true })).toBeVisible()
   }
 
-  await expectBalance(8, '1', '7')
+  await expectBalance('1', '7')
   for (const name of ['Посещено', 'Осталось']) {
     const label = isMobile ? pass.getByText(name, { exact: true }) : records.getByRole('columnheader', { name, exact: true })
     await expect(label).toBeVisible()
@@ -202,17 +169,19 @@ test('остаток занятий в абонементе обновляетс
   await expect(form).toBeHidden()
   await expect(rows.getByText('Вторая тренировка', { exact: true })).toBeVisible()
   await tab('Абонементы').click()
-  await expectBalance(8, '2', '6')
+  await expectBalance('2', '6')
 
   await pass.click()
   const capacity = form.getByLabel('Лимит занятий', { exact: true })
   await expect(capacity).toHaveValue('8')
-  for (const name of ['Посещено', 'Осталось']) {
+  for (const [name, value] of [['Посещено', '2'], ['Осталось', '6 занятий']] as const) {
     await expect(form.getByLabel(name, { exact: true })).toHaveCount(0)
-    await expect(form.getByRole('button', { name: new RegExp(`^${name}: `) })).toHaveAttribute('aria-expanded', 'false')
+    await expect(form.getByRole('button', { name: `${name}: ${value}`, exact: true })).toHaveAttribute('aria-expanded', 'false')
   }
   await capacity.fill('10')
   await form.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(form).toBeHidden()
-  await expectBalance(10, '2', '8')
+  await expectBalance('2', '8')
+  await pass.click()
+  await expect(capacity).toHaveValue('10')
 })

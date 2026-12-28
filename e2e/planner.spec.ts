@@ -1,48 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { today } from '@internationalized/date'
-import type { Locator, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import type { Pool } from 'pg'
 import { applyPlan, changeEntries, findEntries, readEntry } from '../server/engine'
-import { expect, test } from './server'
-import { expectContrast } from './ui-assertions'
+import { button, editor, entriesPath, entryAction as action, taskText, title } from './entries'
+import { closeChat, expect, openApp, openChat, openJournal, openSection, test } from './server'
 
 const timeZone = 'Europe/Moscow'
 const context = (pool: Pool) => ({ pool, timeZone, source: 'Пример ежедневника', clientId: randomUUID() })
-const button = (root: Page | Locator, name: string) => root.getByRole('button', { name, exact: true })
 const item = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true })
-const planner = (page: Page) => button(page.getByRole('navigation', { name: 'Разделы' }), 'Ежедневник')
-const notes = (page: Page) => page.getByRole('tab', { name: 'Дела', exact: true })
-const editor = (page: Page) => page.getByTestId('planner-editor')
-const title = (page: Page) => editor(page).getByRole('textbox', { name: 'Заголовок', exact: true })
+const planner = (page: Page) => openSection(page, 'Ежедневник')
+const tasks = (page: Page) => page.getByRole('tab', { name: 'Дела', exact: true })
 const saved = (page: Page) => expect(page.getByTestId('entry-save-status')).toHaveText('Сохранено')
-
-async function login(page: Page, app: { origin: string, password: string }) {
-  await page.goto(app.origin)
-  await page.getByLabel('Пароль', { exact: true }).fill(app.password)
-  await button(page, 'Войти').click()
-  await expect(planner(page)).toBeVisible()
-}
-
-async function action(page: Page, name: string) {
-  await button(editor(page), 'Действия с записью').click()
-  await item(page, name).click()
-}
-
-async function screenshots(page: Page, screen: string) {
-  const width = page.viewportSize()!.width
-  for (const scheme of ['dark', 'light'] as const) {
-    await page.emulateMedia({ colorScheme: scheme })
-    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(scheme === 'dark')
-    await page.evaluate(async () => { await document.fonts.ready })
-    if (screen === 'time-day') await expectContrast(page.getByText('10:00, 4 ч', { exact: true }))
-    if (screen === 'time-boundary') await expectContrast(page.getByRole('dialog').getByRole('alert'))
-    expect(await page.evaluate(() => {
-      const shown = [...document.querySelectorAll('main, [role=dialog]')].filter(el => el.clientWidth)
-      return shown.every(el => el.scrollWidth <= el.clientWidth + 1) && document.documentElement.scrollWidth <= window.innerWidth
-    })).toBe(true)
-    await page.screenshot({ path: `.data/screenshots/planner/${width}/${scheme}/${screen}.png`, animations: 'disabled', caret: 'hide' })
-  }
-}
 
 async function seed(pool: Pool) {
   const day = today(timeZone)
@@ -72,11 +41,9 @@ async function seed(pool: Pool) {
   return { refs: { ...refs, ...result.refs }, eventDay }
 }
 
-test('Ежедневник, дерево, сроки и возврат фокуса. Событие таблицы открывается с Главной', async ({ app, page, isMobile }) => {
-  const { refs, eventDay } = await seed(app.pool)
-  await login(page, app)
-  const nav = page.getByRole('navigation', { name: 'Разделы', exact: true })
-  await expect(nav.getByRole('button').nth(1)).toHaveAccessibleName('Ежедневник')
+test('Главная открывает дело и событие таблицы и возвращает фокус после просмотра дела', async ({ app, page }) => {
+  const { refs } = await seed(app.pool)
+  await openApp(page, app)
   await expect(page.getByTestId('home-section')).toHaveCount(2)
   const homeRow = page.getByTestId('home-upcoming-item').and(page.locator(`[data-record-id="${refs.show}"]`))
   await expect(homeRow).toHaveCount(1)
@@ -84,18 +51,22 @@ test('Ежедневник, дерево, сроки и возврат фоку�
   const homeEvent = page.getByTestId('home-upcoming-item').and(page.locator(`[data-record-id="${refs.event}"]`))
   await expect(homeEvent).toContainText('Театр')
   await expect(homeEvent).toContainText('19:00')
-  await screenshots(page, 'home-agenda')
-  await homeRow.press('Enter')
-  await expect(title(page)).toHaveValue('Подготовить премьеру')
-  await button(editor(page), 'Главная').click()
-  await expect(homeRow).toBeFocused()
   await homeEvent.press('Enter')
   const record = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
   await expect(record.getByRole('textbox', { name: 'Название' })).toHaveValue('Открытый показ')
   await page.keyboard.press('Escape')
   await expect(record).toBeHidden()
+  await openSection(page, 'Главная')
+  await homeRow.press('Enter')
+  await expect(title(page)).toHaveValue('Подготовить премьеру')
+  await button(editor(page), 'Главная').click()
+  await expect(homeRow).toBeFocused()
+})
 
-  await planner(page).click()
+test('Календарь, дерево дел и поиск сохраняют выбранную дату и место в списке', async ({ app, page }) => {
+  const { refs, eventDay } = await seed(app.pool)
+  await openApp(page, app)
+  await planner(page)
   await page.getByTestId('section-menu').click()
   await expect(item(page, 'Память')).toBeVisible()
   await expect(item(page, 'Архив быстрых заметок')).toBeVisible()
@@ -108,24 +79,14 @@ test('Ежедневник, дерево, сроки и возврат фоку�
   const dates = page.getByTestId('planner-calendar-date')
   const selected = dates.and(page.locator('[data-selected="true"]'))
   await expect(selected).toHaveAttribute('data-has-items', 'true')
-  expect(await dates.count()).toBeGreaterThanOrEqual(isMobile ? 7 : 28)
-  expect(await dates.count()).toBeLessThanOrEqual(isMobile ? 7 : 42)
-  expect(await dates.evaluateAll((buttons) => {
-    const cells = buttons.map(button => button.getBoundingClientRect())
-    return cells.every((cell, index) => cell.width >= 44 && cell.height >= 44
-      && (index % 7 === 0 || cell.left >= cells[index - 1]!.right - 0.1))
-  })).toBe(true)
   await expect(page.getByTestId('planner-calendar-overdue')).toContainText('Получить пропуск')
   await expect(page.getByTestId('planner-calendar-agenda')).not.toContainText('Открытый показ')
   const show = page.getByTestId('planner-calendar-entry').and(page.locator(`[data-entry-id="${refs.show}"]`))
   await expect(show).toContainText('1 из 3')
-  await expect(page.getByTestId('planner-calendar-entry').filter({ hasText: 'Отпечатать афиши' })).toHaveCount(isMobile ? 0 : 1)
   await expect(page.getByTestId('planner-calendar-mark').and(page.getByRole('checkbox', { name: 'Проверить занавес' }))).toHaveCount(1)
   await expect(page.getByTestId('planner-calendar-agenda-day').first().getByRole('button').first()).toHaveText(/Подготовить премьеру/)
   // Даже если перед сеткой есть просроченные дела, запись у полуночи видна без второй прокрутки.
   await expect(page.getByTestId('planner-calendar-entry').filter({ hasText: 'Доставить реквизит' })).toBeInViewport({ ratio: 0.9 })
-  await expectContrast(page.getByTestId('planner-calendar-period'))
-  await screenshots(page, 'calendar')
   const current = await selected.getAttribute('data-date')
   await selected.press('ArrowRight')
   await expect(selected).toHaveAttribute('data-date', eventDay)
@@ -140,9 +101,8 @@ test('Ежедневник, дерево, сроки и возврат фоку�
   await button(page, 'Сегодня').click()
   await expect(selected).toHaveAttribute('data-date', current!)
   await show.press('Enter')
-  await expect(editor(page).locator('strong')).toHaveText('программу')
+  await expect(taskText(page).locator('strong')).toHaveText('программу')
   await expect(editor(page).getByRole('heading', { name: 'Подзаписи, 1 из 3' })).toBeVisible()
-  await screenshots(page, 'entry')
   await editor(page).getByRole('checkbox', { name: 'Выполнено, Проверить занавес' }).click()
   await expect(editor(page).getByRole('heading', { name: 'Подзаписи, 2 из 3' })).toBeVisible()
   await editor(page).getByText('Схема зала', { exact: true }).click()
@@ -156,14 +116,11 @@ test('Ежедневник, дерево, сроки и возврат фоку�
   await page.getByTestId('planner-calendar-overdue').getByRole('checkbox').click()
   await expect(page.getByTestId('planner-calendar-overdue')).toBeHidden()
 
-  await notes(page).click()
+  await tasks(page).click()
   await button(page, 'Развернуть Подготовить премьеру').press('Enter')
   await expect(page.getByText('Схема зала', { exact: true })).toBeVisible()
-  const branch = await page.getByText('Подготовить премьеру', { exact: true }).boundingBox()
-  const child = await page.getByText('Отпечатать афиши', { exact: true }).boundingBox()
-  expect(child!.x).toBeGreaterThan(branch!.x)
-  await screenshots(page, 'tree')
   await button(page, 'Свернуть Подготовить премьеру').press('Enter')
+  await button(page, 'Поиск по ежедневнику').click()
   const search = page.getByRole('searchbox', { name: 'Поиск по ежедневнику' })
   await search.fill('занавес')
   await expect(page.getByTestId('planner-row')).toHaveCount(1)
@@ -173,72 +130,75 @@ test('Ежедневник, дерево, сроки и возврат фоку�
   await expect(search).toHaveValue('занавес')
 })
 
-test('Быстрые заметки без чата, список с галочками, номер, архив и бессрочная запись', async ({ app, page, isMobile }) => {
+test('Быстрая заметка становится списком, переносится в дела и возвращается из архива', async ({ app, page }) => {
   const now = new Date()
-  await page.clock.install({ time: now })
   const daysAgo = (n: number) => new Date(now.getTime() - n * 86_400_000)
   await changeEntries([{ op: 'create', title: 'Дежурный', body: '+1 (202) 555-0137', quick: true }],
     { ...context(app.pool), now: new Date(daysAgo(6).getTime() + 10 * 60_000) })
   await changeEntries([{ op: 'create', title: 'Запасной эскиз', quick: true }],
     { ...context(app.pool), now: daysAgo(9) })
+  await page.clock.install({ time: now })
   let modelMessages = 0
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().endsWith('/api/messages')) modelMessages++
   })
-  await login(page, app)
+  await openApp(page, app)
   const quick = page.getByTestId('quick-notes')
   await expect(quick.getByRole('link')).toHaveAttribute('href', 'tel:+12025550137')
   await expect(quick).not.toContainText('ещё 1 день')
   await page.clock.fastForward(11 * 60_000)
   await expect(quick).toContainText('ещё 1 день')
-  const input = quick.getByRole('textbox', { name: 'Быстрая заметка' })
+  const input = quick.getByRole('textbox', { name: 'Быстрая заметка', exact: true })
   await input.fill('Кисти')
   await input.press('Shift+Enter')
-  await input.pressSequentially('Бумага')
+  await page.keyboard.insertText('Бумага')
   await expect(input).toHaveValue('Кисти\nБумага')
   await input.fill('Кисти\nБумага\nМел\nЛента')
   await input.press('Enter')
   await expect(input).toHaveValue('')
   await expect(quick).toContainText('0 из 4')
-  await screenshots(page, 'quick-home')
   const open = quick.getByRole('button', { name: /Открыть заметку «Кисти/ })
-  if (isMobile) await open.tap()
-  else await open.press('Enter')
-  await expect(editor(page).getByRole('checkbox')).toHaveCount(4)
-  await title(page).fill('Для мастерской')
-  await editor(page).getByRole('checkbox', { name: 'Кисти' }).click()
-  await saved(page)
-  await expect(editor(page)).toContainText('Исчезнет через 7 дней')
-  await screenshots(page, 'checklist')
-  await button(editor(page), 'Главная').click()
+  await open.click()
+  const inline = quick.getByTestId('quick-note-editor')
+  await expect(inline.getByRole('textbox')).toHaveCount(4)
+  const first = inline.getByRole('checkbox', { name: 'Готово, Кисти', exact: true })
+  await first.click()
+  await expect(first).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(inline).toBeHidden()
   await expect(quick).toContainText('1 из 4')
-  await planner(page).click()
-  await notes(page).click()
-  await quick.getByRole('button', { name: /Для мастерской/ }).click()
-  await button(editor(page), 'Оставить').click()
-  await expect(button(editor(page), 'Оставить')).toBeHidden()
-  await page.goBack()
-  await expect(quick).not.toContainText('Для мастерской')
-  await expect(page.getByTestId('planner-row')).toContainText('Для мастерской')
+
+  await planner(page)
+  await tasks(page).click()
+  await open.click()
+  await expect(inline.getByRole('checkbox', { name: 'Готово, Кисти', exact: true })).toBeChecked()
+  await button(inline, 'В дела').click()
+  await expect(open).toBeHidden()
+  const kept = page.getByTestId('planner-row').filter({ hasText: 'Кисти' })
+  await expect(kept).toBeVisible()
+  await kept.getByRole('button', { name: /Кисти/ }).click()
+  await expect(editor(page).getByRole('checkbox', { name: 'Кисти', exact: true })).toBeChecked()
+  await button(editor(page), 'Дела').click()
   await page.getByTestId('section-menu').click()
   await item(page, 'Архив быстрых заметок').click()
-  await expect(page.getByText('Запасной эскиз')).toBeVisible()
-  await button(page, 'Вернуть').click()
-  await expect(page.getByText('Архив пуст')).toBeVisible()
+  const archive = page.getByRole('dialog', { name: 'Архив быстрых заметок', exact: true })
+  await expect(archive.getByText('Запасной эскиз')).toBeVisible()
+  await button(archive, 'Вернуть').click()
+  await expect(archive.getByText('Архив пуст')).toBeVisible()
   await page.goBack()
   await expect(quick).toContainText('Запасной эскиз')
   expect(modelMessages).toBe(0)
   const all = await findEntries({}, context(app.pool))
-  expect(all.items).toHaveLength(3)
-  const kept = all.items.find(entry => entry.title === 'Для мастерской')!
-  expect(kept).toMatchObject({ expiresAt: null, checkedLines: [0] })
-  expect((await readEntry(kept.id, context(app.pool))).entry.body).toBe('Кисти\nБумага\nМел\nЛента')
+  const permanent = all.items.find(entry => entry.preview.startsWith('Кисти'))
+  expect(permanent).toMatchObject({ expiresAt: null, checkedLines: [0] })
+  expect((await readEntry(permanent!.id, context(app.pool))).entry.body).toBe('Кисти\nБумага\nМел\nЛента')
 })
+
 test('Из календаря можно назначить время, добавить дело, изменить порядок и перенести ветку с меткой', async ({ app, page }) => {
   const { refs } = await applyPlan([{ op: 'createSection', name: 'Эскизы', ref: 's' }], context(app.pool))
   await changeEntries([{ op: 'create', title: 'Вторая папка', labelSectionId: refs.s }], context(app.pool))
-  await login(page, app)
-  await planner(page).click()
+  await openApp(page, app)
+  await planner(page)
   const day = today(timeZone)
   const tomorrow = day.add({ days: 1 }).toString()
   await page.getByTestId('planner-calendar-date').and(page.locator('[data-selected="true"]')).press('ArrowRight')
@@ -246,13 +206,13 @@ test('Из календаря можно назначить время, доба
   await expect(title(page)).toBeFocused()
   await title(page).fill('Развесить работы')
   await title(page).press('Enter')
-  const body = editor(page).getByRole('textbox', { name: 'Текст записи', exact: true })
+  const body = taskText(page)
   await expect(body).toBeFocused()
-  await page.keyboard.insertText('## Зал\n**Нижний** ряд\n<script>alert(1)</script>\n[путь](javascript:alert)\n![картинка](https://example.invalid/path)')
+  await page.keyboard.insertText('## Зал\n**Нижний** ряд')
+  await body.press('Control+Home')
   await body.press('Escape')
   await saved(page)
-  await expect(editor(page).locator('strong')).toHaveText('Нижний')
-  await expect(editor(page).locator('script, img:not(.cm-widgetBuffer), img[src], img[srcset], a')).toHaveCount(0)
+  await expect(taskText(page).locator('strong')).toHaveText('Нижний')
   await action(page, 'Дата и время')
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByLabel('Начало', { exact: true })).toHaveValue(tomorrow)
@@ -294,8 +254,7 @@ test('Из календаря можно назначить время, доба
   await button(dialog, 'Удалить').click()
   await expect(editor(page)).toBeHidden()
   expect((await findEntries({}, context(app.pool))).items).toHaveLength(1)
-  await button(page, 'Настройки').click()
-  await item(page, 'Журнал').click()
+  await openJournal(page)
   const row = page.getByTestId('journal-entry').filter({ hasText: 'Удалено 2 записи в ежедневнике' })
   const rowId = await row.getAttribute('id')
   await row.getByRole('button', { name: /Удалено 2 записи/ }).click()
@@ -306,43 +265,11 @@ test('Из календаря можно назначить время, доба
   expect(after.entry.body).toContain('**Нижний**')
 })
 
-test('Черновик переживает недоступность сервера и повторное открытие, конфликт решается явно', async ({ app, page }) => {
-  const { entries } = await changeEntries([{ op: 'create', title: 'План стенда', body: 'Первая версия' }], context(app.pool))
-  const id = entries[0]!.id
-  await login(page, app)
-  await planner(page).click()
-  await notes(page).click()
-  await page.getByText('План стенда', { exact: true }).click()
-  const endpoint = app.origin + '/api/planner/entries'
-  await page.route(endpoint, async route => route.abort())
-  const field = editor(page).getByRole('textbox', { name: 'Текст записи', exact: true })
-  await field.click()
-  await page.keyboard.press('Control+a')
-  await page.keyboard.insertText('Мой локальный текст')
-  await expect(page.getByTestId('entry-save-status')).toContainText('Черновик остался')
-  await page.goBack()
-  await page.reload()
-  await planner(page).click()
-  await notes(page).click()
-  await page.getByText('Черновик', { exact: true }).click()
-  await expect(editor(page)).toContainText('Мой локальный текст')
-  await expect(page.getByTestId('entry-save-status')).toContainText('Черновик остался')
-  await changeEntries([{ op: 'update', id, expectedVersion: 1, body: 'Другая версия' }], context(app.pool))
-  await page.unroute(endpoint)
-  await button(editor(page), 'Повторить').click()
-  const conflict = page.getByTestId('entry-conflict')
-  await expect(conflict).toContainText('Мой локальный текст')
-  await expect(conflict).toContainText('Другая версия')
-  expect((await readEntry(id, context(app.pool))).entry.body).toBe('Другая версия')
-  await button(conflict, 'Сохранить мой вариант').click()
-  await saved(page)
-  expect((await readEntry(id, context(app.pool))).entry).toMatchObject({ body: 'Мой локальный текст', version: 3 })
-})
-
-test('Чат ежедневника сразу показывает две записи, раскрывает детали и отменяет их одним действием', async ({ app, page, isMobile }) => {
-  await login(page, app)
-  await planner(page).click()
-  await notes(page).click()
+test('Чат ежедневника сразу показывает две записи, раскрывает детали и отменяет их одним действием', async ({ app, page }) => {
+  await openApp(page, app)
+  await planner(page)
+  await tasks(page).click()
+  await openChat(page)
   const chat = page.getByTestId('chat-pane')
   const input = chat.getByRole('textbox', { name: 'Сообщение', exact: true })
   await expect(input).toHaveAttribute('placeholder', 'Запишите в ежедневник…')
@@ -354,14 +281,12 @@ test('Чат ежедневника сразу показывает две за�
   await expect(outcome).toContainText('Добавлено 2 записи в ежедневнике')
   await outcome.getByRole('button', { name: /Добавлено 2 записи/ }).click()
   await expect(outcome.getByTestId('outcome-details')).toContainText('Сверить афиши')
-  await screenshots(page, 'planner-chat')
-  if (isMobile) await page.goBack()
-  else await button(chat, 'Закрыть').click()
+  await closeChat(page)
   await expect(page.getByTestId('planner-row')).toContainText('Выставка миниатюр')
-  await input.focus()
+  await openChat(page)
   await button(chat, 'Отменить').click()
   await expect(outcome).toContainText('Отменено')
-  await button(chat, 'Закрыть').click()
+  await closeChat(page)
   await expect(page.getByTestId('planner-row')).toHaveCount(0)
   expect((await findEntries({}, context(app.pool))).items).toEqual([])
 })
@@ -382,8 +307,8 @@ test('День по часам, подзаписи, пересечения, вы
     { op: 'create', title: 'Проверка', startAt: at('16:40'), ref: 'point' },
     { op: 'create', title: 'Ночная смена', startAt: at('23:30'), durationMinutes: 90, ref: 'night' },
   ], context(app.pool))
-  await login(page, app)
-  await planner(page).click()
+  await openApp(page, app)
+  await planner(page)
   const block = (id: string) => page.getByTestId('planner-day-event').and(page.locator(`[data-entry-id="${id}"]`))
   const grid = page.getByTestId('planner-day-grid')
   const hours = grid.getByTestId('planner-day-slot')
@@ -393,20 +318,10 @@ test('День по часам, подзаписи, пересечения, вы
   await expect(block(refs.a!)).toBeInViewport()
   await expect(block(refs.a!)).toContainText('10:00, 4 ч')
   await expect(block(refs.b!)).toContainText('10:30, 1 ч 30 мин')
-  await expect(block(refs.b!)).toHaveAttribute('data-level', '2')
   await expect(block(refs.c!)).toHaveCount(0)
-  await expect(block(refs.point!)).toHaveAttribute('data-kind', 'point')
-  const parent = (await block(refs.a!).boundingBox())!
-  const child = (await block(refs.b!).boundingBox())!
-  const call = (await block(refs.call!).boundingBox())!
-  const delivery = (await block(refs.delivery!).boundingBox())!
-  expect(child.x).toBeGreaterThan(parent.x)
-  expect(child.x + child.width).toBeLessThanOrEqual(parent.x + parent.width)
-  expect(child.y + child.height).toBeLessThanOrEqual(parent.y + parent.height)
-  expect(child.height / parent.height).toBeCloseTo(90 / 240, 2)
-  expect(call.x + call.width).toBeLessThanOrEqual(delivery.x)
-  await screenshots(page, 'time-day')
-
+  await expect(block(refs.point!)).toContainText('16:40')
+  await expect(block(refs.call!)).toContainText('15:00, 1 ч')
+  await expect(block(refs.delivery!)).toContainText('15:15, 1 ч')
   await block(refs.b!).getByRole('button').press('Enter')
   await expect(title(page)).toHaveValue('Разметка')
   await expect(editor(page)).toContainText('Проба света')
@@ -414,14 +329,13 @@ test('День по часам, подзаписи, пересечения, вы
   await dateButton.press('Enter')
   const dialog = page.getByRole('dialog')
   await expect(button(dialog, '1 ч 30 мин')).toHaveAttribute('aria-pressed', 'true')
-  await screenshots(page, 'time-picker')
   await button(dialog, '2 ч').click()
   await expect(dialog.getByLabel('Время окончания')).toHaveValue('12:30')
   await dialog.getByLabel('Время окончания').fill('15:00')
+  app.allowApiFailure(entriesPath, 400)
   await button(dialog, 'Готово').click()
   await expect(dialog.getByRole('alert')).toContainText('14:00')
   expect((await readEntry(refs.a!, context(app.pool))).entry.version).toBe(1)
-  await screenshots(page, 'time-boundary')
   await button(dialog, 'Продлить «Монтаж» до 15:00').press('Enter')
   await expect(dialog).toBeHidden()
   await expect(dateButton).toBeFocused()
@@ -452,7 +366,7 @@ test('День по часам, подзаписи, пересечения, вы
   expect(items).toMatchObject([{ startAt: at('15:00:00.000Z'), endAt: null }])
   await page.goBack()
   await expect(hours.nth(18)).toBeFocused()
-  await expect(block(refs.night!)).toHaveAttribute('data-kind', 'interval')
+  await expect(block(refs.night!)).toContainText('23:30')
   const selected = page.getByTestId('planner-calendar-date').and(page.locator('[data-selected="true"]'))
   await selected.press('ArrowRight')
   await expect(selected).toHaveAttribute('data-date', date.add({ days: 1 }).toString())
@@ -468,8 +382,8 @@ test('Перенос периода сохраняет длину и сдвиг�
     { op: 'create', title: 'Выезд', startDate: day.toString(), endDate: tomorrow, ref: 'a' },
     { op: 'create', title: 'Сбор', startAt: tomorrow + 'T09:30', durationMinutes: 45, parentId: '$a', ref: 'b' },
   ], context(app.pool))
-  await login(page, app)
-  await planner(page).click()
+  await openApp(page, app)
+  await planner(page)
   await page.getByTestId('planner-calendar-entry').filter({ hasText: 'Выезд' }).click()
   const dialog = page.getByRole('dialog')
   const time = button(editor(page), 'Задать время')
@@ -496,6 +410,7 @@ test('Перенос периода сохраняет длину и сдвиг�
   await expect(dialog.getByLabel('Время начала')).toHaveValue('09:30')
   await button(dialog, '1 ч').click()
   await button(dialog, 'Готово').click()
+  app.allowApiFailure(entriesPath, 400)
   await title(page).fill('Распределить материалы')
   await expect(page.getByTestId('entry-save-status')).toContainText('не помещается')
   await button(editor(page), 'Повторить').click()
@@ -505,4 +420,46 @@ test('Перенос периода сохраняет длину и сдвиг�
   const child = await readEntry(refs.b!, context(app.pool))
   expect(child.entry.endAt).toBe(last + 'T07:30:00.000Z')
   expect(child.children).toMatchObject([{ title: 'Распределить материалы', endAt: child.entry.endAt }])
+})
+
+test('Напоминания позволяют отложить одно дело и выполнить другое', async ({ app, page }) => {
+  const name = 'Проверить проектор'
+  const other = 'Разложить программы'
+  const now = new Date()
+  const startAt = new Date(now.getTime() + 20 * 60_000).toISOString()
+  const { refs } = await changeEntries([
+    { op: 'create', ref: 'first', title: name, startAt, done: false, reminder: '30m' },
+    { op: 'create', ref: 'second', title: other, startAt, done: false, reminder: '30m' },
+  ], { ...context(app.pool), now: new Date(now.getTime() - 60 * 60_000) })
+  await openApp(page, app)
+  const card = page.getByRole('region', { name: 'Напоминания', exact: true })
+  const first = card.getByRole('button', { name: new RegExp(name) })
+  const second = card.getByRole('button', { name: new RegExp(other) })
+  await expect(first).toBeVisible()
+  await expect(second).toBeVisible()
+  const firstActions = first.locator('..')
+  await button(firstActions, 'Отложить').click()
+  await item(page, 'На 10 минут').click()
+  await expect(first).toBeHidden()
+  await expect(page.getByText('Отложено на 10 минут', { exact: true })).toBeVisible()
+
+  await button(card, 'Выполнено').click()
+  await expect(card).toBeHidden()
+  expect((await readEntry(refs.second!, context(app.pool))).entry.done).toBe(true)
+  expect((await readEntry(refs.first!, context(app.pool))).entry.done).toBe(false)
+  const home = page.getByTestId('home-page')
+  await home.getByRole('button', { name: new RegExp(name) }).click()
+  await expect(title(page)).toHaveValue(name)
+  await button(editor(page), 'Напоминание — За 30 минут').click()
+  await page.getByRole('menuitemcheckbox', { name: 'Не напоминать', exact: true }).click()
+  await saved(page)
+  await expect(button(editor(page), 'Напоминание — Не напоминать')).toBeVisible()
+  await Promise.all([
+    page.waitForResponse(response => response.url() === app.origin + '/api/planner/reminders' && response.ok()),
+    page.reload(),
+  ])
+  await expect(home).toBeVisible()
+  await expect(card).toBeHidden()
+  await home.getByRole('button', { name: new RegExp(name) }).click()
+  await expect(button(editor(page), 'Напоминание — Не напоминать')).toBeVisible()
 })

@@ -58,7 +58,9 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
 
   function identify(id: string, draftKey: string) {
     if (!entry.value) return
-    page.value = { ...page.value, entry: { ...entry.value, target: { id, draftKey, area: entry.value.target.area } } }
+    // После первого сохранения сохраняем точку возврата в календарь или к родителю.
+    const { area, startAt, parentId } = entry.value.target
+    page.value = { ...page.value, entry: { ...entry.value, target: { id, draftKey, area, startAt, parentId } } }
     save()
   }
 

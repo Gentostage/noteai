@@ -293,12 +293,13 @@ async function refreshOverview() {
 async function refresh() {
   const token = ++request
   if (isHome.value) return refreshOverview()
-  void refreshOverview()
   try {
     const model = await api<Catalog>('/catalog')
     if (request !== token) return
     catalog.value = model
+    // Обновление каталога могло быть вызвано архивацией открытого раздела.
     if (sectionId.value !== null && !section.value) openArea(null)
+    else void refreshOverview()
     if (tabId.value !== overviewTab && !collection.value) selectTab(overviewTab)
     failure.value = false
     revision.value++
@@ -382,9 +383,24 @@ watch(entryDrafts.revision, () => {
 const visibleListRevision = computed<number>(previous =>
   plannerPage.value || memory.value ? previous ?? 0 : plannerRevision.value)
 
+// Дерево и Главная загружаются параллельно. Сохраняем последний выбор
+// до появления ID встроенного раздела, если человек ещё на той же странице.
+let openAfterCatalog: (() => void) | undefined
+watch(catalog, () => {
+  openAfterCatalog?.()
+  openAfterCatalog = undefined
+}, { once: true })
+
 function openEntry(target: EntryTarget, origin?: string, replace?: boolean) {
+  if (!catalog.value) {
+    const from = window.history.state
+    openAfterCatalog = () => {
+      if (window.history.state === from) openEntry(target, origin, replace)
+    }
+    return
+  }
   const area = target.area ?? (isNotebook.value ? 'notes' : 'planner')
-  const id = catalog.value?.[area]?.id
+  const id = catalog.value[area]?.id
   if (!id) return
   const back = origin || (isHome.value ? 'Главная' : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : 'Ежедневник')
   pages.go({ sectionId: id, entry: { key: newUuid(), back, target: { ...target, area } } }, replace)
@@ -418,8 +434,9 @@ watch(plannerPage, (next, previous) => {
   if (!previous || next || memory.value) return
   void nextTick(() => {
     if (document.activeElement?.closest('.workspace-sidebar')) return
-    const id = previous.target.id
-    const row = id && document.querySelector<HTMLElement>(`.workspace-page [data-open-entry="${CSS.escape(id)}"]`)
+    const { id, startAt } = previous.target
+    const slot = startAt && document.querySelector<HTMLElement>(`.workspace-page [data-start-at="${CSS.escape(startAt)}"]`)
+    const row = slot || (id && document.querySelector<HTMLElement>(`.workspace-page [data-open-entry="${CSS.escape(id)}"]`))
     if (row) row.focus({ preventScroll: true })
     else if (previous.target.area === 'notes' && hasPanel.value) sidebar.value?.focusCurrent()
     else focusMenu()

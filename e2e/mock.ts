@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { ResponseInput, ResponseOutputItem } from 'openai/resources/responses/responses'
 import type { ModelProvider } from '../server/assistant/provider'
+import { png } from '../tests/image-fixtures'
 import { reconnectPhrase, reconnectPrefix, sportProvider } from '../tests/fixtures/sport'
-import { chatSession, heldPhrase } from './chat-scenario'
+import { chatSession, heldPhrase, parallelPhrase } from './chat-scenario'
 import { computedPhrase, computedSession, passBalancePhrase, passBalanceSession } from './computed-scenario'
 import { journalQuestion, journalRecord, journalSession } from './journal-scenario'
-import { draftStarted, modelKey, releaseResponse } from './model-config'
+import { draftStarted, modelKey, photoPhrase, releaseResponse } from './model-config'
 import { ruleSuggestionSession } from './rules-scenario'
 import { gymWidgetPhrase, gymWidgetSession } from './widget-scenario'
 
@@ -13,6 +14,8 @@ const provider = sportProvider()
 const sessions = new Map<string, ReturnType<ModelProvider['start']>>()
 const release = Promise.withResolvers<undefined>()
 
+// Закрываем соединения с тестовой БД, даже если процесс Playwright внезапно исчез.
+process.once('disconnect', () => process.exit())
 process.on('message', (message) => {
   if (message === releaseResponse) release.resolve(undefined)
 })
@@ -68,10 +71,17 @@ function sse(output: ResponseOutputItem, frames: Frame[], continuation?: { wait:
 
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init)
-  if (request.url !== 'https://api.openai.com/v1/responses' || request.method !== 'POST'
+  if (request.method !== 'POST'
     || request.headers.get('authorization') !== `Bearer ${modelKey}`) {
     throw new Error('Playwright запрещает сетевые запросы модели')
   }
+  if (request.url === 'https://api.openai.com/v1/audio/transcriptions') {
+    const form = await request.formData()
+    const file = form.get('file')
+    if (!(file instanceof File) || file.type !== 'audio/wav' || file.size <= 44) throw new Error('В диктовке нет звука')
+    return Response.json({ text: parallelPhrase })
+  }
+  if (request.url !== 'https://api.openai.com/v1/responses') throw new Error('Неожиданный адрес модели')
   const body: unknown = await request.json()
   if (typeof body !== 'object' || body === null || !('input' in body) || !Array.isArray(body.input)
     || !('stream' in body) || body.stream !== true) {
@@ -86,6 +96,10 @@ globalThis.fetch = async (input, init) => {
   }
   const phrase = user.content.map(part => part.type === 'input_text' ? part.text : '').join('')
   if (!phrase) throw new Error('В запросе модели пустая пользовательская фраза')
+  if (phrase === photoPhrase && !user.content.some(part =>
+    part.type === 'input_image' && part.image_url === `data:image/png;base64,${png().toString('base64')}`)) {
+    throw new Error('Подставная модель не получила выбранный снимок')
+  }
   const last = items.findLast(item =>
     item.type === 'function_call_output' && typeof item.call_id === 'string' && sessions.has(item.call_id),
   )
@@ -194,6 +208,7 @@ function startSession(phrase: string, items: ResponseInput) {
   if (phrase === 'да' || phrase === 'ага') return confirmProposalSession(items)
   if (phrase === computedPhrase) return computedSession()
   if (phrase === passBalancePhrase) return passBalanceSession()
+  if (phrase === photoPhrase) return journalSession(journalRecord)
   if (phrase === journalRecord || phrase === journalQuestion) return journalSession(phrase)
   if (phrase === gymWidgetPhrase) return gymWidgetSession()
   return ruleSuggestionSession(phrase) ?? chatSession(phrase)
