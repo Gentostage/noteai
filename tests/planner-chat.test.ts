@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createChat, type Chat } from '../server/assistant/chat'
 import { messagePage } from '../server/assistant/feed'
 import type { ModelInput, ModelProvider, ModelReply } from '../server/assistant/provider'
-import { plannerSpecs, specs } from '../server/assistant/tools'
+import { areaSpecs, specs } from '../server/assistant/tools'
 import { db } from '../server/db'
 import { messages } from '../server/db/schema'
 import { applyPlan, changeEntries, describeCatalog, findEntries, readEntry, readReminders } from '../server/engine'
@@ -142,11 +142,11 @@ it('сокращает контекст и отклоняет незаявлен
   expect(reply.status).toBe('error')
   expect(errors.length).toBeGreaterThan(0)
   expect(errors.every(code => code === 'SCOPE_VIOLATION')).toBe(true)
-  expect(inputs[0]!.tools).toEqual(plannerSpecs)
-  expect(plannerSpecs.map(t => t.name).sort()).toEqual([
+  expect(inputs[0]!.tools).toEqual(areaSpecs.planner)
+  expect(areaSpecs.planner.map(t => t.name).sort()).toEqual([
     'changeEntries', 'findEntries', 'periodSummary', 'readEntry', 'readNote', 'saveNote', 'searchNotes', 'suggestRule', 'undo',
   ])
-  expect(JSON.stringify(plannerSpecs).length).toBeLessThan(JSON.stringify(specs).length / 2)
+  expect(JSON.stringify(areaSpecs.planner).length).toBeLessThan(JSON.stringify(specs).length / 2)
   expect(inputs[0]!.data).not.toContain('Скрытая таблица')
   expect(inputs[0]!.data).toContain('Миниатюры')
   expect((await describeCatalog({ pool })).collections.filter(c => c.sectionId === refs.s)).toHaveLength(1)

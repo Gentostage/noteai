@@ -5,7 +5,7 @@ import { describeEntry } from '../server/assistant/change-details'
 import type { History } from '../server/assistant/change-history'
 import { summarizeStep } from '../server/assistant/feed'
 import { instructions } from '../server/assistant/prompt'
-import { callTool, compactCatalog, specs } from '../server/assistant/tools'
+import { areaSpecs, callTool, compactCatalog, specs } from '../server/assistant/tools'
 
 const pool = {} as Pool
 const chatId = randomUUID()
@@ -19,7 +19,9 @@ const table = {
 
 it('показывает новые механики модели и держит постоянную часть меньше прежней', () => {
   const schemas = JSON.stringify(specs)
-  expect(Buffer.byteLength(instructions) + Buffer.byteLength(schemas)).toBeLessThan(35_148)
+  for (const [area, limit] of [['home', 35_148], ['section', 35_148], ['planner', 8000], ['notes', 8000]] as const) {
+    expect(Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(areaSpecs[area]))).toBeLessThan(limit)
+  }
   expect(schemas).not.toContain('"topic"')
   for (const { parameters } of specs) {
     const refs = [...JSON.stringify(parameters).matchAll(/"\$ref":"#\/definitions\/([^"]+)"/g)]

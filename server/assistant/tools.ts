@@ -17,6 +17,7 @@ import { periodSummary, periodSummarySchema } from '../engine/period-summary'
 import { readNotePage, readNoteSchema, saveNote, saveNoteSchema, searchNotes, searchNotesSchema } from './notes'
 import { offerRule, suggestRuleSchema, type OfferRule } from './rule-suggestions'
 import { smallDirectories } from './directories'
+import type { ChatArea } from './prompt'
 import { confirmSchema, dispatchProposal, type Forwarded } from './proposals'
 import type { ToolCall, ToolSpec } from './provider'
 import { formulaGuide, goalsGuide, obligationsGuide, trackingGuide } from './recipes'
@@ -207,7 +208,14 @@ export const specs: ToolSpec[] = tools.map(t => t.spec)
 const plannerNames = new Set([
   'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
 ])
-export const plannerSpecs = specs.filter(tool => plannerNames.has(tool.name))
+const plannerSpecs = specs.filter(tool => plannerNames.has(tool.name))
+export const areaSpecs: Record<ChatArea, ToolSpec[]> = {
+  home: specs,
+  // Предложения пересылки бывают только на Главной.
+  section: specs.filter(tool => tool.name !== 'confirmProposal'),
+  planner: plannerSpecs,
+  notes: plannerSpecs.filter(tool => tool.name !== 'periodSummary'),
+}
 
 const viewPhotosSchema = z.strictObject({ messageId: z.uuid().toLowerCase().optional() })
 export const viewPhotosSpec: ToolSpec = {

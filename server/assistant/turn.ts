@@ -10,12 +10,12 @@ import { smallDirectories } from './directories'
 import { changesByMessage } from './feed'
 import { formulaSummary } from './change-details'
 import { changeLabel } from './change-summary'
-import { instructions, photoInstructions, plannerInstructions, turnData } from './prompt'
+import { instructions, photoInstructions, turnData, type ChatArea } from './prompt'
 import { chatPhotos, type PhotoHistory } from './chat-photos'
 import type { PhotoDraft } from './photo-plans'
 import { checkedTransitions, confirmationId, isDestination, type Forwarded } from './proposals'
 import { ContextLimitError, maxContextSize, ModelError, type ModelInput, type ModelProvider, type ModelReply, type ToolResult } from './provider'
-import { callTool, compactCatalog, isWriteTool, plannerSpecs, specs, viewPhotosSpec } from './tools'
+import { callTool, compactCatalog, isWriteTool, areaSpecs, viewPhotosSpec } from './tools'
 import { trackModelRequests } from './usage'
 import { toolFailure } from './tool-error'
 import { callKey, previousAttempts } from './retry'
@@ -47,8 +47,7 @@ const maxFailures = 3
 export const failedAction = 'Не удалось записать.'
 const maxText = 12000
 const maxToolSize = 64000
-const staticSize = Buffer.byteLength(instructions) + Buffer.byteLength(JSON.stringify(specs))
-const plannerSize = Buffer.byteLength(plannerInstructions) + Buffer.byteLength(JSON.stringify(plannerSpecs))
+const staticSize = (area: ChatArea) => Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(areaSpecs[area]))
 const notSaved = 'Не записано. В журнале нет подтверждения изменения.'
 const clarifyAnswer = 'В этом ходе изменений нет. Если речь о прежнем действии, скажи об этом прямо и ответь на вопрос. Если пользователь просил действие, выполни его подходящим инструментом и дождись успеха. Сам вопрос не даёт разрешения на запись.'
 const correctWrite = `NOT_SAVED. В журнале этого хода нет ни одного изменения. Предыдущее подтверждение отклонено.
@@ -88,8 +87,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
   ])
   const rules = ruleContext(visibleRules)
   const builtin = scope.sectionId ? (catalog.planner ?? catalog.notes)?.builtin ?? undefined : undefined
-  const baseTools = builtin === 'notes' ? plannerSpecs.filter(spec => spec.name !== 'periodSummary') : builtin ? plannerSpecs : specs
-  const tools = turn.photoHistory?.ids.length ? [...baseTools, viewPhotosSpec] : baseTools
+  const area: ChatArea = builtin ?? (scope.sectionId ? 'section' : 'home')
+  const tools = turn.photoHistory?.ids.length ? [...areaSpecs[area], viewPhotosSpec] : areaSpecs[area]
   const backToHome = (): ModelReply => ({
     kind: 'answer', text: builtin ? 'Откройте Главную.' : `Это не про «${catalog.sections[0]?.name ?? 'этот раздел'}».`,
     transitions: [{ sectionId: null, draft: message.text }],
@@ -113,8 +112,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
   })
   // До появления usage используем верхнюю оценку по байтам UTF-8. Новый чат поможет
   // только тогда, когда данные и последнее сообщение помещаются сами по себе.
-  const baseSize = (builtin ? plannerSize : staticSize) + Buffer.byteLength(data)
-    + (photos ? Buffer.byteLength(photoInstructions + JSON.stringify(viewPhotosSpec)) : 0)
+  const baseSize = staticSize(area) + Buffer.byteLength(data)
+    + (photos ? Buffer.byteLength(photoInstructions[area] + JSON.stringify(viewPhotosSpec)) : 0)
   if (baseSize + Buffer.byteLength(message.text) + 16 > maxContextSize) {
     throw new ModelError('Для этого сообщения слишком велики каталог и память. Сократите их или выберите другой раздел.')
   }
@@ -122,7 +121,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
   if (baseSize + historySize > maxContextSize) throw new ContextLimitError()
   signal.throwIfAborted()
   const session = provider.start({
-    instructions: (builtin ? plannerInstructions : instructions) + (photos ? photoInstructions : ''), data, history, tools,
+    instructions: instructions[area] + (photos ? photoInstructions[area] : ''), data, history, tools,
     ...(photos?.images && { photos: photos.images }),
     beginRequest: trackModelRequests(pool, message.id),
   })

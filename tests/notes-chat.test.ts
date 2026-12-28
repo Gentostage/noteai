@@ -194,7 +194,7 @@ it.each(['section', 'profile'] as const)('запоминает, сохраняе
 
     const { instructions, data } = inputs[0]!
     expect(JSON.parse(data).sectionId).toBe(sectionId)
-    expect(instructions).toContain('память раздела чата, на Главной — общую (sectionId:null)')
+    expect(instructions).toContain(sectionId ? 'Меняй память раздела этого чата' : 'Меняй только общую память (sectionId:null)')
     expect(instructions).toContain('«Запиши заметку» — area:notes')
     expect(instructions).toContain('Дата, дело или «напомни» — area:planner')
     expect(instructions).toMatch(/«запомни».*правило ведения.*enabled:true/)

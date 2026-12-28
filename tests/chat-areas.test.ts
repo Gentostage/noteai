@@ -5,6 +5,7 @@ import { createChat, type Chat } from '../server/assistant/chat'
 import { journalPage } from '../server/assistant/feed'
 import type { ModelInput, ModelProvider, ModelReply } from '../server/assistant/provider'
 import { listChats, readChat, updateChat } from '../server/assistant/threads'
+import { instructions } from '../server/assistant/prompt'
 import { db } from '../server/db'
 import { chats, messages, modelRequests, rules } from '../server/db/schema'
 import { applyPlan, changeNote, changeRule } from '../server/engine'
@@ -122,7 +123,7 @@ it('изолирует справочники, правила и структу�
   await chat.send(input('Парк', refs.a))
   await chat.send(input('Основная сводка'))
   await chat.idle()
-  expect(new Set(calls.map(c => c.instructions)).size).toBe(1)
+  expect(calls.map(c => c.instructions)).toEqual([instructions.section, instructions.section, instructions.section, instructions.home])
   const [first, stage, park, main] = calls.map(c => c.data)
   expect(first).not.toContain('Репетиции в зале')
   expect(stage).toContain('Репетиции в зале')

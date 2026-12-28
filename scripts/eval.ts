@@ -78,9 +78,11 @@ async function main() {
   }
   if (args.length === 1 && args[0] === '--prompt-size') {
     const { instructions } = await import('../server/assistant/prompt')
-    const { specs } = await import('../server/assistant/tools')
-    const size = Buffer.byteLength(instructions) + Buffer.byteLength(JSON.stringify(specs))
-    console.info(`Инструкции и схемы инструментов занимают ${size} байт UTF-8.`)
+    const { areaSpecs } = await import('../server/assistant/tools')
+    for (const area of ['home', 'section', 'planner', 'notes'] as const) {
+      const size = Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(areaSpecs[area]))
+      console.info(`${area}: инструкции и схемы инструментов занимают ${size} байт UTF-8.`)
+    }
     return
   }
 
