@@ -95,7 +95,7 @@ export function createChat({
     try {
       const result = await runTurn({
         pool, provider, message, history, timeZone, currency, signal, requestTimeoutMs, scope: { chatId, sectionId: reply.sectionId },
-        now: now ?? originalTime ?? undefined,
+        now, originalTime: originalTime ?? undefined,
         forwarded: parts => notifyForwarded(chatId, parts),
         offer(candidate) {
           if (suggestion) return false

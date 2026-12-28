@@ -29,6 +29,7 @@ type Turn = {
   timeZone: string
   currency: string
   now?: Date
+  originalTime?: Date
   forwarded?: (parts: Forwarded[]) => void
   offer?: OfferRule
   signal: AbortSignal
@@ -69,7 +70,7 @@ async function waitForModel<T>(pending: Promise<T>, signal: AbortSignal): Promis
 
 export async function runTurn(turn: Turn): Promise<ModelReply> {
   const { pool, provider, history, message, signal, timeZone, scope } = turn
-  const now = turn.now ?? new Date()
+  const now = turn.now ?? turn.originalTime ?? new Date()
   const context = { pool, scope }
   const [catalog, charts, visibleRules, proposalId, previous, declined] = await Promise.all([
     describeCatalog(context), listCharts(context), listRules({ ...context, onlyEnabled: true }), confirmationId(pool, scope, message),
@@ -227,7 +228,9 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         const outcome = prior
           ? { changed: false, result: { ...prior, alreadyApplied: true } }
           : await callTool(call, {
-              pool, scope, timeZone, now, source: message.text, messageId: message.id,
+              pool, scope, timeZone, source: message.text, messageId: message.id,
+              // Относительные даты относятся к исходной фразе, срок проверяем в момент записи.
+              now: call.name === 'changeEntries' ? turn.now ?? new Date() : now,
               clientId: `chat:${message.id}:${reads + writes}:${key}`, retryGroupIds: priorGroupIds,
               forwarded: turn.forwarded,
               onCommit: notice => { change = notice },

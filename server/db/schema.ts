@@ -14,6 +14,7 @@ import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widge
 import { replyKinds, type ChatTransition } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
 import { entryAreas, type EntryBinding } from '../../shared/planner'
+import type { Reminder } from '../../shared/reminders'
 import type { ModelPricing } from '../assistant/pricing'
 
 export const app = pgSchema('app')
@@ -86,6 +87,9 @@ export const entries = app.table('entries', {
   endDate: date('end_date'),
   startAt: instant('start_at'),
   endAt: instant('end_at'),
+  reminder: text().$type<Reminder>(),
+  reminderVersion: integer('reminder_version').notNull().default(1),
+  reminderSetAt: instant('reminder_set_at'),
   expiresAt: instant('expires_at'),
   checkedLines: integer('checked_lines').array(),
   clearedAt: instant('cleared_at'),
@@ -99,6 +103,10 @@ export const entries = app.table('entries', {
     and (${t.endDate} is null or (${t.startDate} is not null and ${t.endDate} >= ${t.startDate}))
     and (${t.endAt} is null or (${t.startAt} is not null and ${t.endAt} >= ${t.startAt}))`),
   check('entry_done', sql`(${t.done} is true) = (${t.doneAt} is not null)`),
+  check('entry_reminder', sql`${t.reminder} is null or (${t.area} = 'planner' and (
+    ${t.reminder} = 'off'
+    or (${t.startDate} is not null and ${t.reminder} in ('morning', 'eve'))
+    or (${t.startAt} is not null and ${t.reminder} in ('start', '5m', '15m', '30m', '1h', '1d'))))`),
   check('entry_length', sql`char_length(${t.body}) <= 100000 and char_length(${t.title}) <= 300`),
   check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
   check('entry_folder', sql`not ${t.folder} or (${t.area} = 'notes' and btrim(${t.title}) <> '' and ${t.body} = '')`),
@@ -112,6 +120,17 @@ export const entries = app.table('entries', {
   index('entry_times').on(t.startAt).where(sql`not ${t.archived} and ${t.startAt} is not null`),
   index('entry_expiry').on(t.expiresAt).where(sql`${t.expiresAt} is not null and ${t.clearedAt} is null`),
   index('entry_search').using('gin', sql`to_tsvector('russian'::regconfig, ${t.title} || ' ' || ${t.body})`).where(sql`not ${t.archived}`),
+])
+
+// Отдельно от редакторской версии. При отмене переноса вновь действует ответ на прежний срок.
+export const entryReminders = app.table('entry_reminders', {
+  entryId: uuid('entry_id').notNull().references(() => entries.id),
+  reminderVersion: integer('reminder_version').notNull(),
+  handledAt: instant('handled_at').notNull(),
+  snoozedUntil: instant('snoozed_until'),
+}, t => [
+  primaryKey({ columns: [t.entryId, t.reminderVersion] }),
+  check('reminder_snooze', sql`${t.snoozedUntil} > ${t.handledAt}`),
 ])
 
 // Только для перевода parentId из снимков до 0019. Не участвует в связях [[…]].

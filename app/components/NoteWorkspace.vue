@@ -258,12 +258,23 @@ async function saveWidget(command: WidgetCommand) {
   }
 }
 
+const reminders = useReminders(props.session.timeZone, (id) => {
+  if (!catalog.value?.planner) return false
+  if (plannerPage.value?.target.id !== id) openEntry({ id, area: 'planner' }, sectionName.value ?? 'Главная')
+  else if (overlay.value) pages.back()
+  return plannerPage.value?.target.id === id
+}, () => {
+  entryUpdates.value = []
+  plannerChanged()
+})
+
 const chatStore = useNoteChat((changes) => {
   clearTimeout(initialLoad)
   if (journalOpen.value) journalRevision.value++
   // При переподключении набора изменений нет. Перечитываем текущее представление.
   const affects = (target: DataTarget, id?: string | null) => !changes || changes.some(change =>
     change.targets.includes(target) && (id === undefined || !change.sectionIds || change.sectionIds.includes(id)))
+  if (affects('planner') || affects('reminders')) reminders.refresh()
   if (memory.value && affects('memory', profileOpen.value ? null : sectionId.value)) notesRevision.value++
   const entries = changes?.filter(change => change.targets.includes('planner') || change.targets.includes('notes'))
   if (!entries || entries.length) {
@@ -283,7 +294,7 @@ const chatStore = useNoteChat((changes) => {
     if (rows) revision.value++
     if (rows || affects('widgets', sectionId.value) || affects('goals', sectionId.value)) invalidateOverview()
   }
-})
+}, reminders)
 const area = computed(() => chatStore.areaFor(sectionId.value))
 const draft = computed({
   get: () => area.value.selected?.draft ?? '',
@@ -293,6 +304,7 @@ watch(area, chatStore.activate, { immediate: true, flush: 'sync' })
 const { connected } = chatStore
 
 function plannerChanged() {
+  reminders.refresh()
   plannerRevision.value++
   if (isHome.value) invalidateOverview()
 }
@@ -626,7 +638,7 @@ const sidebarEvents = {
         <NotesPane
           :key="memory.view + sectionId" ref="notesPane" :profile="profileOpen" :entry="memory.entry"
           :section-id="profileOpen ? null : sectionId" :section-name="sectionName"
-          :revision="notesRevision" :store="noteDrafts"
+          :revision="notesRevision" :store="noteDrafts" :notifications="reminders.settings"
           @opened="noteOpened" @back="pages.back" @journal="openJournal"
         />
       </main>
@@ -655,6 +667,7 @@ const sidebarEvents = {
       :decide-rule="chatStore.decideRule" :rule-decisions="chatStore.ruleDecisions"
       @reveal="reveal" @collapse="collapse" @history="openHistory" @create="createChat" @open-transition="openChatTransition"
     />
+    <ReminderCard v-if="catalog && reminders.card.items.length" :card="reminders.card" class="reminder" />
     <PlannerArchive v-if="overlay === 'archive'" :revision="plannerRevision" @back="pages.back" @changed="plannerChanged" />
     <NotebookSearch
       v-if="searchOpen" :planner="catalog?.planner" :sections="catalog?.sections ?? []" :tree="tree" :tables-title="groupNames.tables"
@@ -725,6 +738,11 @@ const sidebarEvents = {
 .section-data :deep([role='tablist']) { border-bottom: 1px solid var(--ui-border); }
 .chat-workspace { grid-area: 2 / 2; }
 .chat-open .chat-workspace { grid-area: 1 / 1 / -1 / -1; }
+.reminder { position: absolute; grid-row: 1 / 2; right: 20px; bottom: 12px; z-index: 22; width: 340px; }
+.chat-open .reminder { bottom: calc(76px + env(safe-area-inset-bottom)); }
+@media (max-width: 820px) {
+  .reminder { inset-inline: 12px; bottom: max(12px, env(safe-area-inset-bottom)); width: auto; }
+}
 @media (min-width: 821px) {
   .section-data { padding: 14px 32px 32px; }
   .section-data h1 { font-size: 27px; }

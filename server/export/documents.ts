@@ -42,7 +42,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
     or(isNull(entries.expiresAt), sql`${archiveUntil(timeZone)} > ${at}::timestamptz`))
   const columns = selectColumns(entries, [
     'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
-    'startDate', 'endDate', 'startAt', 'endAt', 'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt',
+    'startDate', 'endDate', 'startAt', 'endAt', 'reminder', 'reminderSetAt', 'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt',
   ])
   async function* documents() {
     const query = sql`${columns} where ${keep} order by ${entries.position}, ${entries.id}`
@@ -68,6 +68,12 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
     }
   }
   yield* array('entries', documents())
+  // Состояния старых сроков нужны только для отмены. Отдаём ответ на текущий срок каждой записи.
+  yield* array('reminders', pages(tx, stage.signal, sql`
+    select r.entry_id as "entryId", r.handled_at as "handledAt", r.snoozed_until as "snoozedUntil"
+    from ${entries} join app.entry_reminders r on r.entry_id = ${entries.id}
+      and r.reminder_version = ${entries.reminderVersion}
+    where ${keep} and ${entries.area} = 'planner' order by r.entry_id`))
   await stage.write(quickPath, quickNotes())
   // Сохраняем позиции ссылок, в том числе у неразрешённых. Исчезнувшую
   // цель при восстановлении нельзя подменять похожим названием.

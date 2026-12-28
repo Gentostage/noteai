@@ -60,6 +60,7 @@ export function plannerMarkdown(entry: Entry, timeZone: string): string {
     endAt: localTime(entry.endAt, timeZone),
     done: entry.done,
     doneAt: localTime(entry.doneAt, timeZone),
+    reminder: entry.reminder,
   }).filter(([, value]) => value !== null)
   if (!fields.length) return entry.body
 

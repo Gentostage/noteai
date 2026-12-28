@@ -10,7 +10,7 @@ import { createChat } from '../server/assistant/chat'
 import { setPassword } from '../server/auth'
 import { db } from '../server/db'
 import { chats, messages, ruleSuggestions } from '../server/db/schema'
-import { applyPlan } from '../server/engine'
+import { applyPlan, changeEntries } from '../server/engine'
 import { createApi } from '../server/http/api'
 import { useTestDatabase } from './database'
 
@@ -129,9 +129,9 @@ it('публична только проверка живости и вход, �
   const health = await fetch(base + '/api/health')
   expect(await health.json()).toEqual({ ok: true })
   for (const [method, routes] of Object.entries({
-    GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes', '/api/planner/entries', '/api/planner/calendar', '/api/planner/tree'],
+    GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes', '/api/planner/entries', '/api/planner/calendar', '/api/planner/tree', '/api/planner/reminders'],
     PATCH: ['/api/chats'],
-    POST: ['/api/messages', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion', '/api/planner/entries'],
+    POST: ['/api/messages', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion', '/api/planner/entries', '/api/planner/reminders'],
     DELETE: ['/api/charts'],
   })) {
     for (const path of routes) {
@@ -496,6 +496,34 @@ it('SSE передаёт только область и ID зафиксиров�
     expect(await stream.next()).toEqual({ type: 'data_changed', change: { targets: ['memory'], sectionIds: [null] } })
   }
   finally { await stream.close() }
+})
+
+it('два окна видят один и тот же показ, после закрытия получают только сигнал SSE без содержимого', async () => {
+  const { entries: [entry] } = await changeEntries([
+    { op: 'create', title: 'Пробный сигнал', startAt: '2021-08-01T10:00Z' },
+  ], { pool, timeZone, source: 'Тест двух окон', clientId: randomUUID(), now: new Date('2021-08-01T09:00Z') })
+  const row = entry!
+  const stream = await events(auth)
+  try {
+    const path = 'planner/reminders'
+    const due = (await request(path)).items.find((item: { id: string }) => item.id === row.id)
+    const body = { action: 'dismiss', clientIds: [due.clientId] }
+    await request(path, { ...body, snoozedUntil: '2034-01-10' }, 400)
+    const replies = await Promise.all([request(path, body), request(path, body)])
+    expect(replies.map(result => result.changed).sort()).toEqual([false, true])
+    expect(await stream.next()).toEqual({ type: 'data_changed', change: { targets: ['reminders'] } })
+    expect((await request(path)).items).not.toContainEqual(expect.objectContaining({ id: row.id }))
+    await request('planner/entries', {
+      clientId: randomUUID(), commands: [{ op: 'update', id: row.id, expectedVersion: row.version, reminder: 'off' }],
+    })
+    expect(await stream.next()).toMatchObject({ change: { targets: ['planner'] } })
+    expect((await request('journal?limit=1')).items[0].outcome.details).toContainEqual(
+      { label: expect.stringContaining('Напоминание'), value: 'За 15 минут → Не напоминать' })
+  }
+  finally {
+    await stream.close()
+    await request('planner/entries', { clientId: randomUUID(), commands: [{ op: 'delete', id: row.id }] })
+  }
 })
 
 it('после вставки [[…]] отдаёт только цели ссылок из запрошенной версии без повторной загрузки текста', async () => {

@@ -4,6 +4,7 @@ import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { commandSchema, planSchema } from '../../shared/commands'
 import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import { querySchema } from '../../shared/query'
+import { reminderSchema } from '../../shared/reminders'
 import { upcomingSchema } from '../../shared/upcoming'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
@@ -48,7 +49,7 @@ function shortReferences(schema: Record<string, unknown>) {
   if (!schema.definitions || typeof schema.definitions !== 'object') return schema
   const refs = new Map<string, string>()
   schema.definitions = Object.fromEntries(Object.entries(schema.definitions).map(([name, value], i) => {
-    const key = 's' + i
+    const key = i.toString(36)
     refs.set('#/definitions/' + name, '#/definitions/' + key)
     return [key, value]
   }))
@@ -95,9 +96,12 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. keep убирает срок, restore из архива.',
+  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. keep без срока хранения, restore из архива. reminder (create/update, planner): off — не напоминать, null — обычный. startAt: start в начале, 5m/15m/30m/1h/1d до, обычно 15m. Без времени: morning в 9:00 первого дня (обычно), eve накануне в 18:00.',
     z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
-    z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
+    z.strictObject({ commands: z.array(z.looseObject({
+      op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']),
+      reminder: reminderSchema.nullable().optional(),
+    })) })),
   tool('readRecipe', 'Справка о командах.',
     z.strictObject({ mechanics: z.enum(['tracking', 'obligations', 'formula', 'goals']) }), false,
     async ({ mechanics }, ctx) => mechanics === 'goals'
@@ -117,7 +121,7 @@ const tools = [
     (input, ctx) => upcoming(input, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })),
   tool('periodSummary', 'Итоги. «Как прошла неделя» — previous:true. on — дата периода. При sign сравни + и − отдельно. Короткий вывод с датами, строки покажет экран.',
     periodSummarySchema, false, periodSummary),
-  tool('applyPlan', 'Настройки и записи атомарно. На Главной только настройки и начальные имена справочников. С createSection добавь rememberRule.',
+  tool('applyPlan', 'Настройки и записи атомарно.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
     async ({ commands, expectedSchemaVersion }, ctx) => {
       const result = await applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true })

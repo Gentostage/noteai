@@ -11,6 +11,7 @@ const props = defineProps<{
   revision: number
   store: ReturnType<typeof useNoteDrafts>
   profile: boolean
+  notifications: ReturnType<typeof useReminderNotifications>['settings']
 }>()
 const emit = defineEmits<{
   back: []
@@ -408,6 +409,19 @@ async function undoEdit() {
           <UButton v-if="items.length < total" type="button" variant="link" :loading="loading" @click="load(true)">Показать ещё</UButton>
           <section v-if="profile" class="mt-7">
             <h2 class="mb-3 font-semibold text-highlighted">Приложение</h2>
+            <USwitch
+              label="Уведомления на компьютере" size="lg" :description="notifications.description"
+              :model-value="notifications.enabled" :disabled="!notifications.available || notifications.requesting"
+              :ui="{
+                root: 'min-h-11 items-center justify-between gap-3 py-1',
+                container: 'order-2 h-11',
+                wrapper: 'order-1 ms-0',
+                label: 'text-[15px] font-normal text-default',
+                description: 'text-[13px] leading-5 text-muted',
+                base: 'relative isolate size-11 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
+              }"
+              @update:model-value="notifications.toggle($event === true)"
+            />
             <UButton
               variant="ghost" color="neutral" aria-label="Журнал" class="setting"
               @click="emit('journal', $event.currentTarget as HTMLElement)"

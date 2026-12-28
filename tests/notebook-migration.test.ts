@@ -73,7 +73,7 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
         ('', null, null, null, null, null, '2032-04-01 00:00+00')
     `)
 
-    const { area, folder, ...legacyColumns } = getTableColumns(entries)
+    const { area, folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion, ...legacyColumns } = getTableColumns(entries)
     const originalRows = await database.select(legacyColumns).from(entries).orderBy(entries.position)
     const editedNote = originalRows.find(row => row.id === noteRootId)!
     const deletedEntry = originalRows.find(row => row.id === archivedChildId)!

@@ -3,7 +3,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { PgDialect, type PgSession } from 'drizzle-orm/pg-core'
 import { expect, it } from 'vitest'
 import { db } from '../server/db'
-import { entries, files } from '../server/db/schema'
+import { files } from '../server/db/schema'
 import { readEntry } from '../server/engine'
 import { entryFileTokens, entryTokens } from '../shared/entry-links'
 import { temporaryDatabase } from './temp-db'
@@ -17,10 +17,11 @@ it('добавляет хранилище к 0020, сохраняя исходн
     const database = db(pool)
     await new PgDialect().migrate(readMigrationFiles(config).slice(0, 21), database._.session as PgSession, config)
     const body = 'До\r\n![[Образец.png]]\r\nПосле'
-    const [original] = await database.insert(entries).values({ area: 'notes', body }).returning()
+    // У схемы 0020 ещё нет столбцов напоминаний.
+    const { rows: [original] } = await pool.query("insert into app.entries (area, body) values ('notes', $1) returning *", [body])
     await migrate(database, config)
     expect(await database.select().from(files)).toEqual([])
-    expect(await database.select().from(entries)).toEqual([original])
+    expect((await pool.query('select * from app.entries')).rows).toEqual([{ ...original, reminder: null, reminder_version: 1, reminder_set_at: null }])
     expect(await readEntry(original!.id, { pool })).toMatchObject({ entry: { body }, files: [], links: [] })
   }
   finally { await instance.close() }

@@ -11,7 +11,7 @@ import { db } from '../server/db'
 import {
   chats, credentials, entries, entryLinks, messages, modelRequests, rules, sessions, sidebarGroups,
 } from '../server/db/schema'
-import { applyPlan, changeWidgets, runQuery } from '../server/engine'
+import { applyPlan, changeEntries, changeWidgets, readReminders, respondToReminders, runQuery } from '../server/engine'
 import { prepareExport } from '../server/export'
 import { Staging } from '../server/export/staging'
 import { saveFile } from '../server/files'
@@ -57,6 +57,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
     catalog_state: 'schemaVersion', sidebar_groups: 'sidebarGroups', sections: 'sections', collections: 'collections',
     fields: 'fields', options: 'options', relations: 'relations', goals: 'goals', goal_targets: 'goalTargets',
     widgets: 'widgets', widget_templates: 'widgetTemplates', notes: 'memory', entries: 'entries', entry_links: 'entryLinks',
+    entry_reminders: 'reminders',
     files: 'files', chats: 'chats', messages: 'messages', rule_suggestions: 'ruleSuggestions', proposal_deliveries: 'forwardedMessages',
   }
   const excluded = [
@@ -68,6 +69,25 @@ it('на пустой базе выдаёт читаемый архив и уч�
   expect(Object.keys(data).sort()).toEqual([
     ...Object.values(included), 'formatVersion', 'timeZone', 'currency', 'exportedAt', 'records', 'edges', 'missingFiles', 'dismissedOverviews',
   ].sort())
+}))
+
+it('выгружает настройку и ответы только на действующие сроки, без удалённых записей и старых отсрочек', () => withTemporaryDatabase(async (pool) => {
+  const at = { ...context(pool), now: new Date('2031-02-10T07:00Z') }
+  const { refs } = await changeEntries(['Сбор', 'Выезд', 'Встреча', 'Показ'].map((title, i) => ({
+    op: 'create', title, ref: 'a' + i, startAt: '2031-02-10T07:30Z', reminder: '1h',
+  })), { ...at, now: new Date('2031-02-10T06:00Z') })
+  const { items } = await readReminders(at)
+  const keys = (id: string) => items.find(entry => entry.id === id)!.clientId
+  await respondToReminders({ action: '1h', clientIds: [keys(refs.a0!), keys(refs.a1!), keys(refs.a2!)] }, at)
+  await respondToReminders({ action: 'dismiss', clientIds: [keys(refs.a3!)] }, at)
+  await changeEntries([{ op: 'delete', id: refs.a1 }, { op: 'update', id: refs.a2, reminder: 'off' }], context(pool))
+  const { files, data } = await capture(pool)
+  expect(data.entries.map((entry: { reminder: string }) => entry.reminder)).toEqual(['1h', 'off', '1h'])
+  expect(Date.parse(data.entries[0].reminderSetAt)).toBe(Date.parse('2031-02-10T06:00Z'))
+  expect(data.reminders).toHaveLength(2)
+  expect(data.reminders).toContainEqual({ entryId: refs.a0, handledAt: expect.any(String), snoozedUntil: expect.any(String) })
+  expect(data.reminders).toContainEqual({ entryId: refs.a3, handledAt: expect.any(String), snoozedUntil: null })
+  expect(files.get('Ежедневник/Сбор.md')?.toString()).toContain('reminder: "1h"')
 }))
 
 it('сохраняет заметки дословно, дерево и пути по ID, шапки и архив быстрых записей. Учитывает отсутствующее вложение', async () => {

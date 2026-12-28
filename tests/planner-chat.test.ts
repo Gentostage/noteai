@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createChat, type Chat } from '../server/assistant/chat'
 import { messagePage } from '../server/assistant/feed'
 import type { ModelInput, ModelProvider, ModelReply } from '../server/assistant/provider'
 import { plannerSpecs, specs } from '../server/assistant/tools'
 import { db } from '../server/db'
 import { messages } from '../server/db/schema'
-import { applyPlan, changeEntries, describeCatalog, findEntries, readEntry } from '../server/engine'
+import { applyPlan, changeEntries, describeCatalog, findEntries, readEntry, readReminders } from '../server/engine'
 import type { PeriodSummary } from '../server/engine/period-summary'
 import { useTestDatabase } from './database'
 
@@ -62,7 +62,7 @@ it('с Главной сохраняет разовый список с гало
       ? { op: 'create', quick: true, body: 'Скрепки\nБумага\nКонверты' }
       : { op: 'create', quick: false, title: 'Проверить крепления', startDate: '2032-04-01', done: false }
     return { async step({ results }) {
-      return results.length ? finish('saved', quick ? 'Список сохранён.' : 'Записал на завтра, сигнала пока нет.')
+      return results.length ? finish('saved', quick ? 'Список сохранён.' : 'Напомню завтра в 9:00, пока NoteAI открыт.')
         : call('changeEntries', { commands: [command] })
     } }
   })
@@ -77,6 +77,50 @@ it('с Главной сохраняет разовый список с гало
   expect((await findEntries({ list: 'tree', query: 'крепления' }, context())).items).toMatchObject([
     { startDate: '2032-04-01', done: false, expiresAt: null, version: 1 },
   ])
+})
+
+it('«напомни через 10 минут» приходит к началу, в том числе если модель оставила обычный срок', async () => {
+  const { planner } = await describeCatalog({ pool })
+  const prompts: string[] = []
+  start(input => {
+    prompts.push(input.instructions)
+    const explicit = prompts.length === 1
+    const command = {
+      op: 'create', title: explicit ? 'Открыть зал' : 'Включить свет',
+      startAt: '2032-03-31T02:25', ...(explicit && { reminder: 'start' }),
+    }
+    return { async step({ results }) {
+      return results.length ? finish('saved', 'Напомню через 10 минут, пока NoteAI открыт.') : call('changeEntries', { commands: [command] })
+    } }
+  })
+  expect((await send(null, 'Напомни через 10 минут открыть зал')).status).toBe('done')
+  expect((await send(planner!.id, 'Напомни через 10 минут включить свет')).status).toBe('done')
+  for (const prompt of prompts) expect(prompt).toMatch(/≤15 мин.*reminder:start/)
+  const when = new Date(now.getTime() + 10 * 60_000)
+  expect(await readReminders(context())).toMatchObject({ items: [], nextAt: when.toISOString() })
+  const { items } = await readReminders({ ...context(), now: when })
+  expect(items.map(item => [item.title, item.dueAt])).toEqual([['Открыть зал', when.toISOString()], ['Включить свет', when.toISOString()]])
+})
+
+it('если срок прошёл, пока чат готовил команду, границей остаётся момент записи', async () => {
+  const written = new Date(now.getTime() + 40_000)
+  vi.setSystemTime(now)
+  try {
+    chat = createChat({ pool, timeZone, provider: { start: () => ({ async step({ results }) {
+      if (results.length) return finish('saved', 'Записал встречу.')
+      vi.setSystemTime(written)
+      return call('changeEntries', { commands: [{
+        op: 'create', title: 'Выбрать обложку', startAt: '2032-03-31T02:30:20',
+      }] })
+    } }) } })
+    expect((await send(null, 'Запиши встречу, чтобы выбрать обложку')).status).toBe('done')
+    const read = (at: Date) => readReminders({ pool, timeZone, now: at })
+    const start = new Date('2032-03-30T17:30:20Z')
+    const item = { title: 'Выбрать обложку' }
+    expect((await read(written)).items).not.toContainEqual(expect.objectContaining(item))
+    expect((await read(start)).items).toContainEqual(expect.objectContaining({ ...item, dueAt: start.toISOString() }))
+  }
+  finally { vi.useRealTimers() }
 })
 
 it('сокращает контекст и отклоняет незаявленные инструменты ежедневника на сервере', async () => {
@@ -153,9 +197,9 @@ it('обрабатывает время приложения и дополнен
         case 0: return call('findEntries', { query: 'павильон' })
         case 1: return call('readEntry', { id: cmd.entries[0]!.id })
         case 2: return call('changeEntries', { commands: [{
-          op: 'update', id: cmd.entries[0]!.id, expectedVersion: 1, append: 'Правая дверь', startAt: '2032-04-01T10:00',
+          op: 'update', id: cmd.entries[0]!.id, expectedVersion: 1, append: 'Правая дверь', startAt: '2032-04-01T10:00', reminder: 'start',
         }] })
-        default: return finish('saved', 'Обновил запись на завтра, сигнала пока нет.')
+        default: return finish('saved', 'Обновил запись. Напомню завтра в 10:00, пока NoteAI открыт.')
       }
     } }
   })
@@ -165,7 +209,7 @@ it('обрабатывает время приложения и дополнен
   expect(outputs[0]).toMatchObject({ items: [{ id: cmd.entries[0]!.id }] })
   expect(outputs[1]).toMatchObject({ entry: { body: 'Вспомогательный ориентир' } })
   const detail = await readEntry(cmd.entries[0]!.id, context())
-  expect(detail.entry).toMatchObject({ body: 'Вспомогательный ориентир\nПравая дверь', startAt: '2032-04-01T01:00:00.000Z' })
+  expect(detail.entry).toMatchObject({ body: 'Вспомогательный ориентир\nПравая дверь', startAt: '2032-04-01T01:00:00.000Z', reminder: 'start' })
   const [stored] = await db(pool).select().from(messages).where(eq(messages.id, reply.id))
   expect(JSON.stringify(stored!.steps)).not.toContain('Вспомогательный ориентир')
 })

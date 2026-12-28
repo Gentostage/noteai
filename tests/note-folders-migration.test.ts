@@ -16,7 +16,7 @@ async function oldDatabase() {
   const files = readMigrationFiles(config)
   const dialect = new PgDialect()
   const migrate = (end?: number) => dialect.migrate(files.slice(0, end), database._.session as PgSession, config)
-  const { folder, ...oldFields } = getTableColumns(entries)
+  const { folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion, ...oldFields } = getTableColumns(entries)
   const context = () => ({ pool, clientId: randomUUID(), source: 'Тест прежних снимков' })
   try {
     await instance.create()

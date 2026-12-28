@@ -30,7 +30,7 @@ export const entryPreviewColumns = {
   area: entries.area, folder: entries.folder, updatedAt: entries.updatedAt,
   id: entries.id, parentId: entries.parentId, position: entries.position,
   title: entries.title, preview: sql<string>`left(${entries.body}, 520)`.mapWith(entryPreview),
-  labelSectionId: entries.labelSectionId, done: entries.done,
+  labelSectionId: entries.labelSectionId, done: entries.done, reminder: entries.reminder,
   startDate: entries.startDate, endDate: entries.endDate,
   startAt: instant(entries.startAt), endAt: instant(entries.endAt),
   expiresAt: instant(entries.expiresAt), version: entries.version,

@@ -1,6 +1,7 @@
 import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { entryFileTokens } from '../../shared/entry-links'
-import { entryCheckedLines, entryLines, type EntryArea, type EntryCommand } from '../../shared/planner'
+import { entryCheckedLines, entryLines, type EntryArea, type EntryCommand, type EntryPeriod } from '../../shared/planner'
+import { effectiveReminder, reminderOptions } from '../../shared/reminders'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
@@ -98,8 +99,33 @@ function checkArea(area: EntryArea, row: Partial<Row>) {
   }
 }
 
+function reminderFor(cmd: Content, period: EntryPeriod, area: EntryArea, before?: Row) {
+  const setting = cmd.reminder === undefined ? before?.reminder : cmd.reminder
+  if (!setting) return null
+  if (area === 'notes') invalid('Напоминание можно установить только у записи ежедневника.')
+  if (setting === 'off') return setting
+  if ((period.startAt || period.startDate) && reminderOptions(!!period.startAt).includes(setting)) return setting
+  if (cmd.reminder === undefined) return null
+  if (!period.startAt && !period.startDate) invalid('Для напоминания укажите дату записи.')
+  invalid(period.startAt ? 'Для записи со временем выберите срок относительно начала.'
+    : 'Для записи без времени выберите утро этого дня или вечер накануне.')
+}
+
+function rescheduled(before: Row, after: Row) {
+  return before.startDate !== after.startDate
+    || (before.startAt && Date.parse(before.startAt)) !== (after.startAt && Date.parse(after.startAt))
+    || effectiveReminder(before.reminder, !!before.startAt) !== effectiveReminder(after.reminder, !!after.startAt)
+}
+
 async function save(tx: Tx, before: Row, patch: Partial<Row>, now: Date) {
-  checkArea(patch.area ?? before.area, { ...before, ...patch })
+  if (patch.area === 'notes') patch.reminder = null
+  const next = { ...before, ...patch }
+  checkArea(next.area, next)
+  // Отмена восстанавливает номер прежнего срока из снимка, включая его закрытие или отсрочку.
+  if (patch.reminderVersion === undefined && rescheduled(before, next)) {
+    patch.reminderVersion = before.version + 1
+    patch.reminderSetAt = next.startAt || next.startDate ? now.toISOString() : null
+  }
   const [after] = await tx.update(entries).set({ ...patch, version: before.version + 1, updatedAt: now.toISOString() })
     .where(eq(entries.id, before.id)).returning()
   return after!
@@ -138,7 +164,7 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
     if (patch.area) checkArea(patch.area, row)
   }
   const originals = new Map(before.map(row => [row.id, row]))
-  const common = { ...patch, updatedAt: now.toISOString(), version: sql`version + 1` }
+  const common = { ...patch, ...(patch.area === 'notes' && { reminder: null }), updatedAt: now.toISOString(), version: sql`version + 1` }
   if (!shift) {
     const after = await tx.update(entries).set(common).where(inArray(entries.id, ids)).returning()
     return after.map(row => journalRow(section, originals.get(row.id)!, row, !patch.archived))
@@ -149,9 +175,12 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
     return [{ entry_id: row.id, ...shiftedPeriod(row, shift, timeZone) }]
   })
   if (!periods.length) return []
+  const moved = sql`start_date is distinct from p."startDate" or start_at is distinct from p."startAt"`
   const after = await tx.update(entries).set({
     ...common, startDate: sql`p."startDate"`, endDate: sql`p."endDate"`,
     startAt: sql`p."startAt"`, endAt: sql`p."endAt"`,
+    reminderVersion: sql`case when ${moved} then version + 1 else reminder_version end`,
+    reminderSetAt: sql`case when ${moved} then ${now.toISOString()}::timestamptz else reminder_set_at end`,
   }).from(sql`jsonb_to_recordset(${JSON.stringify(periods)}::jsonb)
     as p(entry_id uuid, "startDate" date, "endDate" date, "startAt" timestamptz, "endAt" timestamptz)`)
     .where(sql`${entries.id} = p.entry_id`).returning(getTableColumns(entries))
@@ -235,6 +264,8 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       checkArea(area, data)
       const [after] = await tx.insert(entries).values({
         ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
+        reminder: reminderFor(cmd, data, area),
+        reminderSetAt: data.startAt || data.startDate ? at : null,
         expiresAt: cmd.quick && !parentId ? quickExpiry(data, now, timeZone) : null, doneAt: data.done ? at : null,
       }).returning()
       if (cmd.ref) refs.set(cmd.ref, after!.id)
@@ -280,7 +311,8 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       }
       const timing = entryPeriod(cmd, before, timeZone)
       shift = timing.shift
-      patch = { ...values(data, before), ...timing.period, labelSectionId: label }
+      patch = { ...values(data, before), ...timing.period, labelSectionId: label,
+        reminder: reminderFor(cmd, timing.period, area, before) }
       if (access && patch.body !== undefined) checkAttachments(before.body, patch.body)
     }
     if (cmd.op === 'mark') patch.done = cmd.done
@@ -343,7 +375,9 @@ export async function restoreEntry(tx: Tx, change: Change, expectedVersion?: num
   const { links, ...patch } = before ?? { archived: true }
   // Старая правка текста не должна уводить заметку из созданной миграцией папки.
   if ('parentId' in patch && !Object.hasOwn(patch, 'folder') && !legacyPlacement(change)) patch.parentId = row.parentId
-  const saved = await save(tx, row, patch, now)
+  const saved = await save(tx, row, before ? {
+    ...patch, reminder: before.reminder ?? null, reminderVersion: before.reminderVersion ?? 1, reminderSetAt: before.reminderSetAt ?? null,
+  } : patch, now)
   if (before) await syncEntryLinks(tx, row, saved, now.toISOString(), links, access, links !== undefined)
   if (saved.area === after.area) return journalRow(parentId, row, saved)
   // При переносе и для старых снимков без area владельца определяет восстановленная запись.

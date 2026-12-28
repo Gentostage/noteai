@@ -198,7 +198,7 @@ it.each(['section', 'profile'] as const)('запоминает, сохраняе
     expect(instructions).toContain('«Запиши заметку» — area:notes')
     expect(instructions).toContain('Дата, дело или «напомни» — area:planner')
     expect(instructions).toMatch(/«запомни».*правило ведения.*enabled:true/)
-    expect(instructions).toContain('сигнала пока нет')
+    expect(instructions).toContain('напоминание придёт, пока NoteAI открыт')
     expect(instructions).toContain('«Забудь про», «убери из памяти» — remove:true, «не учитывай» — enabled:false')
   }
   finally { await chat.close() }

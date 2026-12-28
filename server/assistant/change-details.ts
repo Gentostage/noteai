@@ -5,6 +5,7 @@ import type { EventSpec } from '../../shared/events'
 import type { FieldValue } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
 import { entryLines } from '../../shared/planner'
+import { effectiveReminder, reminderLabels } from '../../shared/reminders'
 import type { Field, FormulaChange, GoalSnapshot, PlannerEntry, RecordSnapshot } from '../db/schema'
 import { chartMeta } from '../engine/charts'
 import type { Entry, History } from './change-history'
@@ -101,12 +102,15 @@ function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, act
   const section = (id: string | null) => id ? history.name(id) ?? 'Раздел без названия' : 'Без метки'
   const start = date(after.startDate, after.startAt)
   const end = date(after.endDate, after.endAt)
+  const reminder = (item: PlannerEntry) => item.startDate || item.startAt || item.reminder
+    ? reminderLabels[effectiveReminder(item.reminder, !!item.startAt)] : '—'
   if (!before || action === 'delete' || action === 'restore' || action === 'archive') {
     const value = [
       after.body && noteExcerpt(after.body), after.done !== null && status(after.done),
       after.parentId && parentLocation(after.parentId, true),
       after.labelSectionId && `Метка «${section(after.labelSectionId)}»`,
       start !== '—' && `Начало ${start}`, end !== '—' && `Конец ${end}`,
+      after.reminder && `Напоминание — ${reminder(after)}`,
     ].filter(Boolean).join(' · ')
     return [{ label, value: value || undefined }]
   }
@@ -146,6 +150,9 @@ function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, act
   const previousEnd = date(before.endDate, before.endAt)
   if (previousStart !== start) details.push({ label: `Начало ${subject}`, value: transition(previousStart, start) })
   if (previousEnd !== end) details.push({ label: `Конец ${subject}`, value: transition(previousEnd, end) })
+  if ((before.reminder ?? null) !== (after.reminder ?? null)) {
+    details.push({ label: `Напоминание ${subject}`, value: transition(reminder(before), reminder(after)) })
+  }
   if (action === 'keep') details.push({ label })
   return details.length ? details : [{ label }]
 }

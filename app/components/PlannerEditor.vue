@@ -7,6 +7,7 @@ import {
   entryLines, type EntryArea, type EntryCommand, type EntryDetail, type EntryExtension,
   type EntryLink, type EntryPeriod, type EntrySuggestion, type EntrySuggestions,
 } from '#shared/planner'
+import { effectiveReminder, reminderLabels, reminderOptions } from '#shared/reminders'
 import type { FollowLink } from '~/utils/editor-links'
 import { entryDirty, entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
@@ -69,6 +70,21 @@ const showStatus = computed(() => dirty.value || validation.value || draft.value
 const label = computed(() => props.sections.find(section => section.id === draft.value?.labelSectionId)?.name)
 const clock = computed(() => calendarTime(props.timeZone))
 const period = computed(() => values.value && calendarPeriod(values.value, clock.value))
+const reminder = computed(() => values.value && (values.value.startAt || values.value.startDate)
+  ? effectiveReminder(values.value.reminder, !!values.value.startAt)
+  : undefined)
+const reminderMenu = computed<DropdownMenuItem[]>(() => {
+  const timed = !!values.value?.startAt
+  const usual = effectiveReminder(null, timed)
+  return reminderOptions(timed).map(option => ({
+    type: 'checkbox',
+    label: reminderLabels[option],
+    checked: option === reminder.value,
+    onSelect: () => {
+      if (option !== reminder.value) edit({ reminder: option === usual ? null : option })
+    },
+  }))
+})
 const name = computed(() => values.value?.title || values.value?.body.split(/\r?\n/)[0]?.slice(0, 60) || 'Запись')
 watch(() => values.value?.title, async (title) => {
   const field = titleBox.value?.textareaRef
@@ -291,7 +307,9 @@ watch(() => draft.value?.conflict, async (value) => {
 function snapshot(fields: EntryFields) {
   const state = fields.done === null ? '' : fields.done ? 'Выполнено' : 'Не выполнено'
   const ticks = fields.checkedLines?.length ? 'Отмечено пунктов ' + fields.checkedLines.length : ''
-  return { title: fields.title, text: fields.body, details: [calendarPeriod(fields, clock.value), state, ticks].filter(Boolean) }
+  const notice = fields.startAt || fields.startDate || fields.reminder === 'off'
+    ? reminderLabels[effectiveReminder(fields.reminder, !!fields.startAt)] : ''
+  return { title: fields.title, text: fields.body, details: [calendarPeriod(fields, clock.value), notice, state, ticks].filter(Boolean) }
 }
 async function resolve(local: boolean) {
   if (!draft.value) return
@@ -341,12 +359,12 @@ async function saveDate(period: EntryPeriod, extending = false) {
   const current = draft.value
   if (!current || current.busy || pending.value) return
   if (!extending) clearProblem()
-  const { startAt, endAt, startDate, endDate } = current.values
+  const { startAt, endAt, startDate, endDate, reminder } = current.values
   edit(period)
   const error = extending ? await props.store.extend(current, accepted) : await props.store.flush(current)
   if (error && !current.conflict && !current.pending) {
     // Отклонённый период остаётся в диалоге. При его закрытии черновик не повторяет неверную правку.
-    edit({ startAt, endAt, startDate, endDate })
+    edit({ startAt, endAt, startDate, endDate, reminder })
     proposedDate = period
     problem.value = error
     return
@@ -473,11 +491,18 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 @keydown.enter="enterText"
               />
             </div>
-            <div v-if="!notebook" class="flex min-w-0 items-center gap-3 text-sm text-muted">
+            <div v-if="!notebook" class="flex min-w-0 flex-wrap items-center gap-x-3 text-sm text-muted">
               <UButton
                 ref="dateButton" variant="link" class="min-h-11 min-w-0 px-0 text-start wrap-anywhere" data-testid="planner-set-date"
                 @click="openDates()"
               >{{ period || 'Дата и время' }}</UButton>
+              <UDropdownMenu v-if="reminder && !draft.conflict" :items="reminderMenu" :content="{ align: 'start' }">
+                <UButton
+                  type="button" title="Напоминание" :aria-label="`Напоминание — ${reminderLabels[reminder]}`"
+                  icon="i-lucide-bell" variant="ghost" :color="reminder === 'off' ? 'neutral' : 'primary'"
+                  class="min-h-11 shrink-0 gap-1.5 px-2" :class="{ 'text-muted': reminder === 'off' }"
+                >{{ reminderLabels[reminder] }}</UButton>
+              </UDropdownMenu>
               <UButton
                 v-if="values.startDate" ref="timeButton" variant="link" class="min-h-11 shrink-0 px-0"
                 @click="openDates(true)"

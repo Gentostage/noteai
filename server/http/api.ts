@@ -9,7 +9,7 @@ import { authenticate, login, logout } from '../auth'
 import {
   applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
   findEntryLinks, savedEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readNotebookTree, readOverview, removeChart,
-  runQuery, saveChart, undoGroup, undoMessage, upcoming,
+  readReminders, respondToReminders, runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
 import { readSidebar, renameSidebarGroup } from '../engine/sidebar'
@@ -106,6 +106,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       expectedSchemaVersion: request.expectedSchemaVersion,
     })
     switch (path) {
+      case 'POST /api/planner/reminders': return respondToReminders(input, { pool, timeZone, onCommit })
       case 'POST /api/planner/entries': {
         const request = parse(editEntries, input)
         return changeEntries(request.commands, { ...context(request, 'Ежедневник'), editId: request.editId, windowId })
@@ -191,6 +192,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         case 'GET /api/messages': return await chat.list(getQuery(event))
         case 'GET /api/journal': return await journalPage(pool, getQuery(event), timeZone)
         case 'GET /api/planner/calendar': return await plannerCalendar(getQuery(event), { pool, timeZone })
+        case 'GET /api/planner/reminders': return await readReminders({ pool, timeZone })
         case 'GET /api/planner/links': {
           const query = parse(z.union([
             z.strictObject({ sourceId: z.uuid(), version: z.coerce.number().int().positive() }),
@@ -232,6 +234,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           const sectionId = parse(z.uuid().optional(), getQuery(event).sectionId)
           return await readOverview({ pool, sectionId, timeZone })
         }
+        case 'POST /api/planner/reminders':
         case 'POST /api/planner/entries':
         case 'POST /api/notes':
         case 'POST /api/notes/suggestion':

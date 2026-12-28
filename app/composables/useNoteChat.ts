@@ -72,7 +72,9 @@ export function forgetPending() {
   catch { /* Хранилище недоступно. */ }
 }
 
-export function useNoteChat(onChanged: (changes?: DataChange[]) => void) {
+export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminders: {
+  enabled: Readonly<Ref<boolean>>, refresh: () => void,
+}) {
   const api = useNoteApi()
   const windowId = useWindowId()
   const toast = useToast()
@@ -444,6 +446,10 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void) {
   }
 
   function dispatch(event: ChatEvent) {
+    if (document.hidden) {
+      if (event.type === 'data_changed' && event.change.targets.some(t => t === 'planner' || t === 'reminders')) reminders.refresh()
+      return
+    }
     const state = event.chatId ? chats.get(event.chatId) : undefined
     if (event.type === 'data_changed') {
       if (event.windowId === windowId) return
@@ -475,7 +481,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void) {
 
   function connect() {
     disconnect()
-    if (!alive || !navigator.onLine || document.visibilityState !== 'visible') return
+    if (!alive || !navigator.onLine || (document.hidden && !reminders.enabled.value)) return
     const source = new EventSource(url, { withCredentials: true })
     stream = source
     function heartbeat() {
@@ -489,6 +495,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void) {
     source.addEventListener('ready', async () => {
       if (source !== stream) return
       connected.value = true
+      if (document.hidden) return reminders.refresh()
       // Подписка уже действует. Даже после перезапуска процесса обычные чтения
       // покрывают весь разрыв, не требуя хранить или воспроизводить события.
       onChanged()
@@ -507,18 +514,22 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void) {
     source.onerror = () => {
       if (source !== stream) return
       disconnect()
-      if (!navigator.onLine || document.visibilityState !== 'visible') return
+      if (!navigator.onLine || (document.hidden && !reminders.enabled.value)) return
       // Обычное чтение обнаружит истечение сессии, EventSource не отдаёт HTTP-статус.
-      if (active) void refreshArea(active)
+      if (document.hidden) reminders.refresh()
+      else if (active) void refreshArea(active)
       reconnectTimer = setTimeout(connect, 2000)
     }
   }
 
   function resume() {
-    if (document.visibilityState !== 'visible') disconnect()
+    // В фоне подписка нужна только при включённых системных уведомлениях.
+    // При возврате ready обновит также пропущенные части чата.
+    if (!document.hidden) connect()
+    else if (!reminders.enabled.value) disconnect()
     else if (!stream) connect()
-    else if (connected.value) onChanged()
   }
+  watch(reminders.enabled, () => { if (document.hidden) resume() })
   function restore(event: PageTransitionEvent) { if (event.persisted) connect() }
   onMounted(() => {
     window.addEventListener('online', connect)

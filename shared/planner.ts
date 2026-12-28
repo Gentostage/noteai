@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { FileInfo } from './files'
+import { reminderSchema, type Reminder } from './reminders'
 
 export const entryAreas = ['planner', 'notes'] as const
 export type EntryArea = typeof entryAreas[number]
@@ -23,6 +24,7 @@ export type EntryPreview = EntryPeriod & {
   labelSectionId: string | null
   position: number
   done: boolean | null
+  reminder?: Reminder | null
   expiresAt: string | null
   checkedLines?: number[] | null
   lineCount?: number
@@ -73,6 +75,7 @@ const content = {
   }).optional(),
   labelSectionId: uuid.nullable().optional(),
   done: z.boolean().nullable().optional(),
+  reminder: reminderSchema.nullable().optional(),
   startDate: day.nullable().optional(), endDate: day.nullable().optional(),
   startAt: time.nullable().optional(), endAt: time.nullable().optional(),
   durationMinutes: z.int().positive().optional(),

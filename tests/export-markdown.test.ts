@@ -22,6 +22,8 @@ function entry(patch: Partial<Entry> = {}): Entry {
     endDate: null,
     startAt: null,
     endAt: null,
+    reminder: null,
+    reminderVersion: 1, reminderSetAt: null,
     expiresAt: null,
     checkedLines: null,
     clearedAt: null,

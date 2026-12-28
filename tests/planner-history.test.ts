@@ -24,6 +24,7 @@ function snapshot(title: string, fields: Partial<PlannerEntry> = {}): PlannerEnt
   return {
     id: randomUUID(), area: 'planner', folder: false, title, body: '', parentId: null, labelSectionId: null, position: 1,
     done: null, doneAt: null, startDate: null, endDate: null, startAt: null, endAt: null,
+    reminder: null, reminderVersion: 1, reminderSetAt: null,
     expiresAt: null, checkedLines: null, clearedAt: null, version: 1, archived: false,
     createdBy: 'user', createdAt: timestamp, updatedAt: timestamp, ...fields,
   }

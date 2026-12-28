@@ -1,7 +1,8 @@
 import { entryCheckedLines, entryLines, type EntryArea, type EntryBinding, type EntryCommand, type EntryDetail, type EntryExtension, type EntryItem, type EntryResult } from '#shared/planner'
+import { reminderOptions } from '#shared/reminders'
 import { useDocumentDrafts, type DocumentDraft } from './useDocumentDrafts'
 
-export type EntryFields = Pick<EntryItem, 'title' | 'body' | 'startDate' | 'endDate' | 'startAt' | 'endAt' | 'done' | 'checkedLines'>
+export type EntryFields = Pick<EntryItem, 'title' | 'body' | 'startDate' | 'endDate' | 'startAt' | 'endAt' | 'done' | 'checkedLines' | 'reminder'>
   & { links?: EntryBinding[] }
 type EntryContext = Pick<EntryItem, 'area' | 'parentId' | 'labelSectionId' | 'expiresAt'>
 type EntryChange = EntryFields & Extract<EntryCommand, { op: 'create' | 'update' }>
@@ -9,12 +10,12 @@ type Pending = { clientId: string, commands: [EntryChange, ...EntryExtension['co
 export type EntryDraft = DocumentDraft<EntryFields, EntryItem, Pending, EntryContext>
 
 const empty: EntryFields = {
-  title: '', body: '', startDate: null, endDate: null, startAt: null, endAt: null, done: null, checkedLines: null,
+  title: '', body: '', startDate: null, endDate: null, startAt: null, endAt: null, done: null, checkedLines: null, reminder: null,
 }
 
-function fields({ title, body, startDate, endDate, startAt, endAt, done, checkedLines, links }: EntryFields): EntryFields {
+function fields({ title, body, startDate, endDate, startAt, endAt, done, checkedLines, links, reminder }: EntryFields): EntryFields {
   return { title: title.trim(), body, startDate, endDate, startAt, endAt, done, checkedLines: checkedLines && [...checkedLines],
-    ...(links?.length && { links }) }
+    reminder: reminder ?? null, ...(links?.length && { links }) }
 }
 
 function context({ area, parentId, labelSectionId, expiresAt }: EntryContext) {
@@ -30,6 +31,7 @@ export function entryDirty({ values, base, pending, conflict }: EntryDraft) {
   return !!pending || !!conflict || values.title.trim() !== base.title || values.body !== base.body
     || values.startDate !== base.startDate || values.endDate !== base.endDate
     || values.startAt !== base.startAt || values.endAt !== base.endAt || values.done !== base.done
+    || (values.reminder ?? null) !== (base.reminder ?? null)
     || !sameChecks(values.checkedLines, base.checkedLines)
     || (values.links ?? []).length !== (base.links ?? []).length
     || !!values.links?.some((link, index) => link.at !== base.links?.[index]?.at || link.targetId !== base.links?.[index]?.targetId)
@@ -90,6 +92,11 @@ export function useEntryDrafts() {
         patch = { ...patch, checkedLines: entryCheckedLines(draft.values.body, lines, draft.values.checkedLines) }
       }
       else if (draft.expiresAt && lines.length > 1) patch = { ...patch, checkedLines: [] }
+    }
+    const { reminder, startDate, startAt } = { ...draft.values, ...patch }
+    if (reminder) {
+      const suitable = reminder === 'off' || ((startDate || startAt) && reminderOptions(!!startAt).includes(reminder))
+      if (draft.area === 'notes' || !suitable) patch = { ...patch, reminder: null }
     }
     store.update(draft, patch)
   }
