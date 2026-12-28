@@ -28,6 +28,13 @@ export const catalogState = app.table('catalog_state', {
   version: integer().notNull().default(0),
 }, t => [check('singleton', sql`${t.id} = 1`)])
 
+// Последняя строка остаётся после истечения копии. По ней окна узнают о
+// пропущенной замене, а напоминания — до какого момента не показывать старые сроки.
+export const restorations = app.table('restorations', {
+  id: uuid().primaryKey(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const sidebarGroups = app.table('sidebar_groups', {
   id: text({ enum: ['tables', 'notes'] }).primaryKey(),
   name: text().notNull(),

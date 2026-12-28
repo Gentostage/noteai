@@ -47,6 +47,7 @@ export function useNoteApi() {
       method, signal: options.signal, credentials: 'include',
       headers: method === 'GET' ? {} : {
         'Content-Type': options.binary?.contentType ?? 'application/json', 'X-NoteAI': '1',
+        ...(session.value && { 'X-NoteAI-Generation': session.value.generation }),
         ...(!options.notifySelf && { 'X-NoteAI-Window': windowId }),
         ...options.binary?.headers,
       },
@@ -54,6 +55,7 @@ export function useNoteApi() {
     })
     const result = await response.json().catch(() => null)
     if (response.status === 401 && path !== '/auth/login') session.value = null
+    if (response.status === 409 && result?.error?.code === 'RESTORED') window.location.reload()
     if (!response.ok || result === null) {
       throw new RequestError(readableError(path, result?.error), response.status, result?.error?.details)
     }

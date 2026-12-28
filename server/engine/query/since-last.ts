@@ -8,18 +8,19 @@ import { EngineError } from '../errors'
 import { column, currencyColumn, table } from '../names'
 import { baseAlias, type QuerySource } from './source'
 
-async function validateMarker(tx: Tx, field: Field, value: boolean | string) {
+async function validateMarker(tx: Tx, field: Field, value: boolean | string, historical: boolean) {
   if (field.type === 'boolean' && typeof value === 'boolean') return
   if (typeof value !== 'string' || (field.type !== 'link' && field.type !== 'choice')) {
     throw new EngineError('VALIDATION', 'Тип значения маркера не соответствует его полю', { fieldId: field.id })
   }
   if (field.type === 'choice') {
     const [option] = await tx.select({ id: options.id }).from(options).where(and(
-      eq(options.id, value), eq(options.fieldId, field.id), eq(options.archived, false),
+      eq(options.id, value), eq(options.fieldId, field.id), historical ? undefined : eq(options.archived, false),
     ))
     if (option) return
   }
   if (field.type === 'link' && field.targetCollectionId) {
+    if (historical) return
     const target = await getCollection(tx, field.targetCollectionId)
     if (await inUse(tx, table(target.id), sql`id = ${value}`)) return
   }
@@ -34,6 +35,7 @@ export async function compileSinceLast(
   markerAlreadyValidated = false,
   markerFilter?: SQL,
   unit?: { fieldId: string, value: SQL },
+  historical = false,
 ) {
   const date = await source.resolve({ fieldId: dateFieldId })
   if (date.metadata.type !== 'date' && date.metadata.type !== 'datetime') {
@@ -45,7 +47,7 @@ export async function compileSinceLast(
   }
   const marker = await source.resolve({ fieldId: markerFieldId })
   // Сохранённое определение проверено при создании / восстановлении. Удаление маркера защищено зависимостью.
-  if (!markerAlreadyValidated) await validateMarker(tx, marker.metadata, markerValue)
+  if (!markerAlreadyValidated) await validateMarker(tx, marker.metadata, markerValue, historical)
 
   const partitionColumn = column(partition.metadata.id)
   const key = unit ? sql`${partitionColumn}, ${currencyColumn(unit.fieldId)}` : partitionColumn

@@ -7,7 +7,7 @@ import type { EventSpec } from '../../shared/events'
 import type { ComputedField } from '../../shared/commands'
 import { withTransaction, type Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
-import type { CatalogObject, Change, Field } from '../db/schema'
+import type { CatalogObject, Change, Field, Relation } from '../db/schema'
 import { checkQueryDependencies } from './query-dependencies'
 import { EngineError, parse } from './errors'
 import { checkEventField, checkEventRemoval, validateEventSpec } from './event-config'
@@ -16,6 +16,13 @@ import { chatAccess, isScopeViolation, type ChatAccess } from './scope'
 
 const entities = { section: sections, collection: collections, field: fields, option: options, relation: relations }
 export type CatalogKind = keyof typeof entities
+export type CatalogLookup = {
+  collection: (id: string) => typeof collections.$inferSelect
+  fields: (collectionId: string) => Map<string, Field>
+  field: (id: string) => Field
+  relation: (id: string) => Relation
+  historical: boolean
+}
 
 function active<T extends CatalogObject>(value: T | undefined, label: string, id: string, archived = false): T {
   if (!value || (!archived && value.archived)) {
@@ -188,6 +195,16 @@ type CatalogPatch = {
   event?: EventSpec | null, computed?: ComputedField, hiddenOnHome?: boolean, position?: number
 }
 
+export function validateCollectionField(collectionId: string, field: Field, role: 'title' | 'exclusion') {
+  const invalid = field.collectionId !== collectionId || field.computed
+  if (role === 'title' && (invalid || field.type === 'link')) {
+    throw new EngineError('VALIDATION', 'Выберите для названия обычный столбец той же таблицы без связи с другими записями.')
+  }
+  if (role === 'exclusion' && (invalid || field.type !== 'boolean')) {
+    throw new EngineError('VALIDATION', 'Для исключения из итогов выберите столбец «Да/нет» этого справочника.')
+  }
+}
+
 export async function changeCatalog(
   tx: Tx, kind: CatalogKind, id: string, patch: CatalogPatch,
   undo?: { expectedVersion?: number, creation: boolean }, access?: ChatAccess,
@@ -201,15 +218,11 @@ export async function changeCatalog(
   }
   if (patch.titleFieldId) {
     const field = await getField(tx, patch.titleFieldId)
-    if (kind !== 'collection' || field.collectionId !== id || field.type === 'link' || field.computed) {
-      throw new EngineError('VALIDATION', 'Выберите для названия обычный столбец той же таблицы без связи с другими записями.')
-    }
+    validateCollectionField(kind === 'collection' ? id : '', field, 'title')
   }
   if (patch.excludeFromTotalsFieldId) {
     const field = await getField(tx, patch.excludeFromTotalsFieldId)
-    if (kind !== 'collection' || field.collectionId !== id || field.type !== 'boolean' || field.computed) {
-      throw new EngineError('VALIDATION', 'Для исключения из итогов выберите столбец «Да/нет» этого справочника.')
-    }
+    validateCollectionField(kind === 'collection' ? id : '', field, 'exclusion')
   }
   if (patch.archived) await checkArchive(tx, kind, before, undo?.creation ?? false, access)
   if (kind === 'field' && before.archived && patch.archived === false) await checkFieldRestore(tx, before as Field)

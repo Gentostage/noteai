@@ -433,13 +433,12 @@ async function undoEdit() {
               Тёмная тема
               <UIcon :name="mode.value === 'dark' ? 'i-lucide-square-check' : 'i-lucide-square'" class="size-5 text-muted" />
             </UButton>
-            <div class="setting items-center justify-between gap-3">
-              <span>Мои данные</span>
+            <RestoreArchive :revision="revision" :exporting="preparing">
               <UButton
-                type="button" variant="link" class="-me-2 shrink-0 px-2"
+                type="button" variant="link" class="shrink-0 px-2"
                 :loading="preparing" :disabled="preparing" @click="downloadAll"
               >Скачать всё</UButton>
-            </div>
+            </RestoreArchive>
             <p v-if="exportError" role="alert" class="text-sm text-error">{{ exportError }}</p>
             <UButton v-if="!session?.localAccess" variant="ghost" color="neutral" class="setting" :loading="loggingOut" @click="logout">
               Выйти

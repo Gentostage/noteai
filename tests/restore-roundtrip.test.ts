@@ -1,0 +1,182 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import type { Pool } from 'pg'
+import { expect, it, vi } from 'vitest'
+import { formulaNow, formulaRows, setupFormulas } from '../scripts/eval-formulas'
+import { createChat } from '../server/assistant/chat'
+import { applyPlan, changeEntries, changeNote, changeWidgets, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
+import { saveFile } from '../server/files'
+import { localFiles } from '../server/files/storage'
+import { png } from './image-fixtures'
+import { capture, context, pack, privateStore, replace, settings, signal } from './restore-fixture'
+import { withTemporaryDatabase } from './temp-db'
+
+const root = privateStore()
+const when = new Date('2033-06-11T08:20:00Z')
+const clock = (pool: Pool) => ({ ...settings(pool), now: when })
+
+it('сохраняет обратную ссылку, свод с отметкой, предыдущие расчёты и расчёт частей от формулы', () =>
+  withTemporaryDatabase(async (pool) => {
+    const ids = await setupFormulas(pool)
+    await applyPlan([
+      { op: 'setFormula', fieldId: ids.used, formula: { op: 'field', via: ids.owner, fieldId: ids.sum } },
+      { op: 'setFormula', fieldId: ids.free, formula: { op: 'firstOf', items: [
+        { op: 'subtract', left: { op: 'field', fieldId: ids.cap }, right: { op: 'field', fieldId: ids.used } },
+        { op: 'previous' },
+      ] } },
+    ], { ...context(pool), now: formulaNow })
+    const before = await formulaRows(pool, ids)
+    const { data, bytes } = await capture(pool)
+    await replace(pool, bytes)
+    expect(await formulaRows(pool, ids)).toEqual(before)
+    expect((await capture(pool)).data).toEqual({ ...data, exportedAt: expect.any(String) })
+  }))
+
+async function seed(pool: Pool) {
+  const { refs: r } = await applyPlan([
+    { op: 'createSection', name: 'Пробный цех', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Станции', ref: 't' },
+    { op: 'addField', collectionId: '$t', name: 'Код', type: 'text', ref: 'name' },
+    { op: 'setTitleField', collectionId: '$t', fieldId: '$name' },
+    { op: 'addField', collectionId: '$t', name: 'Места', type: 'integer', ref: 'count' },
+    { op: 'addField', collectionId: '$t', name: 'Авто', type: 'boolean', ref: 'auto' },
+    { op: 'addField', collectionId: '$t', name: 'Вид', type: 'choice', ref: 'kind' },
+    { op: 'addOption', fieldId: '$kind', name: 'Пробный', ref: 'kindA' },
+    { op: 'addField', collectionId: '$t', name: 'Другая станция', type: 'link', targetCollectionId: '$t', ref: 'neighbor' },
+    { op: 'createRecord', collectionId: '$t', values: { $name: 'Ряд 4', $count: 18, $auto: false, $kind: '$kindA' }, ref: 'station' },
+    { op: 'createRecord', collectionId: '$t', values: { $name: 'Ряд 8', $neighbor: '$station' }, ref: 'adjacent' },
+    { op: 'updateRecord', collectionId: '$t', recordId: '$station', expectedVersion: 1, values: { $neighbor: '$adjacent' } },
+    { op: 'createCollection', sectionId: '$s', name: 'Нормы', ref: 'norm' },
+    { op: 'addField', collectionId: '$norm', name: 'До', type: 'date', ref: 'due' },
+    { op: 'addField', collectionId: '$norm', name: 'Нужно', type: 'decimal', unit: 'ч', ref: 'planned' },
+    { op: 'createRecord', collectionId: '$norm', values: { $due: '2033-06-30', $planned: '7.5' }, ref: 'dueRow' },
+    { op: 'createCollection', sectionId: '$s', name: 'Замеры', ref: 'events' },
+    { op: 'addField', collectionId: '$events', name: 'Время', type: 'datetime', ref: 'instant' },
+    { op: 'addField', collectionId: '$events', name: 'Часы', type: 'decimal', unit: 'ч', ref: 'duration' },
+    { op: 'addField', collectionId: '$events', name: 'Тариф', type: 'money', ref: 'rate' },
+    { op: 'addField', collectionId: '$events', name: 'Станция', type: 'link', targetCollectionId: '$t', ref: 'link' },
+    { op: 'addField', collectionId: '$events', name: 'План', type: 'link', targetCollectionId: '$norm', ref: 'target' },
+    { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$instant', valueFieldId: '$duration', labelFieldId: '$link' } },
+    { op: 'setEvent', collectionId: '$norm', event: {
+      dateFieldId: '$due', valueFieldId: '$planned', obligation: { linkFieldId: '$target', direction: 'positive' },
+    } },
+    { op: 'createRecord', collectionId: '$events', ref: 'sample', values: {
+      $instant: '2021-11-02T03:04:59.213459+04:00', $duration: '2.125', $rate: { amount: '-98765432106789012.3210', currency: 'CAD' },
+      $link: '$station', $target: '$dueRow',
+    } },
+    { op: 'addComputedField', collectionId: '$t', name: 'Время', computed: {
+      sourceCollectionId: '$events', linkFieldId: '$link', aggregate: 'sum', fieldId: '$duration',
+    }, ref: 'sum' },
+    { op: 'setFormula', collectionId: '$t', name: 'Двойное время', ref: 'formula', formula: {
+      op: 'multiply', left: { op: 'field', fieldId: '$sum' }, right: { op: 'value', value: '2' },
+    } },
+    { op: 'createRelation', sourceCollectionId: '$t', targetCollectionId: '$events', name: 'Зависимость', ref: 'relation' },
+    { op: 'linkRecords', relationId: '$relation', sourceId: '$station', targetId: '$sample' },
+    { op: 'createCollection', name: 'Скрытое', sectionId: '$s', ref: 'old' },
+    { op: 'addField', collectionId: '$old', name: 'Код', type: 'text', ref: 'hidden' },
+    { op: 'createRecord', collectionId: '$old', values: { $hidden: 'Сохраняется' }, ref: 'hiddenRow' },
+    { op: 'archiveField', fieldId: '$hidden' },
+    { op: 'archiveCollection', collectionId: '$old' },
+    { op: 'createGoal', name: 'Проверки', period: 'week', direction: 'atLeast', target: '4', ref: 'goal',
+      query: { collectionId: '$events', aggregate: 'count' } },
+  ], { ...context(pool), now: new Date('2032-05-04') })
+  await applyPlan([{ op: 'setGoalTarget', goalId: r.goal, expectedVersion: 1, target: '8' }], { ...context(pool), now: when })
+  const { refs: { widget } } = await changeWidgets([{
+    op: 'create', sectionId: r.s, title: 'Время', template: 'number',
+    bindings: { value: { kind: 'record', collectionId: r.t, recordId: r.station, fieldId: r.formula } },
+  }], context(pool))
+  await changeWidgets([
+    { op: 'saveTemplate', widgetId: widget, expectedVersion: 1, name: 'Результат', sectionId: r.s },
+    { op: 'pin', widgetId: widget, expectedVersion: 1, pinned: true, sectionId: r.s },
+  ], context(pool))
+  await changeNote({ title: 'Подписи', sectionId: r.s, text: 'Не сокращать', enabled: true }, context(pool))
+  const file = await saveFile(pool, localFiles(), randomUUID(), 'Схема.png', Readable.from([png()]), signal())
+  const { refs } = await changeEntries([
+    { op: 'create', area: 'notes', title: 'Материалы', folder: true, labelSectionId: r.s, ref: 'folder' },
+    { op: 'create', area: 'notes', title: 'Схема', parentId: '$folder', body: '## Образец\r\n\r\n![[Схема.png]]', ref: 'page' },
+    { op: 'create', area: 'planner', title: 'Показ', body: 'См. [[Схема|чертёж]]', done: false,
+      startAt: '2033-06-11T08:25:00Z', reminder: '15m', ref: 'task' },
+  ], { ...context(pool), now: new Date('2033-06-11T07:00Z') })
+  await changeEntries([{ op: 'update', id: refs.task, reminder: '30m' }],
+    { ...context(pool), now: new Date('2033-06-11T07:40Z') })
+  const due = await readReminders(clock(pool))
+  expect(due.items).toHaveLength(1)
+  await respondToReminders({ action: '1h', clientIds: [due.items[0]!.clientId] }, clock(pool))
+
+  const chat = createChat({ ...settings(pool), provider: { start: () => ({ async step({ results }) {
+    if (results.length) return { calls: [], reply: { kind: 'saved', text: 'Готово.' } }
+    return { calls: [{ id: 'apply', name: 'applyPlan', arguments: JSON.stringify({ commands: [{
+      op: 'createRecord', collectionId: r.t, values: { [r.name!]: 'Третий ряд' },
+    }] }) }] }
+  } }) } })
+  try {
+    const message = await chat.send({ text: 'Перенеси строку с изображения', sectionId: r.s, clientId: randomUUID(), fileIds: [file.id] })
+    await chat.idle()
+    const { items } = await chat.list({ chatId: message.chatId })
+    const plan = items.at(-1)?.photoPlan
+    expect(plan?.status).toBe('pending')
+    return { r, file, chatId: message.chatId, planId: plan!.id }
+  }
+  finally { await chat.close() }
+}
+
+it('экспорт → чистая база → экспорт сохраняет снимок, расчёты и фото. Новые команды работают', async () => {
+  const source = await withTemporaryDatabase(async (pool) => {
+    const seedData = await seed(pool)
+    const snapshot = await capture(pool)
+    const overview = await readOverview({ ...clock(pool), sectionId: seedData.r.s })
+    const list = await upcoming({ sectionId: seedData.r.s }, clock(pool))
+    expect(snapshot.data.goalTargets).toHaveLength(2)
+    expect(snapshot.data.entryLinks[0].targetId).toBeTruthy()
+    expect(snapshot.data.reminders[0].snoozedUntil).toBeTruthy()
+    expect(snapshot.data.computed.find((row: { id: string }) => row.id === seedData.r.station).values)
+      .toEqual({ [seedData.r.formula!]: '4.25', [seedData.r.sum!]: '2.125' })
+    return { ...seedData, ...snapshot, overview, list }
+  })
+  const fresh = join(root(), 'destination')
+  await mkdir(fresh)
+  vi.stubEnv('NOTEAI_FILES_DIR', fresh)
+  await withTemporaryDatabase(async (pool) => {
+    const { r, data, parts, file, chatId, planId } = source
+    for (const name of parts.keys()) if (/\.(md|csv)$/.test(name)) parts.set(name, Buffer.from('Правка вне приложения'))
+    await replace(pool, await pack(data, parts))
+    const result = await capture(pool)
+    expect(result.data).toEqual({ ...data, exportedAt: expect.any(String) })
+    expect(result.parts.get('Файлы/Схема.png')).toEqual(png())
+    expect(await localFiles().readBytes(file.id, file.size)).toEqual(png())
+    expect(await readOverview({ ...clock(pool), sectionId: r.s })).toEqual(source.overview)
+    expect(await upcoming({ sectionId: r.s }, clock(pool))).toEqual(source.list)
+    expect(await readReminders(clock(pool))).toMatchObject({ items: [], nextAt: new Date(source.data.reminders[0].snoozedUntil).toISOString() })
+    const values = () => runQuery({ collectionId: r.t, filters: [{ field: { fieldId: r.name }, op: 'eq', value: 'Ряд 4' }],
+      select: [{ key: 'doubled', field: { fieldId: r.formula } }] }, clock(pool))
+    const inserted = await applyPlan([{
+      op: 'createRecord', ref: 'record', collectionId: r.events, values: {
+        [r.duration!]: '1.50', [r.instant!]: '2021-11-02T03:59:00Z', [r.link!]: r.station,
+      },
+    }], context(pool))
+    expect((await values()).rows[0]?.doubled).toBe('7.25')
+    const edited = await applyPlan([{
+      op: 'updateRecord', collectionId: r.events, recordId: inserted.refs.record, expectedVersion: 1, values: { [r.duration!]: '2.5' },
+    }], context(pool))
+    expect((await values()).rows[0]?.doubled).toBe('9.25')
+    await undoGroup(edited.groupId, context(pool))
+    expect((await values()).rows[0]?.doubled).toBe('7.25')
+    const chat = createChat({ ...settings(pool), provider: { start: () => ({
+      async step() { return { calls: [], reply: { kind: 'answer', text: 'Можно продолжать.' } } },
+    }) } })
+    try {
+      // Карточка не исполнилась при загрузке, но согласие по-прежнему работает.
+      expect(await chat.decidePhoto({ id: planId, decision: 'accept' })).toMatchObject({ status: 'accepted' })
+      await applyPlan([{ op: 'createCollection', sectionId: r.s, name: 'Новый журнал' }], context(pool))
+      await chat.send({ chatId, text: 'Продолжим?', clientId: randomUUID() })
+      await chat.idle()
+      const { items } = await chat.list({ chatId })
+      expect(items[0]!.photos).toEqual([file])
+      expect(items.at(-1)).toMatchObject({ status: 'done', text: 'Можно продолжать.' })
+      expect(items.at(-1)!.position).toBeGreaterThan(data.messages.at(-1).position)
+    }
+    finally { await chat.close() }
+  })
+}, 30000)

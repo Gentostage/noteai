@@ -6,7 +6,7 @@ import type { Aggregate, FieldType, Money } from '../../shared/fields'
 import type { CellValue, QueryColumn, QueryResult, QueryTotals } from '../../shared/model'
 import { querySchema, tableQuerySchema, type Query, type TableFilter } from '../../shared/query'
 import { withTransaction, type Tx } from '../db'
-import { getCollection, getField } from './catalog'
+import { getCollection, getField, type CatalogLookup } from './catalog'
 import { EngineError, parse } from './errors'
 import { excludeMarkers } from './event-preview'
 import { table } from './names'
@@ -352,11 +352,11 @@ function compileOrder(query: Query, projections: Projection[], dimensions: Proje
 
 async function prepareRows(
   tx: Tx, query: RowQuery, calendar: Calendar, computed?: ComputedSources, labelOnly?: Set<string>, splitCurrencies = false,
-  tableFilter?: TableFilter,
+  tableFilter?: TableFilter, catalog?: CatalogLookup,
 ) {
   const grouped = validateShape(query)
   const metadata = computed ?? calendar.page?.tables
-  const collection = metadata?.get(query.collectionId)?.meta ?? await getCollection(tx, query.collectionId)
+  const collection = catalog?.collection(query.collectionId) ?? metadata?.get(query.collectionId)?.meta ?? await getCollection(tx, query.collectionId)
   const activePeriod = collection.event?.dateFieldId && (tableFilter?.from || tableFilter?.to)
   const activeTableFilter = tableFilter?.text || activePeriod ? tableFilter : undefined
   if (activeTableFilter && grouped) throw new EngineError('VALIDATION', 'Поиск и период таблицы доступны в запросе строк.')
@@ -366,13 +366,13 @@ async function prepareRows(
       : await eventCatalog(tx, collection.sectionId)
     : undefined
   const ordinary = sectionTables && excludeMarkers(sectionTables).get(collection.id)
-  const source = new QuerySource(tx, collection, metadata, query.movements)
+  const source = new QuerySource(tx, collection, metadata, query.movements, catalog)
   const movement = await movementJoin(query, collection.event, source)
   const timing = await timeSelection(query, collection.event, source, calendar, grouped, !!computed)
   const dimensions: Projection[] = []
   // Для детализации движения отбор идёт по сторонам, но редактируется одна исходная строка.
-  const raw = query.movements && !grouped ? new QuerySource(tx, collection, metadata) : source
-  const { columns, steps, zeroInputs } = await planSelection(raw, query.select)
+  const raw = query.movements && !grouped ? new QuerySource(tx, collection, metadata, false, catalog) : source
+  const { columns, steps, zeroInputs } = await planSelection(raw, query.select, !catalog)
   if (raw !== source) source.joins.push(...raw.joins)
   for (const [index, field] of columns.entries()) {
     dimensions.push({
@@ -405,7 +405,7 @@ async function prepareRows(
     }
   }
   const period = query.sinceLast
-    ? await compileSinceLast(tx, source, collection.id, query.sinceLast, !!computed, timing?.markerFilter, unit)
+    ? await compileSinceLast(tx, source, collection.id, query.sinceLast, !!computed, timing?.markerFilter, unit, catalog?.historical)
     : undefined
   const filters = [sql`${baseAlias}.deleted = FALSE`]
   if (timing?.filter) filters.push(timing.filter)
@@ -512,20 +512,32 @@ async function prepareRows(
   return { statements, resultTable, source, dimensions, aggregates, projections, grouped, steps, zeroInputs, timing, unitGuard, currencyCheck, totals }
 }
 
-export async function validateComputedField(tx: Tx, collectionId: string, field: ComputedField, access?: ChatAccess, replacing?: string) {
+export async function validateComputedField(
+  tx: Tx, collectionId: string, field: ComputedField, access?: ChatAccess, replacing?: string, catalog?: CatalogLookup,
+) {
   if ('op' in field) {
     await access?.computed(field)
-    return validateFormula(new QuerySource(tx, await getCollection(tx, collectionId)), field, replacing)
+    const collection = catalog?.collection(collectionId) ?? await getCollection(tx, collectionId)
+    return validateFormula(new QuerySource(tx, collection, undefined, false, catalog), field, replacing, !catalog)
   }
   const query = computedQuery(field)
   await access?.query(query)
-  if (field.movements) {
-    const { event } = await getCollection(tx, field.sourceCollectionId)
-    if (event?.transfer?.fromFieldId !== field.linkFieldId) {
-      throw new EngineError('INVALID_AGGREGATE', 'Для двух направлений группируйте по исходной ссылке fromFieldId.')
+  if (field.movements || catalog?.historical) {
+    const { event } = catalog?.collection(field.sourceCollectionId) ?? await getCollection(tx, field.sourceCollectionId)
+    if (field.movements && (event?.transfer?.fromFieldId !== field.linkFieldId
+      || (catalog?.historical && event?.valueFieldId !== field.fieldId))) {
+      if (!catalog?.historical || field.aggregate !== 'sum') {
+        throw new EngineError('INVALID_AGGREGATE', 'Для двух направлений группируйте по исходной ссылке fromFieldId.')
+      }
+      query.movements = false
+    }
+    // После архивации свода действующая таблица может потерять дату события.
+    if (catalog?.historical && !event?.dateFieldId && !query.sinceLast) {
+      query.timeline = 'all'
+      query.baseline = undefined
     }
   }
-  const { dimensions, aggregates } = await prepareRows(tx, query, queryCalendar('UTC', new Date()))
+  const { dimensions, aggregates } = await prepareRows(tx, query, queryCalendar('UTC', new Date()), undefined, undefined, false, undefined, catalog)
   if (dimensions[0]?.targetCollectionId !== collectionId) {
     throw new EngineError('VALIDATION', 'linkFieldId должен ссылаться из исходной таблицы на таблицу вычисляемого столбца.', {
       collectionId, linkFieldId: field.linkFieldId,
@@ -534,7 +546,7 @@ export async function validateComputedField(tx: Tx, collectionId: string, field:
   const { type, unit } = aggregates[0]!.column
   if (field.zeroFieldId) {
     await access?.field(field.zeroFieldId, 'zeroFieldId')
-    const target = await getField(tx, field.zeroFieldId)
+    const target = catalog?.field(field.zeroFieldId) ?? await getField(tx, field.zeroFieldId)
     const compatible = isNumeric(target.type) && (target.type === 'money') === (type === 'money') && target.unit === (unit ?? null)
     if (target.collectionId !== collectionId || target.computed || !compatible) {
       throw new EngineError('VALIDATION', 'Выберите вводимое числовое поле той же таблицы с совместимым типом и единицей.', {
@@ -544,14 +556,14 @@ export async function validateComputedField(tx: Tx, collectionId: string, field:
     if (field.baseline) {
       const { atFieldId } = field.baseline
       await access?.field(atFieldId, 'atFieldId')
-      const date = await getField(tx, atFieldId)
+      const date = catalog?.field(atFieldId) ?? await getField(tx, atFieldId)
       if (date.collectionId !== collectionId || date.computed || date.type !== 'datetime') {
         throw new EngineError('VALIDATION', 'Для времени отметки нужно вводимое поле даты и времени той же таблицы.', { fieldId: atFieldId })
       }
       return { type: target.type, unit }
     }
   }
-  return { type, unit }
+  return { type, unit, ...(field.movements && !query.movements && { previousMovement: true }) }
 }
 
 async function computedValues(tx: Tx, calendar: Calendar, query: RowQuery, sources: ComputedSources) {
@@ -713,6 +725,16 @@ export async function prepareQuery(
     }
   }
   return { statement, finish }
+}
+
+export async function validateQueryColumns(tx: Tx, query: Query, calendar: Calendar, catalog: CatalogLookup, labelOnly?: Set<string>) {
+  const { source, grouped, dimensions, projections } = await prepareRows(tx, query, calendar, undefined, labelOnly, true, undefined, catalog)
+  for (const projection of projections.filter(isReference)) {
+    await referenceLabel(source, sql`NULL`, projection.index, projection.targetCollectionId, projection.labelOnly)
+  }
+  const visible = grouped ? projections : projections.slice(0, query.select.length)
+  compileOrder(query, visible, dimensions, grouped)
+  return visible.map(({ column, labelOnly }) => labelOnly ? { ...column, type: 'text' as const } : column)
 }
 
 export async function executeQuery(

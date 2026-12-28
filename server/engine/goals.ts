@@ -4,7 +4,7 @@ import type { GoalPeriod } from '../../shared/goal-period'
 import type { GoalQuery, GoalTarget } from '../../shared/goals'
 import type { Tx } from '../db'
 import { goals, goalTargets, sections, type Change, type GoalSnapshot } from '../db/schema'
-import { checkVersion, getCollection, getCustomSection } from './catalog'
+import { checkVersion, getCollection, getCustomSection, type CatalogLookup } from './catalog'
 import type { CommandContext } from './commands'
 import { EngineError } from './errors'
 import { goalPeriods } from './goal-period'
@@ -39,17 +39,17 @@ export async function getGoal(tx: Tx, id: string, access?: ChatAccess, archived 
   return goal
 }
 
-async function validateQuery(tx: Tx, query: GoalQuery, period: GoalPeriod, access?: ChatAccess) {
+export async function validateGoalQuery(tx: Tx, query: GoalQuery, period: GoalPeriod, access?: ChatAccess, catalog?: CatalogLookup) {
   await access?.collection(query.collectionId)
-  const collection = await getCollection(tx, query.collectionId)
+  const collection = catalog?.collection(query.collectionId) ?? await getCollection(tx, query.collectionId)
   const { sectionId } = collection
   const local = access?.publishedIn(sectionId) ?? new ChatAccess(tx, '', sectionId)
   const rows = goalRows(query)
   await local.query(rows)
-  if (period !== 'all' && !collection.event?.dateFieldId) {
+  if (period !== 'all' && !collection.event?.dateFieldId && !catalog?.historical) {
     throw new EngineError('VALIDATION', 'Для цели за период сначала назначьте дату действия через setEvent.')
   }
-  const source = new QuerySource(tx, collection)
+  const source = new QuerySource(tx, collection, undefined, false, catalog)
   const { column } = await prepareAggregate(rows.aggregates[0]!, source, 0)
   for (const filter of query.filters) {
     compileFilter(await source.resolve(filter.field), filter, new Date().toISOString(), 'UTC')
@@ -57,7 +57,7 @@ async function validateQuery(tx: Tx, query: GoalQuery, period: GoalPeriod, acces
   return { sectionId, unit: column.unit ?? null, monetary: column.type === 'money' }
 }
 
-function targetAmount(target: GoalTarget, aggregate: GoalQuery['aggregate'], currency: string | null) {
+export function goalTargetAmount(target: GoalTarget, aggregate: GoalQuery['aggregate'], currency: string | null) {
   if (typeof target === 'object' && target.currency !== currency) {
     throw new EngineError('VALIDATION', 'Укажите число в валюте цели. Смешивать валюты нельзя.')
   }
@@ -73,19 +73,19 @@ function change(before: GoalSnapshot | null, after: GoalSnapshot): Change {
 }
 
 // Первое число служит ориентиром и для прошлых периодов, пока нет более новой версии.
-const initial = '0001-01-01'
+export const initialGoalTargetDate = '0001-01-01'
 
 export async function createGoal({ tx, access }: CommandContext, { query, period, name, direction, target }: Create) {
-  const { sectionId, unit, monetary } = await validateQuery(tx, query, period, access)
+  const { sectionId, unit, monetary } = await validateGoalQuery(tx, query, period, access)
   if (monetary !== (typeof target === 'object')) {
     throw new EngineError('VALIDATION', monetary ? 'Укажите target с amount и currency для суммы в одной валюте.'
       : 'Для этой цели укажите target без валюты.')
   }
   const currency = typeof target === 'object' ? target.currency : null
-  const amount = targetAmount(target, query.aggregate, currency)
+  const amount = goalTargetAmount(target, query.aggregate, currency)
   const [goal] = await tx.insert(goals).values({ sectionId, name, query, period, direction, unit, currency }).returning()
-  await tx.insert(goalTargets).values({ goalId: goal!.id, from: initial, amount })
-  return change(null, { ...goal!, targets: [{ from: initial, amount }] })
+  await tx.insert(goalTargets).values({ goalId: goal!.id, from: initialGoalTargetDate, amount })
+  return change(null, { ...goal!, targets: [{ from: initialGoalTargetDate, amount }] })
 }
 
 export async function changeGoal({ tx, access, resolve, timeZone, now }: CommandContext, cmd: ChangeTarget) {
@@ -93,8 +93,8 @@ export async function changeGoal({ tx, access, resolve, timeZone, now }: Command
   checkVersion(before, cmd.expectedVersion)
   const goalId = before.id
   if (cmd.op === 'setGoalTarget') {
-    const amount = targetAmount(cmd.target, before.query.aggregate, before.currency)
-    const from = goalPeriods(before.period, timeZone, now)[0]!.from ?? initial
+    const amount = goalTargetAmount(cmd.target, before.query.aggregate, before.currency)
+    const from = goalPeriods(before.period, timeZone, now)[0]!.from ?? initialGoalTargetDate
     await tx.insert(goalTargets).values({ goalId, from, amount })
       .onConflictDoUpdate({ target: [goalTargets.goalId, goalTargets.from], set: { amount } })
   }
@@ -107,7 +107,7 @@ export async function restoreGoal(tx: Tx, { before, after }: Change, expectedVer
   checkVersion(current, expectedVersion)
   if (before && !('targets' in before)) throw new EngineError('DATABASE', 'Повреждена история цели.')
   if (before) {
-    await validateQuery(tx, before.query, before.period, access)
+    await validateGoalQuery(tx, before.query, before.period, access)
     await tx.delete(goalTargets).where(eq(goalTargets.goalId, current.id))
     await tx.insert(goalTargets).values(before.targets.map(target => ({ ...target, goalId: current.id })))
   }

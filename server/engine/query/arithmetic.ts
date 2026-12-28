@@ -65,7 +65,7 @@ function alternative(left: Measure, right: Measure): Measure {
 
 // В начале остаются видимые проекции. Зависимости доступны только при расчёте
 // страницы. Один и тот же столбец на одном пути выбирается один раз.
-function selection(source: QuerySource, replacing?: string) {
+function selection(source: QuerySource, replacing?: string, expand = true) {
   const columns: SourceField[] = []
   const byPath = new Map<string, number>()
   const steps: Step[] = []
@@ -129,7 +129,7 @@ function selection(source: QuerySource, replacing?: string) {
   async function visit(from: RowSource, target: number) {
     const { id, computed, type } = columns[target]!.metadata
     if (active.has(id)) throw new EngineError('VALIDATION', 'Циклическая зависимость вычисляемых столбцов.', { fieldId: id })
-    if (!computed || ready.has(target)) return
+    if (!expand || !computed || ready.has(target)) return
     active.add(id)
     if ('aggregate' in computed) {
       if (computed.zeroFieldId) {
@@ -151,8 +151,8 @@ function selection(source: QuerySource, replacing?: string) {
   return { columns, steps, zeroInputs, compile, project, visit }
 }
 
-export async function planSelection(source: QuerySource, select: { field: QueryField }[]) {
-  const { columns, steps, zeroInputs, project, visit } = selection(source)
+export async function planSelection(source: QuerySource, select: { field: QueryField }[], expand = true) {
+  const { columns, steps, zeroInputs, project, visit } = selection(source, undefined, expand)
   const owners: RowSource[] = []
   for (const { field } of select) {
     const owner = field.via ? await source.follow(source.root, field.via) : source.root
@@ -163,8 +163,8 @@ export async function planSelection(source: QuerySource, select: { field: QueryF
   return { columns, steps, zeroInputs }
 }
 
-export async function validateFormula(source: QuerySource, formula: FormulaNode, replacing?: string) {
-  const { measure: { type, unit } } = await selection(source, replacing).compile(formula, source.root)
+export async function validateFormula(source: QuerySource, formula: FormulaNode, replacing?: string, expand = true) {
+  const { measure: { type, unit } } = await selection(source, replacing, expand).compile(formula, source.root)
   return { type, unit }
 }
 

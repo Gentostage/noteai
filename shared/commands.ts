@@ -15,7 +15,7 @@ const expectedVersion = z.int().positive().optional()
 const create = { ref: ref.optional(), name }
 const pair = { relationId: id, sourceId: id, targetId: id }
 
-const rollupSchema = z.strictObject({
+export const rollupSchema = (id: z.ZodType<string>) => z.strictObject({
   sourceCollectionId: id,
   linkFieldId: id,
   aggregate: aggregateSchema,
@@ -29,7 +29,7 @@ const rollupSchema = z.strictObject({
   sinceLast: sinceLastSchema(id).optional(),
 })
 // Привязка отметки создаётся только через trackValue.
-export type RollupField = z.infer<typeof rollupSchema> & {
+export type RollupField = z.infer<ReturnType<typeof rollupSchema>> & {
   baseline?: { valueFieldId: string, atFieldId: string, operation: 'add' | 'subtract' }
   technicalFor?: string
 }
@@ -58,7 +58,7 @@ export const commandSchema = z.discriminatedUnion('op', [
     aggregates: z.array(aggregateSchema).max(aggregateSchema.options.length).optional(),
     targetCollectionId: id.optional(),
   }),
-  z.strictObject({ op: z.literal('addComputedField'), collectionId: id, ...create, computed: rollupSchema }),
+  z.strictObject({ op: z.literal('addComputedField'), collectionId: id, ...create, computed: rollupSchema(id) }),
   z.strictObject({
     op: z.literal('setFormula'), fieldId: id.optional(), collectionId: id.optional(), name: name.optional(),
     ref: ref.optional(), expectedVersion, formula: formulaSchema(id), seedMarkers: z.literal(true).optional(),

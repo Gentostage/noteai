@@ -80,7 +80,8 @@ function checkParts(parts: NonNullable<EventSpec['parts']>, value: Field, fields
   })
 }
 
-async function validateRows(tx: Tx, id: string, event: EventSpec, fields: FieldMap) {
+export async function validateEventRows(tx: Tx, id: string, event: EventSpec, fields: FieldMap) {
+  if (!event.transfer && !event.parts) return
   const value = fields.get(event.valueFieldId!)!
   const tests: Test[] = []
   const joins = event.transfer ? checkDirections(event.transfer, value, fields, tests) : sql``
@@ -118,7 +119,7 @@ export async function finishEvents(tx: Tx, batches: Change[][], timeZone: string
       await refreshEstimates(tx, id, fields, event, estimate, queryCalendar(timeZone, now), batches, access, sectionId)
     }
     if (touched.has(id) || (event.transfer?.unitFieldId && touched.has(fields.get(event.transfer.fromFieldId)!.targetCollectionId!))) {
-      await validateRows(tx, id, event, fields)
+      await validateEventRows(tx, id, event, fields)
     }
   }
   const active = configured.filter(c => c.event?.obligation).map(c => c.sectionId)

@@ -5,7 +5,7 @@ import { eventSchema, type EventSpec } from '../../shared/events'
 import { hiddenPreviewFields } from '../../shared/record-labels'
 import type { Tx } from '../db'
 import { collections, fields, goals, widgets, type Field, type InferredEventRoles } from '../db/schema'
-import { dependency, getCollection, getField, listFields } from './catalog'
+import { dependency, getCollection, getField, listFields, type CatalogLookup } from './catalog'
 import { EngineError } from './errors'
 import type { EventTable } from './obligation-query'
 import type { ChatAccess } from './scope'
@@ -62,12 +62,12 @@ function invalid(message: string): never {
   throw new EngineError('VALIDATION', message)
 }
 
-export async function validateEventSpec(tx: Tx, collectionId: string, spec: EventSpec, access?: ChatAccess) {
-  const parent = await getCollection(tx, collectionId)
+export async function validateEventSpec(tx: Tx, collectionId: string, spec: EventSpec, access?: ChatAccess, catalog?: CatalogLookup) {
+  const parent = catalog?.collection(collectionId) ?? await getCollection(tx, collectionId)
   const local = access?.publishedIn(parent.sectionId)
   async function field(id: string, role: string, owner = collectionId, computed = false) {
     await local?.field(id, role)
-    const result = await getField(tx, id)
+    const result = catalog?.field(id) ?? await getField(tx, id)
     if (result.collectionId !== owner || (!computed && result.computed)) {
       invalid(`Проверьте ${role}. Нужен ${computed ? '' : 'вводимый '}столбец соответствующей таблицы.`)
     }
@@ -77,7 +77,7 @@ export async function validateEventSpec(tx: Tx, collectionId: string, spec: Even
     const link = await field(id, role)
     if (link.type !== 'link' || !link.targetCollectionId) invalid(`В ${role} нужна ссылка.`)
     await local?.collection(link.targetCollectionId, role)
-    const other = await getCollection(tx, link.targetCollectionId)
+    const other = catalog?.collection(link.targetCollectionId) ?? await getCollection(tx, link.targetCollectionId)
     if (other.sectionId !== parent.sectionId) invalid('Все участники события должны принадлежать одному разделу.')
     return other.id
   }

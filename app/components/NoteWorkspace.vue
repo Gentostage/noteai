@@ -3,6 +3,7 @@ import { today } from '@internationalized/date'
 import type { ChatItem, ChatTransition } from '#shared/chat'
 import type { GoalView } from '#shared/goals'
 import type { HomePage as HomeSnapshot } from '#shared/home'
+import type { RestoreResult } from '#shared/restore'
 import type { DataChange, DataTarget } from '#shared/live'
 import type { Catalog, Session } from '#shared/model'
 import { calculationFields } from '#shared/record-labels'
@@ -15,6 +16,7 @@ import type { EntryTarget, MemoryPage } from '~/composables/usePlannerPages'
 
 const props = defineProps<{ session: Session }>()
 const api = useNoteApi()
+const toast = useToast()
 const chat = useTemplateRef('chat')
 const sidebar = useTemplateRef('sidebar')
 const panelButton = useTemplateRef('panelButton')
@@ -168,6 +170,19 @@ function shortcut(event: KeyboardEvent) {
 }
 let initialLoad: ReturnType<typeof setTimeout> | undefined
 onMounted(() => {
+  if (takeRestoreNotice(props.session.generation)) {
+    toast.add({
+      title: 'Данные восстановлены', duration: 10000,
+      actions: [{ label: 'Отменить', closeOnClick: true, onClick: async () => {
+        try {
+          afterRestore(await api<RestoreResult>('/restore/undo', { method: 'POST', body: { id: props.session.generation } }))
+        }
+        catch (error) {
+          toast.add({ color: 'error', title: error instanceof Error ? error.message : 'Не удалось вернуть копию.' })
+        }
+      } }],
+    })
+  }
   resize()
   desktop.addEventListener('change', resize)
   viewport?.addEventListener('resize', resize)

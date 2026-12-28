@@ -45,7 +45,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
     'Заметки/', 'Ежедневник/', 'Таблицы/', 'Файлы/', 'Ежедневник/Быстрые заметки.md', 'noteai.json',
   ].sort())
   expect(data).toMatchObject({
-    formatVersion: 1, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [],
+    formatVersion: 2, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [],
     messages: [], goals: [], widgets: [], files: [], missingFiles: [],
   })
   expect(new Date(data.exportedAt).toISOString()).toBe(data.exportedAt)
@@ -62,13 +62,13 @@ it('на пустой базе выдаёт читаемый архив и уч�
     files: 'files', chats: 'chats', messages: 'messages', rule_suggestions: 'ruleSuggestions', proposal_deliveries: 'forwardedMessages',
   }
   const excluded = [
-    'credentials', 'sessions', 'model_requests', 'transcriptions', // доступ и тарификация
+    'credentials', 'sessions', 'model_requests', 'transcriptions', 'restorations', // доступ, тарификация и локальные копии
     'journal', 'change_groups', 'note_edit_requests', 'legacy_note_folders', // история, квитанции и совместимость отмены
   ]
   const { rows } = await pool.query<{ tablename: string }>("select tablename from pg_tables where schemaname = 'app'")
   expect(rows.map(r => r.tablename).sort()).toEqual([...Object.keys(included), ...excluded].sort())
   expect(Object.keys(data).sort()).toEqual([
-    ...Object.values(included), 'formatVersion', 'timeZone', 'currency', 'exportedAt', 'records', 'edges', 'missingFiles', 'dismissedOverviews',
+    ...Object.values(included), 'formatVersion', 'timeZone', 'currency', 'exportedAt', 'records', 'computed', 'edges', 'missingFiles', 'dismissedOverviews',
   ].sort())
 }))
 
@@ -297,7 +297,7 @@ it('переносит переписку, память и имена групп
     expect(json).not.toMatch(/passwordHash|tokenHash|clientId|steps|requests|pricing|session|\/tmp\//i)
     expect(data.chats).toMatchObject([{ title: 'Вопросы', id: chatId }])
     expect(data.messageFiles).toEqual([{ messageId, fileId, position: 0 }])
-    expect(data.photoPlans).toEqual([{ messageId, sourceId: messageId, status: 'declined', details: [{ label: 'Ширина', value: '18 мм' }] }])
+    expect(data.photoPlans).toEqual([{ id: expect.any(String), pending: null, messageId, sourceId: messageId, status: 'declined', details: [{ label: 'Ширина', value: '18 мм' }] }])
     expect(data.files).toMatchObject([{ id: fileId, name: 'Фигура.png' }])
     expect(data.messages).toMatchObject([
       { role: 'user', id: messageId, text: 'Название?' },

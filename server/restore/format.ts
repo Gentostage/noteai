@@ -1,0 +1,114 @@
+import { z } from 'zod'
+import { replyKinds } from '../../shared/chat'
+import { planSchema } from '../../shared/commands'
+import { aggregateSchema, decimalSchema, fieldTypeSchema } from '../../shared/fields'
+import { maxFileSize } from '../../shared/files'
+import { goalPeriodSchema } from '../../shared/goal-period'
+import { entryAreas } from '../../shared/planner'
+import { reminderSchema } from '../../shared/reminders'
+import { ruleTextSchema } from '../../shared/rules'
+import { EngineError } from '../engine/errors'
+import { safeName } from '../files'
+
+const id = z.uuid().lowercase()
+const version = z.int32().positive().lt(2147483647)
+const position = z.int32().lt(2147483647)
+const name = z.string().min(1).max(200).refine(s => !!s.trim())
+const instant = z.iso.datetime({ offset: true })
+// Первый формат записывал время напоминаний текстом PostgreSQL.
+const databaseInstant = z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[+-]\d{2}(?::\d{2})?$/)
+const reminderInstant = z.union([instant, databaseInstant])
+const date = z.iso.date().nullable()
+const path = z.string().nullable()
+const flag = z.boolean()
+const currency = z.string().regex(/^[A-Z]{3}$/)
+const digest = z.string().regex(/^[0-9a-f]{64}$/)
+const createdBy = z.enum(['ai', 'user'])
+const object = z.record(z.string(), z.unknown())
+const named = { id, name, version, position, archived: flag }
+const timestamps = { createdAt: instant, updatedAt: instant }
+const sectionId = id.nullable()
+const text = z.string()
+const area = z.enum(entryAreas)
+
+export const header = z.strictObject({
+  formatVersion: z.union([z.literal(1), z.literal(2)]), exportedAt: instant,
+  timeZone: z.string().max(100), currency, schemaVersion: z.int32().nonnegative().lt(2147483647),
+})
+
+export const attachment = z.strictObject({
+  id, name: z.string().refine(value => safeName(value, 1) === value), type: text, createdAt: instant,
+  width: z.int32().positive().nullable(), height: z.int32().positive().nullable(),
+  size: z.int32().min(0).max(maxFileSize), sha256: digest, path,
+})
+
+const pending = z.strictObject({
+  schemaVersion: z.int32().nonnegative(), fingerprint: digest,
+  commands: planSchema.refine(commands => commands.every(c => ['createRecord', 'updateRecord', 'deleteRecord'].includes(c.op))),
+})
+
+// Схемы описывают публичный формат. Вложенные формулы, запросы и роли проверяет
+// движок, когда уже доступны все объекты, в том числе ссылки вперёд.
+export const rows = {
+  sidebarGroups: z.strictObject({ id: z.enum(['tables', 'notes']), name: name.max(80), version }),
+  sections: z.strictObject({ ...named, builtin: area.nullable(), hiddenOnHome: flag, path }),
+  collections: z.strictObject({
+    ...named, sectionId: id, titleFieldId: id.nullable(), excludeFromTotalsFieldId: id.nullable(), event: object.nullable(), path,
+  }),
+  fields: z.strictObject({
+    ...named, collectionId: id, type: fieldTypeSchema, unit: text.nullable(), aggregates: aggregateSchema.array(),
+    computed: object.nullable(), targetCollectionId: id.nullable(),
+  }).refine(f => (f.type === 'link') === (f.targetCollectionId !== null)),
+  options: z.strictObject({ ...named, fieldId: id }),
+  relations: z.strictObject({ ...named, sourceCollectionId: id, targetCollectionId: id }),
+  records: z.strictObject({ collectionId: id, id, version, ...timestamps, values: object }),
+  computed: z.strictObject({ collectionId: id, id, values: object }),
+  edges: z.strictObject({ relationId: id, id, version, sourceId: id, targetId: id }),
+  goals: z.strictObject({
+    id, sectionId: id, name, position, version, query: object, period: goalPeriodSchema, direction: z.enum(['atLeast', 'atMost']),
+    currency: currency.nullable(), unit: text.nullable(),
+  }),
+  goalTargets: z.strictObject({ goalId: id, from: z.iso.date(), amount: decimalSchema }),
+  widgets: z.strictObject({
+    id, sectionId: id, title: text, root: object, style: object, bindings: object, pinned: flag,
+    position, homePosition: position.nullable(), version,
+  }),
+  dismissedOverviews: z.strictObject({ sectionId: id }),
+  widgetTemplates: z.strictObject({ id, sectionId: id, name, root: object, style: object, version }),
+  memory: z.strictObject({ id, sectionId, title: text.max(100), text: text.max(200000), enabled: flag, createdBy, position, version })
+    .refine(r => r.enabled ? ruleTextSchema.safeParse(r.text).success : [...r.text].length <= 100000),
+  entries: z.strictObject({
+    id, area, folder: flag, parentId: id.nullable(), position, title: text, body: text, labelSectionId: sectionId,
+    done: flag.nullable(), doneAt: instant.nullable(), startDate: date, endDate: date, startAt: instant.nullable(),
+    endAt: instant.nullable(), reminder: reminderSchema.nullish(), reminderSetAt: instant.nullish(), reminderVersion: version.optional(),
+    expiresAt: instant.nullable(), checkedLines: z.int32().nonnegative().array().nullable(), version, createdBy, ...timestamps, path,
+  }),
+  reminders: z.strictObject({ entryId: id, handledAt: reminderInstant, snoozedUntil: reminderInstant.nullable() }),
+  entryLinks: z.strictObject({ sourceId: id, at: z.int32().nonnegative(), targetId: id.nullable() }),
+  files: attachment,
+  missingFiles: z.strictObject({ id, name: text }),
+  chats: z.strictObject({ id, sectionId, title: text, archived: flag, ...timestamps }),
+  messages: z.strictObject({
+    id, chatId: id, openSectionId: sectionId, openMain: flag, needsNewChat: flag.optional(), position: position.positive(),
+    transitions: z.strictObject({ sectionId, draft: text }).array(), role: z.enum(['user', 'assistant']), text,
+    status: z.enum(['processing', 'done', 'error']), resultKind: z.enum(replyKinds).nullable(), replyTo: id.nullable(),
+    createdAt: instant, startedAt: instant.nullable(), completedAt: instant.nullable(),
+  }),
+  messageFiles: z.strictObject({ messageId: id, fileId: id, position: z.int32().min(0).max(4) }),
+  photoPlans: z.strictObject({
+    id: id.optional(), messageId: id, sourceId: id, status: z.enum(['pending', 'accepted', 'declined', 'replaced', 'stale']),
+    details: z.strictObject({ label: text, value: text.optional() }).array(), pending: pending.nullish(),
+  }),
+  ruleSuggestions: z.strictObject({
+    messageId: id, title: text.max(100), text: ruleTextSchema, sectionId, enabled: flag,
+    status: z.enum(['pending', 'accepted', 'declined']),
+  }),
+  forwardedMessages: z.strictObject({ proposalId: id, sectionId: id, messageId: id.nullable(), error: text.nullish() }),
+}
+export type Kind = keyof typeof rows
+export type Header = z.infer<typeof header>
+export type Attachment = z.infer<typeof attachment>
+
+export function invalid(message = 'Неверный формат noteai.json. Выберите полный архив NoteAI.'): never {
+  throw new EngineError('VALIDATION', message)
+}

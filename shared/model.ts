@@ -51,4 +51,4 @@ export type QueryResult = TimeBoundary & {
   plannedIds?: string[]
   totals?: QueryTotals
 }
-export type Session = { expiresAt: string | null, timeZone: string, currency: string, localAccess?: boolean }
+export type Session = { expiresAt: string | null, timeZone: string, currency: string, generation: string, localAccess?: boolean }

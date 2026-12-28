@@ -49,6 +49,7 @@ async function scheduled(tx: Tx, now: Date, zone: string) {
     ), pending as (
       select id, reminder_version, begins_at, due_at from schedule
       where due_at is not null and (handled_at is null or due_at > handled_at) and (expires_at is null or due_at < expires_at)
+        and not exists (select 1 from app.restorations where created_at >= due_at)
     ), page as (
       select * from pending where due_at <= ${at}
       union all

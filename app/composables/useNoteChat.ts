@@ -53,14 +53,19 @@ export type ChatArea = {
 }
 
 const storageKey = 'noteai:pending-chats'
+const generationKey = 'noteai:pending-generation'
 const legacyStorageKey = 'noteai:pending'
 
 export function hasChatDraft(state: ChatView) {
   return !!(state.draft.trim() || state.photos.length || state.voice.audio || state.voice.status !== 'idle')
 }
 
-function persisted(): Submission[] {
+function persisted(generation: string): Submission[] {
   try {
+    if ((sessionStorage.getItem(generationKey) ?? 'initial') !== generation) {
+      forgetPending()
+      return []
+    }
     const data: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? '[]')
     const stored = Array.isArray(data) ? data.filter((item): item is Submission =>
       item && typeof item.clientId === 'string' && typeof item.text === 'string'
@@ -80,6 +85,7 @@ function persisted(): Submission[] {
 export function forgetPending() {
   try {
     sessionStorage.removeItem(storageKey)
+    sessionStorage.removeItem(generationKey)
     sessionStorage.removeItem(legacyStorageKey)
   }
   catch { /* Хранилище недоступно. */ }
@@ -90,6 +96,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
 }) {
   const api = useNoteApi()
   const windowId = useWindowId()
+  const generation = useSession().value!.generation
   const toast = useToast()
   const url = useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/events'
   const connected = ref(false)
@@ -142,7 +149,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     return state
   }
 
-  for (const pending of persisted()) {
+  for (const pending of persisted(generation)) {
     const { chatId, sectionId } = pending
     const state = chatId ? chatFor(sectionId, chatId) : makeChat(sectionId)
     state.pending = pending
@@ -152,8 +159,9 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
 
   function savePending() {
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify([...submissions].map(state => state.pending)))
       sessionStorage.removeItem(legacyStorageKey)
+      sessionStorage.setItem(storageKey, JSON.stringify([...submissions].map(state => state.pending)))
+      sessionStorage.setItem(generationKey, generation)
     }
     catch { /* Запросы остаются в памяти вкладки. */ }
   }
@@ -562,8 +570,20 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     }
     heartbeat()
     source.addEventListener('heartbeat', heartbeat)
-    source.addEventListener('ready', async () => {
+    source.addEventListener('restored', (event) => {
+      const update = JSON.parse(event.data)
+      if (source !== stream || update.generation === generation) return
+      disconnect()
+      // Событие может прийти до ответа на POST. «Отменить» показываем только инициатору.
+      if (update.windowId !== windowId) window.location.reload()
+      else afterRestore(update)
+    })
+    source.addEventListener('ready', async (event) => {
       if (source !== stream) return
+      if ((JSON.parse(event.data).generation ?? 'initial') !== generation) {
+        disconnect()
+        return window.location.reload()
+      }
       connected.value = true
       if (document.hidden) return reminders.refresh()
       // Подписка уже действует. Даже после перезапуска процесса обычные чтения

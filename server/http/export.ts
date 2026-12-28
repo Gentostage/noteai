@@ -86,5 +86,5 @@ export function exportRoutes(pool: Pool, timeZone: string, currency: string) {
     if (current?.waiting) void release(current)
   }
 
-  return { prepare, download, close }
+  return { prepare, download, close, active: () => !!current }
 }

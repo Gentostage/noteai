@@ -3,6 +3,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import type { Pool, PoolClient } from 'pg'
 import type { z } from 'zod'
 import { db } from '../db'
+import { beginRequest } from '../db/maintenance'
 import { chats, messageFiles, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { EngineError, parse } from '../engine/errors'
 import { ContextLimitError, ModelError, type ModelProvider, type ModelReply } from './provider'
@@ -243,7 +244,8 @@ export function createChat({
   }
 
   function enqueue<T>(callback: () => Promise<T>) {
-    const receipt = submissions.then(callback)
+    const release = beginRequest(pool)
+    const receipt = submissions.then(callback).finally(release)
     submissions = receipt.then(() => {}, () => {})
     return receipt
   }

@@ -7,6 +7,7 @@ import { assertLocalAccessHost } from './auth/local-access'
 import { createApi } from './http/api'
 import { clearExpiredEntries } from './engine/entry-life'
 import { indexLegacyLinks } from './engine/entry-links'
+import { availableBackups } from './restore/backups'
 
 function createRuntime() {
   assertLocalAccessHost()
@@ -32,6 +33,10 @@ function createRuntime() {
   let cleanup: ReturnType<typeof setInterval> | undefined
 
   async function expireQuickNotes() {
+    try { await availableBackups(pool) }
+    catch {
+      if (!shutdown.signal.aborted) console.error('NoteAI: очистку копий повторим позже.')
+    }
     try {
       if (await clearExpiredEntries({ pool, timeZone })) chat.notifyChange({ targets: ['planner'] })
     }

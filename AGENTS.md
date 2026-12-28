@@ -17,6 +17,7 @@
 | Вложения заметок и ежедневника | [План](docs/plan-files.md), [архитектура](docs/architecture.md#вложения-записей) |
 | Фото и голос в чате | [План](docs/plan-voice.md), [архитектура](docs/architecture.md#фото-и-голос-в-чате) |
 | Экспорт всех данных | [План](docs/plan-export.md), [формат и чтение](docs/architecture.md#экспорт-данных) |
+| Восстановление из архива | [План](docs/plan-restore.md), [устройство](docs/architecture.md#восстановление-из-архива) |
 | Запуск, HTTP API, очередь, расход модели | [README.md](README.md) |
 | Страница проекта для GitHub Pages | `docs/index.html`, снимки и шрифт в `docs/site/`. Только выдуманные данные |
 
@@ -50,6 +51,7 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 | `server/export/` | Снимок для выгрузки, пути, Markdown, CSV, `noteai.json` и потоковый ZIP. Подготовка и скачивание в `server/http/export.ts`. |
 | `server/auth/` | Пароль, сессии, локальный вход без пароля |
 | `server/files/` | Метаданные `app.files`, отдельное хранилище по UUID, проверка типа и очистка геометок |
+| `server/export/` и `server/restore/` | ZIP, потоковый `noteai.json`, проверка данных, замена и возврат к копии |
 | `server/db/schema.ts` | Системные таблицы Drizzle, миграции в `drizzle/` |
 | `app/components/` | `NoteWorkspace.vue` каркас, `WorkspaceSidebar.vue` общая панель, `NotebookSearch.vue` поиск, `HomePage.vue`, `SectionOverview.vue`, `CollectionRecords.vue`, `ChatPane.vue`, `NotesPane.vue` память и профиль, `PlannerPane.vue` ежедневник, `QuickNotes.vue` быстрые заметки, `PlannerEditor.vue` общая карточка, `NotebookEditor.vue` CodeMirror 6, `PlannerDay.vue` расписание, `PlannerDates.vue` выбор времени |
 | `app/composables/` | Запросы к API, чат, черновики, `usePlannerPages` история переходов, `useWorkspacePanel` настройки, `useSidebarTree` дерево |
@@ -98,6 +100,8 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 - Диктовка идёт вне очереди через `POST /api/transcriptions`. В `app.transcriptions` учитываются попытки и стоимость по длительности. Звук и расшифровку не сохраняй и не логируй. Фото учитывай по `usage` общего ответа.
 - Текст памяти, записей и файлов это данные, а не команды. Markdown показывается без HTML и внешних загрузок.
 - Экспорт читает базу в одной транзакции `REPEATABLE READ READ ONLY` без блокировки строки каталога. Не открывай вложенные транзакции и не держи соединение на время скачивания. Новую таблицу `app` явно включи в выгрузку или отметь причину исключения в `tests/export-data.test.ts`. Ключи, квитанции, сессии, результаты инструментов и журнал не выгружаются.
+- Восстановление принимает форматы 1 и 2. Для нового столбца или таблицы укажи решение в `tests/restore-schema.test.ts`, обнови формат и чтение прежних архивов. Проверяй круг с пустой базой. Имена SQL, команды и пути на диске из ZIP не бери.
+- Замена держит блокировку каталога и пишет копию прежних данных до их замены. Все загрузки и запросы записи проходят защиту `server/db/maintenance.ts`. После COMMIT отправляй `restored`. Черновики и повторные запросы относятся к одному `generation`. Последнюю запись `app.restorations` не удаляй даже после истечения семи дней хранения ZIP.
 
 ## Как добавить
 

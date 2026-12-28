@@ -147,8 +147,11 @@ export async function decidePhotoPlan(pool: Pool, timeZone: string, input: unkno
         )`)).returning({ id: photoPlans.id })
         if (!accepted) throw new EngineError('CONFLICT', 'Карточка больше не действует.')
       }
-      else if ((await describe(tx, changes, timeZone)).fingerprint !== plan.fingerprint) {
-        throw new EngineError('CONFLICT', 'Данные на карточке изменились.')
+      else {
+        const actual = await describe(tx, changes, timeZone)
+        if (actual.fingerprint !== plan.fingerprint || !isDeepStrictEqual(actual.details, plan.details)) {
+          throw new EngineError('CONFLICT', 'Данные на карточке изменились.')
+        }
       }
     })
     return { status: 'accepted' as const }

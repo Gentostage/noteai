@@ -37,6 +37,7 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
   type Draft = DocumentDraft<Fields, Item, Pending, Context>
 
   const entries = shallowReactive(new Map<string, Draft>())
+  const generation = useSession().value!.generation
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const online = ref(true)
   const revision = ref(0)
@@ -68,7 +69,7 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
     try {
       if (dirty) {
         const { busy: _busy, error: _error, localError: _local, ...saved } = draft
-        localStorage.setItem(key, JSON.stringify(saved))
+        localStorage.setItem(key, JSON.stringify({ ...saved, generation }))
       }
       else localStorage.removeItem(key)
       draft.localError = false
@@ -235,9 +236,10 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
       for (let index = 0; index < localStorage.length; index++) {
         const key = localStorage.key(index)
         if (!key?.startsWith(options.storagePrefix)) continue
-        let saved: SavedDraft | undefined
+        let saved: (SavedDraft & { generation?: string }) | undefined
         try { saved = JSON.parse(localStorage.getItem(key)!) as SavedDraft }
         catch { continue }
+        if ((saved?.generation ?? 'initial') !== generation) continue
         if (saved?.key && saved.editId && saved.values && saved.base && key === options.storagePrefix + saved.key) register(saved)
       }
     }

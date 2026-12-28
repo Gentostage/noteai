@@ -3,7 +3,7 @@ import type { QueryField } from '../../../shared/query'
 import type { EventTable } from '../obligation-query'
 import type { Tx } from '../../db'
 import { collections, fields, sections } from '../../db/schema'
-import { getCollection, getField, getRelation, listFields } from '../catalog'
+import { getCollection, getField, getRelation, listFields, type CatalogLookup } from '../catalog'
 import { EngineError } from '../errors'
 import { column, currencyColumn, relationTable, table } from '../names'
 
@@ -53,7 +53,7 @@ export class QuerySource {
   private readonly linked = new Map<string, RowSource>()
 
   constructor(private readonly tx: Tx, private readonly base: Collection, private readonly computed?: ComputedSources,
-    private readonly movements = false) {
+    private readonly movements = false, private readonly catalog?: CatalogLookup) {
     this.collections.set(base.id, base)
   }
 
@@ -68,7 +68,7 @@ export class QuerySource {
   private async collection(collectionId: string) {
     let collection = this.collections.get(collectionId) ?? this.computed?.get(collectionId)?.meta
     if (!collection) {
-      collection = await getCollection(this.tx, collectionId)
+      collection = this.catalog?.collection(collectionId) ?? await getCollection(this.tx, collectionId)
       this.collections.set(collectionId, collection)
     }
     return collection
@@ -78,7 +78,7 @@ export class QuerySource {
     let fields = this.fieldLists.get(collectionId) ?? this.computed?.get(collectionId)?.fields
     if (!fields) {
       await this.collection(collectionId)
-      fields = new Map((await listFields(this.tx, collectionId)).map((field) => [field.id, field]))
+      fields = this.catalog?.fields(collectionId) ?? new Map((await listFields(this.tx, collectionId)).map((field) => [field.id, field]))
       this.fieldLists.set(collectionId, fields)
     }
 
@@ -97,7 +97,7 @@ export class QuerySource {
     const path = from.path + '/' + via
     const cached = this.linked.get(path)
     if (cached && (formula || !cached.ambiguous)) return cached
-    const link = formula ? await getField(this.tx, via) : await this.field(from.collectionId, via)
+    const link = formula ? this.catalog?.field(via) ?? await getField(this.tx, via) : await this.field(from.collectionId, via)
     if (link.type !== 'link' || !link.targetCollectionId) {
       throw new EngineError('VALIDATION', 'Переход возможен только по полю-ссылке', { fieldId: via })
     }
@@ -181,7 +181,7 @@ export class QuerySource {
     const { titleFieldId } = await this.collection(collectionId)
     if (!titleFieldId) return null
     if (!labelOnly || this.computed?.has(collectionId)) return this.field(collectionId, titleFieldId)
-    const field = await getField(this.tx, titleFieldId)
+    const field = this.catalog?.field(titleFieldId) ?? await getField(this.tx, titleFieldId)
     if (field.collectionId !== collectionId) {
       throw new EngineError('NOT_FOUND', 'Поле названия недоступно в выбранной коллекции.', { collectionId, fieldId: titleFieldId })
     }
@@ -190,7 +190,7 @@ export class QuerySource {
 
   async relatedCount(link: { linkFieldId: string } | { relationId: string }): Promise<SQL> {
     if ('linkFieldId' in link) {
-      const field = await getField(this.tx, link.linkFieldId)
+      const field = this.catalog?.field(link.linkFieldId) ?? await getField(this.tx, link.linkFieldId)
       if (field.type !== 'link' || field.targetCollectionId !== this.base.id) {
         throw new EngineError('VALIDATION', 'Поле должно ссылаться на коллекцию запроса', { fieldId: field.id })
       }
@@ -201,7 +201,7 @@ export class QuerySource {
       )`
     }
 
-    const relation = await getRelation(this.tx, link.relationId)
+    const relation = this.catalog?.relation(link.relationId) ?? await getRelation(this.tx, link.relationId)
     const outgoing = relation.sourceCollectionId === this.base.id
     if (!outgoing && relation.targetCollectionId !== this.base.id) {
       throw new EngineError('VALIDATION', 'Связь должна включать коллекцию запроса', { relationId: relation.id })

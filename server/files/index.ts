@@ -24,7 +24,7 @@ export async function resolveFiles(tx: Tx | ReturnType<typeof db>, names: string
   return tx.select(info).from(files).where(sql`lower(${files.name}) = any(${sql.param(keys)}::text[])`)
 }
 
-function safeName(original: string, number: number) {
+export function safeName(original: string, number: number) {
   const leaf = original.normalize('NFC').split(/[/\\]/).at(-1)!
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}[\]|:*?"<>]/gu, '_')
     .trim().replace(/^[. ]+|[. ]+$/g, '')

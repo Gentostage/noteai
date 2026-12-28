@@ -13,7 +13,7 @@ export function eventStreams(pool: Pool, chat: Chat) {
     }
   }
 
-  function connect(event: H3Event, tokenHash: string | null) {
+  function connect(event: H3Event, tokenHash: string | null, generation: string) {
     if (closed) throw new HttpError(503, 'BUSY', 'Сервер завершает работу.')
     const { res } = event.node
     if (res.destroyed) return
@@ -23,7 +23,7 @@ export function eventStreams(pool: Pool, chat: Chat) {
       'x-accel-buffering': 'no',
     })
     clients.set(event, tokenHash)
-    res.write('event: ready\ndata: {}\n\n')
+    res.write(`event: ready\ndata: ${JSON.stringify(generation === 'initial' ? {} : { generation })}\n\n`)
     const unsubscribe = chat.subscribe((update) => {
       if (res.writableEnded) return
       if (res.writableLength > 256 * 1024) return res.end()
@@ -45,9 +45,15 @@ export function eventStreams(pool: Pool, chat: Chat) {
       })
     })
   }
+  function restored(generation: string, windowId?: string) {
+    for (const event of clients.keys()) {
+      const { res } = event.node
+      if (!res.writableEnded) res.write(`event: restored\ndata: ${JSON.stringify({ generation, windowId })}\n\n`)
+    }
+  }
   function close() {
     closed = true
     disconnect()
   }
-  return { connect, disconnect, close }
+  return { connect, disconnect, close, restored }
 }

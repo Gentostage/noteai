@@ -1,0 +1,77 @@
+import { randomUUID } from 'node:crypto'
+import { getTableColumns, getTableName } from 'drizzle-orm'
+import { readMigrationFiles } from 'drizzle-orm/migrator'
+import type { PgTable } from 'drizzle-orm/pg-core'
+import { expect, it } from 'vitest'
+import * as app from '../server/db/schema'
+import { rows, type Kind } from '../server/restore/format'
+import { currentGeneration } from '../server/restore/backups'
+import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
+
+it('для каждой таблицы и каждого столбца живой схемы есть решение о восстановлении', () =>
+  withTemporaryDatabase(async (pool) => {
+    const expected: Record<string, string[]> = {}
+    function saved(table: PgTable, name: Kind, special: string[] = []) {
+      const fields = getTableColumns(table)
+      expected[getTableName(table)] = [
+        ...Object.keys(rows[name].shape).flatMap(key => fields[key] ? [fields[key].name] : []),
+        ...special,
+      ].sort()
+    }
+    saved(app.sections, 'sections')
+    saved(app.collections, 'collections')
+    saved(app.fields, 'fields')
+    saved(app.options, 'options')
+    saved(app.relations, 'relations')
+    saved(app.goals, 'goals', ['archived'])
+    saved(app.goalTargets, 'goalTargets')
+    saved(app.widgets, 'widgets', ['archived', 'dismissed']) // Отдельное решение по dismissedOverviews.
+    saved(app.widgetTemplates, 'widgetTemplates', ['archived'])
+    saved(app.rules, 'memory', ['archived'])
+    saved(app.entries, 'entries', ['archived', 'cleared_at'])
+    saved(app.entryLinks, 'entryLinks')
+    saved(app.entryReminders, 'reminders', ['reminder_version']) // Из записи.
+    saved(app.chats, 'chats')
+    saved(app.messages, 'messages', ['client_id', 'steps']) // Новые квитанции, пустые шаги.
+    saved(app.messageFiles, 'messageFiles')
+    saved(app.files, 'files', ['client_id'])
+    saved(app.sidebarGroups, 'sidebarGroups', ['client_id'])
+    saved(app.photoPlans, 'photoPlans', ['schema_version', 'commands', 'fingerprint']) // Только ожидающие согласия.
+    saved(app.ruleSuggestions, 'ruleSuggestions')
+    saved(app.proposalDeliveries, 'forwardedMessages')
+    const special = {
+      catalog_state: 'id version', // У существующей строки меняется только версия.
+      // Доступ и локальные копии сохраняем в базе назначения.
+      credentials: 'id password_hash attempts window_start',
+      sessions: 'token_hash expires_at revoked_at',
+      restorations: 'id created_at',
+      // Нет в экспорте. Удаляем вместе с прежними данными.
+      journal: 'group_id position kind parent_id before after',
+      change_groups: 'id client_id position message_id source schema_version refs undo_of created_at',
+      note_edit_requests: 'client_id edit_id group_id version',
+      legacy_note_folders: 'note_id folder_id',
+      model_requests: 'id message_id model started_at duration_ms outcome input cached written written_30m written_12h output reasoning pricing cost',
+      transcriptions: 'id draft_id section_id chat_id message_id model started_at audio_ms outcome cost',
+    }
+    for (const [table, list] of Object.entries(special)) expected[table] = list.split(' ').sort()
+    const { rows: columns } = await pool.query<{ name: string, names: string[] }>(`
+      select table_name as name, array_agg(column_name::text) as names
+      from information_schema.columns where table_schema = 'app' group by table_name`)
+    expect(Object.fromEntries(columns.map(row => [row.name, row.names.sort()]))).toEqual(expected)
+  }))
+
+it('обновление 0023 сохраняет исходные данные, не создавая ложного сигнала о восстановлении', async () => {
+  const instance = temporaryDatabase()
+  const { pool } = instance
+  try {
+    await instance.create()
+    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' })
+    for (const migration of migrations.slice(0, 24)) await pool.query(migration.sql.join('\n'))
+    const id = randomUUID()
+    await pool.query("insert into app.entries (id, area, title, version) values ($1, 'notes', 'Матрица', 4)", [id])
+    for (const migration of migrations.slice(24)) await pool.query(migration.sql.join('\n'))
+    expect(await currentGeneration(pool)).toBe('initial')
+    expect((await pool.query('select id,title,version from app.entries')).rows).toEqual([{ id, title: 'Матрица', version: 4 }])
+  }
+  finally { await instance.close() }
+})

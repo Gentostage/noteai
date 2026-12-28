@@ -87,12 +87,13 @@ function rejectBounds(parent: Node, children: Node[], timeZone: string, shorteni
 
 // Финальное состояние после всех команд группы, в том числе после обратного хода.
 // Старое несовпадение дат не препятствует правке текста или перестановке соседей.
-export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string) {
+export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', timeZone: string) {
+  const all = changes === 'archive'
   const roots = new Set<string>()
   const relocated = new Set<string>()
   const resized = new Set<string>()
   const shortened = new Set<string>()
-  for (const { kind, before, after } of changes) {
+  for (const { kind, before, after } of all ? [] : changes) {
     if (kind !== 'entry' || !('body' in after) || (before && !('body' in before))) continue
     const location = !before || before.parentId !== after.parentId || before.area !== after.area || before.archived !== after.archived
     const time = !before || newBounds(before, after)
@@ -105,13 +106,13 @@ export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string
       if (now.end - now.start < was.end - was.start) shortened.add(after.id)
     }
   }
-  if (!roots.size) return
+  if (!all && !roots.size) return
   const rows = await tx.select({
     id: entries.id, area: entries.area, folder: entries.folder, parentId: entries.parentId,
     version: entries.version, labelSectionId: entries.labelSectionId,
     startDate: entries.startDate, endDate: entries.endDate, startAt: entries.startAt, endAt: entries.endAt,
     expiresAt: entries.expiresAt, title: sql<string>`coalesce(nullif(${entries.title}, ''), left(${entries.body}, 80))`,
-  }).from(entries).where(and(eq(entries.archived, false), sql`${entries.id} in (
+  }).from(entries).where(and(eq(entries.archived, false), all ? undefined : sql`${entries.id} in (
     with recursive affected(id) as (
       select unnest(${sql.param([...roots])}::uuid[])
       union

@@ -7,6 +7,8 @@ import { journalPage } from '../assistant/feed'
 import { decideRuleSuggestion } from '../assistant/rule-suggestions'
 import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
+import { beginRequest } from '../db/maintenance'
+import { currentGeneration } from '../restore/backups'
 import {
   applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
   findEntryLinks, savedEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readNotebookTree, readOverview, removeChart,
@@ -25,6 +27,7 @@ import { HttpError } from './errors'
 import { eventStreams } from './events'
 import { exportRoutes } from './export'
 import { fileRoutes } from './files'
+import { restoreRoutes } from './restore'
 import { transcriptionRoute } from './transcription'
 
 const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
@@ -85,10 +88,16 @@ function failure(event: H3Event, error: unknown) {
 
 export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = 'RUB', transcriber?: Transcriber) {
   const streams = eventStreams(pool, chat)
-  const home = homeReader(pool, timeZone)
+  let home = homeReader(pool, timeZone)
   const files = fileRoutes(pool)
   const transcribe = transcriptionRoute(pool, transcriber ?? openAITranscriber({}))
   const exports = exportRoutes(pool, timeZone, currency)
+  let generation: string | undefined
+  const restore = restoreRoutes({ pool, timeZone, currency }, exports.active, (id, windowId) => {
+    generation = id
+    home = homeReader(pool, timeZone)
+    streams.restored(id, windowId)
+  })
 
   const guard = defineEventHandler(async (event) => {
     setResponseHeader(event, 'Cache-Control', 'no-store')
@@ -150,6 +159,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
   }
 
   const handler = defineEventHandler(async (event) => {
+    let release: (() => void) | undefined
     try {
       const path = route(event)
       if (path === 'GET /api/health') {
@@ -162,6 +172,19 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       if (!session) throw new HttpError(401, 'UNAUTHORIZED', 'Требуется вход.')
       const windowId = getHeader(event, 'X-NoteAI-Window')
       if (windowId && !z.uuid().safeParse(windowId).success) throw new HttpError(400, 'VALIDATION', 'Некорректный идентификатор окна.')
+      if (!generation) {
+        const latest = await currentGeneration(pool)
+        generation ??= latest
+      }
+      const expected = getHeader(event, 'X-NoteAI-Generation')
+      if (event.method !== 'GET' && (expected || windowId) && (expected ?? 'initial') !== generation) {
+        setResponseHeader(event, 'X-NoteAI-Generation', generation)
+        throw new HttpError(409, 'RESTORED', 'Данные заменены. Обновите страницу.')
+      }
+      if (path === 'GET /api/restore' || path.startsWith('POST /api/restore/')) {
+        return await restore.handle(event, path, session.tokenHash, windowId)
+      }
+      if (event.method !== 'GET' && path !== 'POST /api/auth/logout') release = beginRequest(pool)
       if (path === 'POST /api/export') {
         parse(z.strictObject({}), await readJson(event, 1))
         return await exports.prepare(event, session.tokenHash)
@@ -174,7 +197,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       }
       switch (path) {
         case 'GET /api/auth/session': return {
-          expiresAt: session.expiresAt, timeZone, currency, ...(session.tokenHash === null && { localAccess: true }),
+          expiresAt: session.expiresAt, timeZone, currency, generation, ...(session.tokenHash === null && { localAccess: true }),
         }
         case 'POST /api/auth/logout':
           await logout(pool, event, session.tokenHash)
@@ -228,7 +251,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           setResponseStatus(event, message.status === 'processing' ? 202 : 200)
           return message
         }
-        case 'GET /api/events': return await streams.connect(event, session.tokenHash)
+        case 'GET /api/events': return await streams.connect(event, session.tokenHash, generation)
         case 'GET /api/home': return await home()
         case 'GET /api/catalog': return await describeCatalog({ pool })
         case 'POST /api/query': return await runQuery(await readJson(event), { pool, timeZone })
@@ -259,10 +282,12 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       if (event.node.res.headersSent || event.node.res.destroyed) return
       return failure(event, error)
     }
+    finally { release?.() }
   })
   function close() {
     streams.close()
     exports.close()
+    restore.close()
   }
   return { guard, handler, disconnect: streams.disconnect, close }
 }

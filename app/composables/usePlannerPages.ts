@@ -15,12 +15,12 @@ type Page = {
 }
 type Overlay = 'sidebar' | 'chat' | 'archive'
 type Address = Page & { tab: string, plannerTab: string, day: string, overlay?: Overlay }
-const historyKey = 'noteaiPage'
 export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undefined>> = Symbol('beforeLeavingEntry')
 
 // Панель и полноэкранный чат занимают один шаг. Выбор в панели заменяет этот шаг,
 // поэтому «Назад» ведёт на исходный экран. Тексты и черновики в history не попадают.
 export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: Ref<string>) {
+  const historyKey = 'noteaiPage:' + useSession().value!.generation
   const page = shallowRef<Page>({ sectionId: null })
   const overlay = ref<Overlay>()
   const sectionId = computed(() => page.value.sectionId)

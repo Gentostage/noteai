@@ -7,7 +7,9 @@ import { cleanImage, PhotoFormatError } from './image'
 
 export class FileTooLarge extends Error {}
 
-export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/files') {
+export const filesDirectory = () => resolve(process.env.NOTEAI_FILES_DIR || '.data/files')
+
+export function localFiles(directory = filesDirectory()) {
   const root = resolve(directory)
   // ID генерируется сервером. Имя из запроса никогда не участвует в пути.
   function path(id: string) {
@@ -16,6 +18,7 @@ export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/fi
   }
 
   return {
+    path,
     async write(id: string, source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false) {
       const file = path(id)
       const temp = file + '.part'
