@@ -86,7 +86,7 @@ function format(state: EditorState, focused: boolean) {
       }
       switch (name) {
         case 'Table':
-          if (!editing) {
+          if (!editing && !doc.sliceString(from, to).includes('![[')) {
             ranges.push(Decoration.replace({ block: true, widget: new TablePreview(part.node, doc, state.field(linkIndex)) }).range(from, to))
           }
           else {

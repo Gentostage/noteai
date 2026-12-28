@@ -60,9 +60,11 @@ let proposedMove: EntryCommand | undefined
 const { send, pending } = useEntryAction(() => emit('changed'))
 const dirty = computed(() => !!draft.value && entryDirty(draft.value))
 const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
-const manageable = computed(() => !!draft.value?.id && !draft.value.busy && !pending.value && !dirty.value)
+const uploading = ref(false)
+const manageable = computed(() => !!draft.value?.id && !draft.value.busy && !pending.value && !dirty.value && !uploading.value)
 const values = computed(() => draft.value?.values)
 const richText = computed(() => !values.value?.checkedLines)
+const attachable = computed(() => draft.value && !draft.value.expiresAt && !draft.value.conflict && richText.value && !pending.value)
 const showStatus = computed(() => dirty.value || validation.value || draft.value?.error || draft.value?.busy)
 const label = computed(() => props.sections.find(section => section.id === draft.value?.labelSectionId)?.name)
 const clock = computed(() => calendarTime(props.timeZone))
@@ -413,6 +415,9 @@ const menu = computed<DropdownMenuItem[][]>(() => {
   <main
     ref="editor" class="flex min-h-0 min-w-0 flex-col bg-default pb-[env(safe-area-inset-bottom)] outline-none"
     :aria-label="notebook ? 'Заметка' : 'Запись ежедневника'" tabindex="-1"
+    @paste.capture="attachable && markdown?.paste($event)"
+    @dragover.capture="attachable && markdown?.drag($event)" @dragleave.capture="attachable && markdown?.drag($event)"
+    @drop.capture="attachable && markdown?.drag($event)"
   >
     <Teleport to="#page-actions">
       <UButton
@@ -431,6 +436,11 @@ const menu = computed<DropdownMenuItem[][]>(() => {
       <DocumentStatus
         v-if="draft" :draft="draft" :dirty="dirty" :validation="validation" :online="store.online.value"
         :class="showStatus ? 'flex-1' : 'sr-only'" status-test-id="entry-save-status" @retry="retry"
+      />
+      <UButton
+        v-if="attachable" aria-label="Добавить картинку или файл" title="Добавить картинку или файл"
+        icon="i-lucide-paperclip" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center"
+        @pointerdown.prevent @click="markdown?.pickFiles()"
       />
       <UDropdownMenu v-if="draft && !draft.conflict && (!notebook || draft.id)" :items="menu" :content="{ align: 'end' }">
         <UButton aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center" />
@@ -477,6 +487,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
             <LazyNotebookEditor
               v-if="richText" ref="markdown" :text="values.body" :autofocus="!!target.title"
               :label="notebook ? 'Текст заметки' : 'Текст записи'" :links="links" :chosen="values.links"
+              :files="detail?.files" :quick="!!draft.expiresAt" @uploading="uploading = $event"
               @edit="edit" @follow="follow"
             />
             <DocumentText v-else ref="textBox" label="Текст записи" :text="values.body" phones @edit="edit({ body: $event })">

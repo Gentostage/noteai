@@ -145,7 +145,7 @@ function option(title: string, item?: EntrySuggestion): Completion {
 
 async function completeLink(ctx: CompletionContext) {
   const found = ctx.matchBefore(/\[\[[^[\]\n|]*/)
-  if (!found || found.text.length > 302) return null
+  if (!found || found.text.length > 302 || (found.from && ctx.state.doc.sliceString(found.from - 1, found.from) === '!')) return null
   const { state } = ctx
   for (let node = syntaxTree(state).resolveInner(found.from, 1);; node = node.parent) {
     if (['Escape', 'InlineCode', 'FencedCode', 'CodeBlock', 'Image'].includes(node.name)) return null

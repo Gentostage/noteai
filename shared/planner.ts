@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { FileInfo } from './files'
 
 export const entryAreas = ['planner', 'notes'] as const
 export type EntryArea = typeof entryAreas[number]
@@ -43,6 +44,7 @@ export type EntrySuggestions = { items: EntrySuggestion[], more: boolean }
 export type EntryBacklink = { id: string, title: string, area: EntryArea, excerpt: string }
 export type EntryDetail = {
   entry: EntryItem
+  files: FileInfo[]
   path: { id: string, title: string }[]
   children: EntryPreview[]
   links: EntryLink[]

@@ -1,0 +1,56 @@
+import { randomUUID } from 'node:crypto'
+import { eq, sql } from 'drizzle-orm'
+import type { Pool } from 'pg'
+import { fileKey, maxFileName, type FileInfo } from '../../shared/files'
+import { db, type Tx } from '../db'
+import { files } from '../db/schema'
+import type { localFiles } from './storage'
+
+const info = { id: files.id, name: files.name, type: files.type, size: files.size, width: files.width, height: files.height }
+
+export function fileInfo(tx: Tx | ReturnType<typeof db>, id: string) {
+  return tx.select(info).from(files).where(eq(files.id, id)).then(rows => rows[0])
+}
+
+export async function resolveFiles(tx: Tx | ReturnType<typeof db>, names: string[]): Promise<FileInfo[]> {
+  const keys = [...new Set(names.map(fileKey))]
+  if (!keys.length) return []
+  return tx.select(info).from(files).where(sql`lower(${files.name}) = any(${sql.param(keys)}::text[])`)
+}
+
+function safeName(original: string, number: number) {
+  const leaf = original.normalize('NFC').split(/[/\\]/).at(-1)!
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}[\]|:*?"<>]/gu, '_')
+    .trim().replace(/^[. ]+|[. ]+$/g, '')
+  const extension = /\.[\p{L}\p{N}_+-]{1,32}$/u.exec(leaf)?.[0]
+  const base = (extension ? leaf.slice(0, -extension.length).trimEnd() : leaf) || 'Файл'
+  const suffix = (number > 1 ? ' ' + number : '') + (extension ?? '.bin')
+  return Array.from(base).slice(0, maxFileName - suffix.length).join('').trimEnd() + suffix
+}
+
+export async function saveFile(pool: Pool, store: ReturnType<typeof localFiles>, clientId: string, original: string,
+  source: AsyncIterable<Buffer>, signal: AbortSignal): Promise<FileInfo> {
+  const id = randomUUID()
+  const data = await store.write(id, source, signal)
+  // Общая блокировка планов здесь не нужна. Одновременные загрузки разрешают
+  // конфликт по уникальным индексам имени и квитанции уже после записи файла.
+  let saved = false
+  try {
+    const receipt = await db(pool).transaction(async (tx) => {
+      for (let n = 1; ; n++) {
+        signal.throwIfAborted()
+        const [inserted] = await tx.insert(files).values({ ...data, id, clientId, name: safeName(original, n) })
+          .onConflictDoNothing().returning(info)
+        signal.throwIfAborted()
+        if (inserted) return inserted
+        const [prior] = await tx.select(info).from(files).where(eq(files.clientId, clientId))
+        if (prior) return prior
+      }
+    })
+    saved = receipt.id === id
+    return receipt
+  }
+  finally {
+    if (!saved) await store.remove(id)
+  }
+}

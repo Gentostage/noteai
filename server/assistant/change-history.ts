@@ -1,5 +1,6 @@
 import { and, desc, eq, lte, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
+import { entryPreview } from '../../shared/entry-links'
 import { entryTitle } from '../../shared/planner'
 import { db } from '../db'
 import { changeGroups, journal, type Change, type Snapshot } from '../db/schema'
@@ -85,7 +86,7 @@ export async function changeHistory(pool: Pool, rows: Entry[]) {
       const snapshot = lookup(id)?.after
       if (snapshot && 'name' in snapshot) return snapshot.name
       if (snapshot && 'expiresAt' in snapshot) {
-        return snapshot.clearedAt ? 'Быстрая заметка' : entryTitle({ title: snapshot.title, preview: snapshot.body.slice(0, 240) })
+        return snapshot.clearedAt ? 'Быстрая заметка' : entryTitle({ title: snapshot.title, preview: entryPreview(snapshot.body.slice(0, 520)) })
       }
     }
     return { lookup, field, name }

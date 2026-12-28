@@ -3,9 +3,11 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
+import { entryFileTokens, entryPreview } from '../../shared/entry-links'
 import { entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview, type NotebookTree } from '../../shared/planner'
 import { withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
+import { resolveFiles } from '../files'
 import { EngineError, parse } from './errors'
 import { entryRelations } from './entry-links'
 import { chatAccess, scopeViolation } from './scope'
@@ -27,7 +29,7 @@ function instant(t: AnyPgColumn) {
 export const entryPreviewColumns = {
   area: entries.area, folder: entries.folder, updatedAt: entries.updatedAt,
   id: entries.id, parentId: entries.parentId, position: entries.position,
-  title: entries.title, preview: sql<string>`left(${entries.body}, 180)`,
+  title: entries.title, preview: sql<string>`left(${entries.body}, 520)`.mapWith(entryPreview),
   labelSectionId: entries.labelSectionId, done: entries.done,
   startDate: entries.startDate, endDate: entries.endDate,
   startAt: instant(entries.startAt), endAt: instant(entries.endAt),
@@ -150,6 +152,8 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
       .where(and(eq(entries.parentId, entryId), access?.entryFilter(), activeEntry(entries, at)))
       .orderBy(...entry.folder ? notebookOrder : [entries.position, entries.id]) : []
     const related = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
-    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, ...related }
+    const files = scope || entry.folder || entry.expiresAt || entry.checkedLines
+      ? [] : await resolveFiles(tx, entryFileTokens(entry.body).map(token => token.name))
+    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, files, ...related }
   }, 'read')
 }

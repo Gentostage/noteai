@@ -290,6 +290,39 @@ it('изолирует поиск и явные цели в чате польз�
   expect(await readEntry(sourceId, context())).toEqual(before)
 })
 
+it.each(['notes', 'planner'] as const)('правка из чата %s сохраняет вложения и соседние ссылки', async (area) => {
+  const scope = area === 'notes' ? notes : planner
+  const target = area === 'notes' ? 'Пробный исходник' : 'Пробный оригинал'
+  const body = `Вид слева\r\n![[Разворот.png]] [[${target}]]\r\n![[Разворот.png]]`
+  const { refs } = await changeEntries([
+    { op: 'create', area, ref: 'target', title: target },
+    { op: 'create', area, ref: 'source', title: 'Обложка', body },
+  ], context())
+  const id = refs.source!
+  const title = 'Вид справа'
+  await changeEntries([{ op: 'update', id, expectedVersion: 1, append: 'Детали' }], context(scope))
+  await changeEntries([{ op: 'update', id, expectedVersion: 2, replace: { from: 'Вид слева', to: title } }], context(scope))
+  const result = await readEntry(id, context())
+  const expected = body.replace('Вид слева', title) + '\r\nДетали'
+  expect(result.entry.body).toBe(expected)
+  expect(result.links).toMatchObject([{ targetId: refs.target, at: expected.replaceAll('\r\n', '\n').indexOf(`[[${target}]]`) }])
+  expect(result.entry.preview).toContain(`Разворот.png [[${target}]]`)
+  expect(result.entry.preview).not.toContain('![[')
+  expect(result.files).toEqual([])
+  expect((await readEntry(refs.target!, context())).backlinks).toMatchObject([{ id, excerpt: `Разворот.png ${target}` }])
+
+  const update = { op: 'update', id, expectedVersion: 3 } as const
+  await expect(changeEntries([{ ...update, replace: { from: 'Разворот.png]] [[', to: 'Другой.png]] [[' } }], context(scope)))
+    .rejects.toMatchObject({ code: 'VALIDATION' })
+  await expect(changeEntries([{ ...update, body: '![[Разворот.png]]' }], context(scope)))
+    .rejects.toMatchObject({ code: 'VALIDATION' })
+  expect(await readEntry(id, context())).toEqual(result)
+  if (area === 'planner') {
+    await changeEntries([{ ...update, body: expected + '!' }], context(scope))
+    expect((await readEntry(id, context())).entry.body).toBe(expected + '!')
+  }
+})
+
 it('подсказывает до 20 заголовков в списке из 2 000 записей и не ищет по их тексту', async () => {
   const title = 'Архивный трафарет'
   const body = 'Исключительно в тексте: след пастели'

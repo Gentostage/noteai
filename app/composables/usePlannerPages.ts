@@ -16,6 +16,7 @@ type Page = {
 type Overlay = 'sidebar' | 'chat' | 'archive'
 type Address = Page & { tab: string, plannerTab: string, day: string, overlay?: Overlay }
 const historyKey = 'noteaiPage'
+export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undefined>> = Symbol('beforeLeavingEntry')
 
 // Панель и полноэкранный чат занимают один шаг. Выбор в панели заменяет этот шаг,
 // поэтому «Назад» ведёт на исходный экран. Тексты и черновики в history не попадают.
@@ -25,6 +26,12 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   const sectionId = computed(() => page.value.sectionId)
   const memory = computed(() => page.value.memory)
   const entry = computed(() => page.value.entry)
+  const leaveGuard = shallowRef<() => boolean>()
+  provide(beforeLeavingEntry, leaveGuard)
+
+  function canLeave(next: Page) {
+    return next.entry?.key === entry.value?.key || !leaveGuard.value || leaveGuard.value()
+  }
 
   function save(replace = true) {
     const address: Address = { ...page.value, tab: tab.value, plannerTab: plannerTab.value, day: day.value, overlay: overlay.value }
@@ -34,6 +41,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   }
 
   function go(next: Page, replace = !!overlay.value) {
+    if (!canLeave(next)) return
     if (next.sectionId !== sectionId.value) tab.value = 'overview'
     page.value = next
     overlay.value = undefined
@@ -55,6 +63,10 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   function onPop(event: PopStateEvent) {
     const next: Address | undefined = event.state?.[historyKey]
     if (!next) return
+    if (!canLeave(next)) {
+      save(false)
+      return
+    }
     const child = entry.value?.target
     if (next.entry && child?.parentId && next.entry.target.id === child.parentId) {
       next.entry.target.focusChildId = child.id

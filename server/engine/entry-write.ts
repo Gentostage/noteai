@@ -1,4 +1,5 @@
 import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { entryFileTokens } from '../../shared/entry-links'
 import { entryCheckedLines, entryLines, type EntryArea, type EntryCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
@@ -18,6 +19,17 @@ type Content = Extract<EntryCommand, { op: 'create' | 'update' }>
 
 function invalid(message: string): never {
   throw new EngineError('VALIDATION', message)
+}
+
+function checkAttachments(before: string, after: string) {
+  if (!before.includes('![[')) return
+  const available = new Map<string, number>()
+  for (const { name } of entryFileTokens(after)) available.set(name, (available.get(name) ?? 0) + 1)
+  for (const { name } of entryFileTokens(before)) {
+    const count = available.get(name)
+    if (!count) invalid('Сохраните вложения ![[…]] без изменений. Убрать файл можно в самой записи.')
+    available.set(name, count - 1)
+  }
 }
 
 async function current(tx: Tx, id: string, access?: ChatAccess) {
@@ -269,6 +281,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       const timing = entryPeriod(cmd, before, timeZone)
       shift = timing.shift
       patch = { ...values(data, before), ...timing.period, labelSectionId: label }
+      if (access && patch.body !== undefined) checkAttachments(before.body, patch.body)
     }
     if (cmd.op === 'mark') patch.done = cmd.done
     if (cmd.op === 'delete') patch.archived = true

@@ -1,0 +1,74 @@
+import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { maxFileSize } from '../../shared/files'
+import { cleanImage } from './image'
+
+export class FileTooLarge extends Error {}
+
+export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/files') {
+  const root = resolve(directory)
+  // ID генерируется сервером. Имя из запроса никогда не участвует в пути.
+  function path(id: string) {
+    if (!/^[\da-f-]{36}$/.test(id)) throw new Error('Неверный ID файла.')
+    return join(root, id)
+  }
+
+  return {
+    async write(id: string, source: AsyncIterable<Buffer>, signal: AbortSignal) {
+      const file = path(id)
+      const temp = file + '.part'
+      const hash = createHash('sha256')
+      const head = Buffer.alloc(16)
+      let size = 0
+      async function* chunks() {
+        for await (const chunk of source) {
+          signal.throwIfAborted()
+          if (size + chunk.length > maxFileSize) throw new FileTooLarge()
+          if (size < head.length) chunk.copy(head, size)
+          size += chunk.length
+          hash.update(chunk)
+          yield chunk
+        }
+      }
+
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      try {
+        await writeFile(temp, chunks(), { flag: 'wx', mode: 0o600, signal })
+        signal.throwIfAborted()
+        let type = /^%PDF-(?:1\.[0-7]|2\.0)[\r\n]/.test(head.toString('latin1')) ? 'application/pdf' : 'application/octet-stream'
+        let width: number | null = null
+        let height: number | null = null
+        let sha256 = hash.digest('hex')
+        // Только возможные изображения после проверки размера нуждаются в разборе контейнера.
+        const magic = head.toString('latin1')
+        if (/^(?:\xff\xd8|\x89PNG|GIF8|RIFF)|^.{4}ftyp/s.test(magic)) {
+          const image = cleanImage(await readFile(temp, { signal }))
+          if (image) {
+            type = image.type
+            width = image.width
+            height = image.height
+            size = image.data.length
+            if (size > maxFileSize) throw new FileTooLarge()
+            const cleaned = createHash('sha256').update(image.data).digest('hex')
+            if (sha256 !== cleaned) await writeFile(temp, image.data, { signal })
+            sha256 = cleaned
+          }
+        }
+        signal.throwIfAborted()
+        await rename(temp, file)
+        return { type, width, height, size, sha256 }
+      }
+      catch (error) {
+        await rm(temp, { force: true })
+        throw error
+      }
+    },
+    async read(id: string) {
+      const handle = await open(path(id), constants.O_RDONLY | constants.O_NOFOLLOW)
+      return handle.createReadStream()
+    },
+    remove: (id: string) => rm(path(id), { force: true }),
+  }
+}

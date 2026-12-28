@@ -22,6 +22,7 @@ import type { DataChange } from '../../shared/live'
 import { readJson } from './body'
 import { HttpError } from './errors'
 import { eventStreams } from './events'
+import { fileRoutes } from './files'
 
 const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
 const plan = mutation.extend({ commands: planSchema })
@@ -82,6 +83,7 @@ function failure(event: H3Event, error: unknown) {
 export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = 'RUB') {
   const streams = eventStreams(pool, chat)
   const home = homeReader(pool, timeZone)
+  const files = fileRoutes(pool)
 
   const guard = defineEventHandler(async (event) => {
     setResponseHeader(event, 'Cache-Control', 'no-store')
@@ -154,6 +156,9 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       if (!session) throw new HttpError(401, 'UNAUTHORIZED', 'Требуется вход.')
       const windowId = getHeader(event, 'X-NoteAI-Window')
       if (windowId && !z.uuid().safeParse(windowId).success) throw new HttpError(400, 'VALIDATION', 'Некорректный идентификатор окна.')
+      if (path === 'POST /api/files' || path === 'POST /api/files/resolve' || path.startsWith('GET /api/files/')) {
+        return await files(event, path)
+      }
       switch (path) {
         case 'GET /api/auth/session': return {
           expiresAt: session.expiresAt, timeZone, currency, ...(session.tokenHash === null && { localAccess: true }),
@@ -234,6 +239,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       }
     }
     catch (error) {
+      if (event.node.res.headersSent || event.node.res.destroyed) return
       return failure(event, error)
     }
   })

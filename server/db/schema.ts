@@ -34,6 +34,23 @@ export const sidebarGroups = app.table('sidebar_groups', {
   clientId: text('client_id'),
 })
 
+export const files = app.table('files', {
+  id: uuid().primaryKey(),
+  clientId: text('client_id').notNull().unique(),
+  name: text().notNull(),
+  type: text().notNull(),
+  size: integer().notNull(),
+  width: integer(),
+  height: integer(),
+  sha256: text().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, t => [
+  uniqueIndex('files_name_ci').on(sql`lower(${t.name})`),
+  check('file_size', sql`${t.size} between 0 and 52428800`),
+  check('file_dimensions', sql`(${t.width} is null and ${t.height} is null) or
+    (${t.width} is not null and ${t.width} > 0 and ${t.height} is not null and ${t.height} > 0)`),
+])
+
 function namedObject() {
   return {
     id: uuid().primaryKey().defaultRandom(),

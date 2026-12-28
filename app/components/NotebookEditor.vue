@@ -2,18 +2,26 @@
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo } from '@codemirror/commands'
 import { Annotation, EditorState, Transaction, type ChangeSet } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
+import type { FileInfo } from '#shared/files'
 import type { EntryBinding, EntryLink, EntrySuggestions } from '#shared/planner'
 import { bindingsIn, editorLinks, linkIndex, refreshLinks, type FollowLink } from '~/utils/editor-links'
 import { editorChanges } from '~/utils/editor-changes'
 import { markdownDisplay } from '~/utils/editor-markdown'
+import { fileChange } from '~/utils/editor-files'
 
-const props = defineProps<{ text: string, label: string, autofocus?: boolean, links: EntryLink[], chosen?: EntryBinding[] }>()
-const emit = defineEmits<{ edit: [patch: { body: string, links: EntryBinding[] }], follow: [link: FollowLink] }>()
+const props = defineProps<{
+  text: string, label: string, autofocus?: boolean, links: EntryLink[], chosen?: EntryBinding[], files?: FileInfo[], quick?: boolean
+}>()
+const emit = defineEmits<{
+  edit: [patch: { body: string, links: EntryBinding[] }], follow: [link: FollowLink], uploading: [value: boolean]
+}>()
 const api = useNoteApi()
 const root = useTemplateRef('root')
 const active = ref(false)
 const fromServer = Annotation.define<boolean>()
 let view: EditorView | undefined
+const attachments = useEditorFiles(() => view, value => emit('uploading', value))
+const { viewer } = attachments
 let separator = /\r\n?|\n/.exec(props.text)?.[0] ?? '\n'
 
 const buttons = [
@@ -63,7 +71,7 @@ function continueList(view: EditorView) {
 
 function startEditing() { view?.focus() }
 function finish() { view?.contentDOM.blur() }
-defineExpose({ startEditing, finish })
+defineExpose({ startEditing, finish, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
 
 function chosenLinks() {
   const known = new Map(props.links.map(item => [item.targetId, item]))
@@ -79,6 +87,7 @@ function state() {
         find: (query, signal) => api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query }), { signal }),
       }, props.chosen?.length ? chosenLinks() : props.links),
       markdownDisplay, EditorView.lineWrapping, placeholder('Пишите здесь…'),
+      props.quick ? [] : attachments.extension,
       EditorView.contentAttributes.of({ 'aria-label': props.label, lang: 'ru', spellcheck: 'true' }),
       keymap.of([
         { key: 'Mod-Shift-z', run: redo, preventDefault: true },
@@ -88,6 +97,7 @@ function state() {
       ]),
       EditorView.updateListener.of((update) => {
         if (update.focusChanged) active.value = update.view.hasFocus
+        if (update.docChanged && !props.quick) attachments.changed()
         if (update.transactions.some(tr => !tr.annotation(fromServer)
           && (tr.docChanged || tr.startState.field(linkIndex) !== tr.state.field(linkIndex)))) emit('edit', {
           body: update.state.doc.sliceString(0, undefined, separator), links: bindingsIn(update.state),
@@ -122,19 +132,22 @@ function keepScroll(view: EditorView, changes: ChangeSet) {
 }
 
 onMounted(() => {
+  attachments.remember(props.files ?? [])
   view = new EditorView({ parent: root.value!, state: state() })
+  if (!props.quick) attachments.changed()
   if (props.autofocus) view.focus()
 })
-watch([() => props.text, () => props.links], ([text, links], [, oldLinks]) => {
+watch([() => props.text, () => props.links, () => props.files], ([text, links, files], [, oldLinks, oldFiles]) => {
   if (!view) return
   separator = /\r\n?|\n/.exec(text)?.[0] ?? separator
   const anchor = view.hasFocus ? view.state.selection.main.from : Math.floor((view.viewport.from + view.viewport.to) / 2)
   const changes = editorChanges(view.state.doc, text.replace(/\r\n?/g, '\n'), anchor)
-  if (changes.empty && links === oldLinks) return
+  if (changes.empty && links === oldLinks && files === oldFiles) return
+  if (files !== oldFiles) attachments.remember(files ?? [])
   const restoreScroll = changes.empty ? undefined : keepScroll(view, changes)
   view.dispatch({
     changes,
-    effects: refreshLinks.of(links === oldLinks ? chosenLinks() : links),
+    effects: [refreshLinks.of(links === oldLinks ? chosenLinks() : links), fileChange.of({})],
     annotations: [fromServer.of(true), Transaction.addToHistory.of(false), isolateHistory.of('full')],
   })
   restoreScroll?.()
@@ -144,6 +157,8 @@ onBeforeUnmount(() => view?.destroy())
 
 <template>
   <div ref="root" class="md-body" data-testid="notebook-editor" />
+  <input v-if="!quick" ref="attachmentPicker" hidden type="file" multiple @change="attachments.picked">
+  <AttachmentViewer v-if="viewer" v-model:index="viewer.index" :images="viewer.images" @close="viewer = undefined" />
   <Teleport defer to="#entry-toolbar">
     <div v-if="active" role="toolbar" aria-label="Оформление" class="flex justify-around border-t border-default bg-default min-[760px]:hidden">
       <UButton
@@ -169,6 +184,10 @@ onBeforeUnmount(() => view?.destroy())
   overflow-wrap: anywhere;
 }
 .md-body .cm-editor .cm-line { padding: 0; }
+.md-body .md-file-block { display: flow-root; overflow-anchor: none; }
+.md-body .md-file-block:has(> .attachment-row) + .md-file-block > .attachment-row { margin-top: 0; }
+.md-body .md-file-line { position: relative; pointer-events: none; }
+.md-body .md-file-line::after { position: absolute; inset: 1px 0 auto; height: 3px; border-radius: 2px; content: ''; background: var(--ui-primary); }
 .md-body .cm-editor .cm-placeholder { color: var(--ui-text-muted); }
 .md-body .cm-line.md-heading { font-size: 1.05rem; font-weight: 650; line-height: 1.45; }
 .md-body .cm-line.md-h1 { font-size: 1.25rem; }
