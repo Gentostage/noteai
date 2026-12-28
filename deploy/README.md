@@ -21,3 +21,15 @@ NOTEAI_VERSION=$(cat version) docker compose --env-file .env -f src/deploy/compo
 ```
 
 Вход по имени из `NOTEAI_ADMIN_NAME`. Остальных пользователей администратор приглашает в профиле.
+
+## Через GitHub
+
+Отправка кода в `main` запускает `.github/workflows/deploy.yml`: типы, линтер и тесты, затем выкладка этого коммита. Если что-то не прошло, сервер остаётся на прежней версии. Изменения только в документах выкладку не запускают. Повторить или вернуть прошлую версию: вкладка Actions, нужный запуск, Re-run all jobs.
+
+Настройка один раз. На сервере в `/root/.ssh/authorized_keys` добавить открытый ключ, которому разрешена одна команда:
+
+```
+restrict,command="/opt/noteai/src/deploy/ci.sh" ssh-ed25519 AAAA… github-deploy
+```
+
+В GitHub завести окружение `production` только для ветки `main` и секреты в нём: `DEPLOY_KEY` закрытый ключ, `DEPLOY_HOST` адрес, `DEPLOY_KNOWN_HOSTS` строка из `ssh-keyscan -t ed25519`, сверенная с ключом сервера.

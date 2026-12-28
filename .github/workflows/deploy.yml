@@ -1,0 +1,70 @@
+# Тесты и выкладка на сервер. Порядок и настройка: deploy/README.md
+name: Проверка и выкладка
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '.agents/**', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  code:
+    name: Типы и линтер
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 24, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+
+  tests:
+    name: Тесты ${{ matrix.part }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix: {part: [1, 2, 3, 4]}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: {POSTGRES_USER: noteai, POSTGRES_DB: noteai, POSTGRES_PASSWORD: noteai_local}
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U noteai" --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://noteai:noteai_local@127.0.0.1:5433/noteai_test
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 24, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npx vitest run --shard=${{ matrix.part }}/4
+
+  deploy:
+    name: Выкладка
+    needs: [code, tests]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency: {group: production, cancel-in-progress: false}
+    steps:
+      - name: Обновить сервер
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 \
+            "root@$DEPLOY_HOST" "$GITHUB_SHA"
