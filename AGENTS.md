@@ -17,6 +17,7 @@
 | Вложения заметок и ежедневника | [План](docs/plan-files.md), [архитектура](docs/architecture.md#вложения-записей) |
 | Экспорт всех данных | [План](docs/plan-export.md), [формат и чтение](docs/architecture.md#экспорт-данных) |
 | Запуск, HTTP API, очередь, расход модели | [README.md](README.md) |
+| Страница проекта для GitHub Pages | `docs/index.html`, снимки и шрифт в `docs/site/`. Только выдуманные данные |
 
 ## Главные принципы
 
