@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ChatTransition, MessageItem } from '#shared/chat'
-import { attachmentUrl, type FileInfo } from '#shared/files'
+import type { FileInfo } from '#shared/files'
 import type { SectionMeta } from '#shared/model'
 import { hasChatDraft, type ChatView, type RuleDecision } from '~/composables/useNoteChat'
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   connected: boolean
   collapsed: boolean
   canCollapse: boolean
+  blockedReason?: string
   home?: boolean
   memory?: boolean
   planner?: boolean
@@ -43,7 +44,7 @@ const photos = useChatPhotos()
 const voice = useChatVoice(props.editDraft, props.refresh)
 const { owner: recorder, seconds, levels } = voice
 const viewer = ref<{ images: FileInfo[], index: number }>()
-const base = useRuntimeConfig().public.apiBase
+const attachmentUrl = useAttachmentUrl()
 const lastChanged = computed(() => props.state?.items.findLast(item => item.changes.length && item.status !== 'processing'))
 const lastMessage = computed(() => props.state?.items.at(-1))
 const lastReply = computed(() => props.state?.items.findLast(item => item.role === 'assistant'))
@@ -64,7 +65,7 @@ const hasContent = computed(() => !!(draft.value.trim() || draftPhotos.value.len
 const tooLong = computed(() => draft.value.trim().length > 16000)
 const canSubmit = computed(() => {
   const state = props.state
-  return state && !state.archived && !state.pending && !state.sending && hasContent.value && !tooLong.value
+  return state && !props.blockedReason && !state.archived && !state.pending && !state.sending && hasContent.value && !tooLong.value
     && voiceStatus.value === 'idle' && !state.voice.audio && readyPhotos.value.length === draftPhotos.value.length
 })
 const homeNotice = computed(() => {
@@ -78,6 +79,9 @@ watch([() => props.state, compact], ([state, collapsed], [previous]) => {
     voice.stop(previous, 'Запись остановлена при выходе из чата.')
     viewer.value = undefined
   }
+})
+watch(() => props.blockedReason, (reason) => {
+  if (reason && recorder.value) voice.stop(recorder.value, 'Запись остановлена.')
 })
 watch([() => props.state, voiceStatus], ([state, status], [previous, last]) => {
   if (state === previous && state && status === 'idle' && last === 'transcribing' && !state.voice.error && !compact.value) {
@@ -212,7 +216,7 @@ function submitPhotosOnly(event: KeyboardEvent) {
 function retry(message: MessageItem) {
   const state = props.state
   const original = state?.items.find(item => item.id === message.replyTo)
-  if (!state || !original) return
+  if (!state || !original || props.blockedReason) return
   toBottom()
   void props.send(state, original.text, original)
 }
@@ -239,7 +243,7 @@ function decidePhotoForChat(id: string, decision: RuleDecision) {
 
 function addPhotos(files: FileList | null | undefined) {
   const state = props.state
-  if (!state || state.archived || !files?.length) return
+  if (!state || state.archived || props.blockedReason || !files?.length) return
   photos.add(state, Array.from(files))
   emit('reveal')
 }
@@ -251,19 +255,19 @@ function picked(event: Event) {
 }
 
 function pastePhotos(event: ClipboardEvent) {
-  if (!event.clipboardData?.files.length || !props.state) return
+  if (!event.clipboardData?.files.length || !props.state || props.blockedReason) return
   event.preventDefault()
   addPhotos(event.clipboardData.files)
 }
 
 function dragPhotos(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes('Files') || !props.state) return
+  if (!event.dataTransfer?.types.includes('Files') || !props.state || props.blockedReason) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'copy'
 }
 
 function dropPhotos(event: DragEvent) {
-  if (!event.dataTransfer?.files.length || !props.state) return
+  if (!event.dataTransfer?.files.length || !props.state || props.blockedReason) return
   event.preventDefault()
   addPhotos(event.dataTransfer.files)
 }
@@ -276,7 +280,7 @@ function viewPhoto(file: FileInfo) {
 
 function startVoice() {
   const state = props.state
-  if (!state) return
+  if (!state || props.blockedReason) return
   emit('reveal')
   void voice.start(state)
 }
@@ -340,7 +344,7 @@ function startVoice() {
             </UButton>
           </div>
           <ChatBubble
-            v-for="item in state.items" :key="item.id" :message="item" :retry-disabled="!!state.pending || state.sending"
+            v-for="item in state.items" :key="item.id" :message="item" :retry-disabled="!!blockedReason || !!state.pending || state.sending"
             :last-changed="lastChanged?.id === item.id" :confirm-proposal="confirmProposalForChat"
             :rule-section-name="sectionNames.get(item.ruleSuggestion?.sectionId ?? '')" :deciding-rule="ruleDecisions.has(item.id)"
             :deciding-photo="photoDecisions.has(item.photoPlan?.id ?? '')" @decide-photo="decidePhotoForChat"
@@ -354,7 +358,7 @@ function startVoice() {
             </p>
           </div>
         </div>
-        <div v-if="example && state?.loaded && !state.items.length && !state.pending" class="flex flex-1 items-center justify-center">
+        <div v-if="example && !blockedReason && state?.loaded && !state.items.length && !state.pending" class="flex flex-1 items-center justify-center">
           <UButton color="neutral" variant="link" class="text-base font-normal text-muted" @click="suggest(example)">
             {{ example }}
           </UButton>
@@ -385,11 +389,11 @@ function startVoice() {
       <UAlert
         v-if="!compact && state?.sendError && state.pending" :description="state.sendError" color="error" variant="soft" class="mb-3"
         :actions="[
-          { label: 'Повторить', disabled: state.sending, onClick: () => state && send(state) },
+          { label: 'Повторить', disabled: state.sending || !!blockedReason, onClick: () => state && send(state) },
           { label: 'Изменить', variant: 'ghost', color: 'neutral', disabled: state.sending || hasChatDraft(state), onClick: editPendingMessage },
         ]"
       />
-      <template v-if="state && !compact">
+      <template v-if="state && !compact && !blockedReason">
         <UAlert
           v-if="state.voice.error" :description="state.voice.error" color="error" variant="soft" class="mb-2"
           :actions="state.voice.audio ? [
@@ -404,7 +408,15 @@ function startVoice() {
           <UButton type="button" variant="link" class="min-h-11 shrink-0" @click="photos.retry(state, photo)">Повторить</UButton>
         </div>
       </template>
+      <div v-if="blockedReason" class="flex items-center justify-between gap-2 rounded-[22px] bg-elevated px-3 py-1 text-sm text-muted">
+        <p role="status" class="py-2">{{ blockedReason }}</p>
+        <UButton
+          v-if="compact" type="button" variant="ghost" color="neutral" icon="i-lucide-message-square"
+          class="size-11 shrink-0 justify-center" aria-label="Открыть чат" @click.stop="emit('reveal', true)"
+        />
+      </div>
       <div
+        v-else
         class="rounded-[22px] bg-elevated p-1 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-primary"
         @keydown.enter="submitPhotosOnly"
       >
@@ -415,7 +427,7 @@ function startVoice() {
               v-if="photo.file" type="button" class="block cursor-zoom-in outline-primary"
               :aria-label="`Открыть фото «${photo.name}»`" @click="viewPhoto(photo.file)"
             >
-              <img :src="attachmentUrl(base, photo.file.id)" :alt="photo.name" class="h-[72px] w-auto min-w-[72px] max-w-[120px] object-cover">
+              <img :src="attachmentUrl(photo.file.id)" :alt="photo.name" class="h-[72px] w-auto min-w-[72px] max-w-[120px] object-cover">
             </button>
             <div v-else class="grid size-[72px] place-items-center" role="status" :aria-label="photo.error ? 'Ошибка загрузки' : 'Загружаю фото'">
               <UIcon :name="photo.error ? 'i-lucide-image-off' : 'i-lucide-loader-circle'" class="size-5 text-muted" :class="{ 'animate-spin': !photo.error }" />

@@ -19,6 +19,8 @@ export async function readJson(event: H3Event, limitKiB = 128) {
     if (size > maxBytes) tooLarge()
     chunks.push(chunk)
   }
+  // Сессию могли отозвать, пока запрос передавал тело.
+  await event.context.revalidateSession?.()
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
   }

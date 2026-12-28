@@ -10,13 +10,16 @@ function localListener() {
 }
 
 export function assertLocalAccessHost() {
+  if (process.env.NOTEAI_LOCAL_ACCESS === '1' && process.env.NOTEAI_TRUSTED_PROXY?.trim()) {
+    throw new Error('Вход без пароля недоступен за прокси. Отключите NOTEAI_LOCAL_ACCESS.')
+  }
   if (process.env.NOTEAI_LOCAL_ACCESS === '1' && !localListener()) {
     throw new Error('NOTEAI_LOCAL_ACCESS=1 разрешён только на своём ПК. Задайте NITRO_HOST или HOST равным 127.0.0.1, ::1 или localhost и отключите NITRO_UNIX_SOCKET.')
   }
 }
 
 export function localAccess(event: H3Event): boolean {
-  if (process.env.NOTEAI_LOCAL_ACCESS !== '1' || !localListener()) return false
+  if (process.env.NOTEAI_LOCAL_ACCESS !== '1' || process.env.NOTEAI_TRUSTED_PROXY?.trim() || !localListener()) return false
   const { headers, headersDistinct, socket } = event.node.req
   const { remoteAddress, localAddress, localPort } = socket
   if (!remoteAddress || !addresses.includes(remoteAddress) || !localAddress || !addresses.includes(localAddress) || !localPort) return false

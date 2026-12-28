@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { today } from '@internationalized/date'
+import type { AccountInfo } from '#shared/accounts'
 import type { ChatItem, ChatTransition } from '#shared/chat'
 import type { GoalView } from '#shared/goals'
 import type { HomePage as HomeSnapshot } from '#shared/home'
@@ -15,8 +16,41 @@ import type { EntryDraft } from '~/composables/useEntryDrafts'
 import type { EntryTarget, MemoryPage } from '~/composables/usePlannerPages'
 
 const props = defineProps<{ session: Session }>()
+const storage = useAccountStorage()
 const api = useNoteApi()
 const toast = useToast()
+const account = shallowRef<AccountInfo>()
+const accountLoading = ref(false)
+const accountError = ref('')
+const quotaWarning = computed(() => accountQuotaWarning(account.value))
+const chatBlocked = computed(() => {
+  const info = account.value
+  if (info?.key === 'none') return 'Добавьте ключ модели в профиле, чтобы писать в чат.'
+  if (info?.quotaMb && info.usedBytes >= (info.quotaMb + 50) * 1024 * 1024) return 'Освободите место, чтобы писать в чат.'
+  return ''
+})
+let accountRevision = 0
+
+function updateAccount(info: AccountInfo) {
+  accountRevision++
+  account.value = info
+  accountError.value = ''
+  if (info.timeZone !== props.session.timeZone) window.location.reload()
+}
+
+async function refreshAccount() {
+  if (accountLoading.value) return
+  const revision = accountRevision
+  accountLoading.value = true
+  try {
+    const info = await api<AccountInfo>('/account')
+    if (revision === accountRevision) updateAccount(info)
+  }
+  catch (error) {
+    if (revision === accountRevision) accountError.value = error instanceof RequestError ? error.message : 'Не удалось загрузить аккаунт.'
+  }
+  finally { accountLoading.value = false }
+}
 const chat = useTemplateRef('chat')
 const sidebar = useTemplateRef('sidebar')
 const panelButton = useTemplateRef('panelButton')
@@ -39,7 +73,7 @@ const noteDrafts = useNoteDrafts()
 const entryDrafts = useEntryDrafts()
 const panel = useWorkspacePanel(entryDrafts)
 const { layout, tree, groupNames } = panel
-const quickTarget = useState<string | undefined>('open-quick-note')
+const quickTarget = useAccountState<string | undefined>('open-quick-note')
 const plannerTab = ref('calendar')
 const plannerDay = ref(today(props.session.timeZone).toString())
 const historyOpen = ref(false)
@@ -54,11 +88,12 @@ const failure = ref(false)
 const overviewTab = 'overview'
 const tabId = ref(overviewTab)
 const pages = usePlannerPages(tabId, plannerTab, plannerDay)
-const { sectionId, memory, entry: plannerPage, overlay } = pages
+const { sectionId, memory, entry: plannerPage, overlay, users } = pages
 const isHome = computed(() => sectionId.value === null)
 const isPlanner = computed(() => !!catalog.value?.planner && sectionId.value === catalog.value.planner.id)
 const isNotebook = computed(() => !!catalog.value?.notes && sectionId.value === catalog.value.notes.id)
 const profileOpen = computed(() => memory.value?.view === 'profile')
+const usersOpen = computed(() => users.value && props.session.account.admin)
 const plannerRevision = ref(0)
 const taskDrafts = computed(() => entryDrafts.drafts.value.filter(d => d.area === 'planner' && !d.expiresAt))
 const transitionName = ref<string>()
@@ -93,13 +128,13 @@ const size = ref<{ height: string, top: string }>()
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes' : tableScreen.value ? 'tables' : 'other')
-const chatOpen = computed(() => wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat')
+const chatOpen = computed(() => !usersOpen.value && (wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat'))
 const chatIcon = computed(() => !!memory.value || isNotebook.value)
 const sidebarProps = computed(() => ({
   sections: catalog.value?.sections ?? [], schemaVersion: catalog.value?.schemaVersion,
   planner: catalog.value?.planner, notes: catalog.value?.notes,
   selected: sectionId.value, entryId: isNotebook.value ? plannerPage.value?.target.id : undefined,
-  profile: profileOpen.value, tree: tree.value, drafts: panel.drafts.value,
+  profile: profileOpen.value || usersOpen.value, tree: tree.value, drafts: panel.drafts.value,
   groupNames: groupNames.value, saveGroup: panel.saveGroup, beforeChange: panel.beforeChange,
 }))
 
@@ -119,7 +154,12 @@ function togglePanel() {
 function openMemory(view: MemoryPage['view'], id = sectionId.value) {
   searchOpen.value = false
   pages.go({ sectionId: view === 'profile' ? null : id, memory: { view } })
+  if (view === 'profile') void refreshAccount()
   void nextTick(() => notesPane.value?.focusHeading())
+}
+
+function openUsers() {
+  if (props.session.account.admin) pages.go({ sectionId: null, users: true })
 }
 
 function noteOpened(entry: NonNullable<MemoryPage['entry']>) {
@@ -133,7 +173,10 @@ function focusMenu() {
 }
 
 watch(memory, (next, previous) => {
-  if (previous && !next && !plannerPage.value) void nextTick(focusMenu)
+  if (previous && !next && !plannerPage.value && !usersOpen.value) void nextTick(focusMenu)
+})
+watch(usersOpen, (next, previous) => {
+  if (previous && !next && profileOpen.value) void nextTick(() => notesPane.value?.focusHeading())
 })
 watch(overlay, (next, previous) => {
   if (next) return
@@ -170,12 +213,13 @@ function shortcut(event: KeyboardEvent) {
 }
 let initialLoad: ReturnType<typeof setTimeout> | undefined
 onMounted(() => {
-  if (takeRestoreNotice(props.session.generation)) {
+  void refreshAccount()
+  if (takeRestoreNotice(props.session.generation, storage.key('restored'))) {
     toast.add({
       title: 'Данные восстановлены', duration: 10000,
       actions: [{ label: 'Отменить', closeOnClick: true, onClick: async () => {
         try {
-          afterRestore(await api<RestoreResult>('/restore/undo', { method: 'POST', body: { id: props.session.generation } }))
+          afterRestore(await api<RestoreResult>('/restore/undo', { method: 'POST', body: { id: props.session.generation } }), storage.key('restored'))
         }
         catch (error) {
           toast.add({ color: 'error', title: error instanceof Error ? error.message : 'Не удалось вернуть копию.' })
@@ -309,7 +353,7 @@ const chatStore = useNoteChat((changes) => {
     if (rows) revision.value++
     if (rows || affects('widgets', sectionId.value) || affects('goals', sectionId.value)) invalidateOverview()
   }
-}, reminders)
+}, reminders, refreshAccount)
 const area = computed(() => chatStore.areaFor(sectionId.value))
 const draft = computed({
   get: () => area.value.selected?.draft ?? '',
@@ -398,7 +442,7 @@ function configureOverview(editing: boolean) {
 function openArea(id: string | null, name?: string) {
   searchOpen.value = false
   transitionName.value = name
-  if (id === sectionId.value && !memory.value && !plannerPage.value) {
+  if (id === sectionId.value && !memory.value && !plannerPage.value && !usersOpen.value) {
     if (overlay.value) pages.back()
     selectTab(overviewTab)
     return
@@ -464,6 +508,7 @@ async function suggestOverview(text: string) {
 }
 
 async function reveal(focus = false) {
+  if (usersOpen.value) return
   if (wide.value) layout.chats[chatGroup.value] = true
   else if (!chatOpen.value) pages.showOverlay('chat')
   if (focus) {
@@ -492,7 +537,7 @@ function openChatTransition({ sectionId: id, name, draft: text, chatId }: ChatTr
 }
 
 function startSection(text = 'Создай раздел ') {
-  if (!isHome.value || memory.value || plannerPage.value) openArea(null)
+  if (!isHome.value || memory.value || plannerPage.value || usersOpen.value) openArea(null)
   if (!area.value.selected) chatStore.create(area.value)
   void reveal()
   void nextTick(() => chat.value?.suggest(text))
@@ -583,10 +628,14 @@ const sidebarEvents = {
           @configure-overview="configureOverview"
         />
         <UButton
-          v-if="!chatOpen && chatIcon" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
+          v-if="!usersOpen && !chatOpen && chatIcon" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
           title="Чат" aria-label="Чат" @click="reveal(true)"
         />
       </header>
+      <div v-if="quotaWarning && !profileOpen && !usersOpen" class="flex shrink-0 flex-wrap items-center gap-x-3 bg-elevated px-[18px] py-1 text-sm lg:px-8" role="status">
+        <p class="text-warning">{{ quotaWarning }}</p>
+        <UButton variant="link" class="min-h-11 px-0" @click="openMemory('profile')">Открыть профиль</UButton>
+      </div>
       <main
         v-if="tableScreen" v-show="!memory" ref="sectionBody"
         class="section-data min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" data-testid="section-data"
@@ -646,15 +695,18 @@ const sidebarEvents = {
         :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
         :store="entryDrafts" :drafts="taskDrafts" :revision="visibleListRevision" @changed="treeChanged" @open="openEntry"
       />
+      <UsersPage v-if="usersOpen" @updated="refreshAccount" />
       <main
-        v-if="memory" class="min-h-0 min-w-0 flex-1"
+        v-else-if="memory" class="min-h-0 min-w-0 flex-1"
         :aria-label="profileOpen ? 'Профиль' : 'Память'"
       >
         <NotesPane
           :key="memory.view + sectionId" ref="notesPane" :profile="profileOpen" :entry="memory.entry"
           :section-id="profileOpen ? null : sectionId" :section-name="sectionName"
           :revision="notesRevision" :store="noteDrafts" :notifications="reminders.settings"
+          :account="account" :account-error="accountError" :account-loading="accountLoading"
           @opened="noteOpened" @back="pages.back" @journal="openJournal"
+          @users="openUsers" @account-refresh="refreshAccount" @account-updated="updateAccount"
         />
       </main>
       <HomePage
@@ -672,8 +724,9 @@ const sidebarEvents = {
     </div>
 
     <ChatPane
-      v-show="chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
+      v-if="!usersOpen" v-show="chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
       :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory"
+      :blocked-reason="chatBlocked"
       :memory="!!memory" :home="isHome" :planner="isPlanner" :notebook="isNotebook"
       :section-name="sectionName" :sections="sections" :example="memory ? undefined : example"
       :area-error="area.error" :refresh-area="reloadChats"

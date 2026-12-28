@@ -4,6 +4,8 @@ import { getRuntime } from '../runtime'
 
 export default defineNitroPlugin((nitro) => {
   if (import.meta.prerender) return
+  // Полный ход модели может занять до пяти минут.
+  process.env.NITRO_SHUTDOWN_TIMEOUT ||= '330000'
   const runtime = getRuntime()
   const shutdown = getGracefulShutdownConfig()
   const signals = !import.meta.dev && !shutdown.disabled ? shutdown.signals.filter(Boolean) : []

@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { fileKey, maxFileName, type FileInfo } from '../../shared/files'
+import { reserveUpload } from '../accounts/quota'
 import { db, type Tx } from '../db'
+import { beginRequest } from '../db/maintenance'
 import { files } from '../db/schema'
+import { HttpError } from '../http/errors'
 import { PhotoFormatError } from './image'
 import { checkPhotos } from './photos'
 import type { localFiles } from './storage'
@@ -35,24 +38,19 @@ export function safeName(original: string, number: number) {
 }
 
 export async function saveFile(pool: Pool, store: ReturnType<typeof localFiles>, clientId: string, original: string,
-  source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false): Promise<FileInfo> {
+  source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false, length?: number): Promise<FileInfo> {
   const id = randomUUID()
   const database = db(pool)
-  let data: Awaited<ReturnType<typeof store.write>>
-  try { data = await store.write(id, source, signal, photo) }
-  catch (error) {
-    // При повторе назначение clientId определяет первый файл, даже если новое тело отличается.
-    if (!(error instanceof PhotoFormatError)) throw error
-    const prior = await fileReceipt(database, clientId)
-    if (!prior) throw error
-    await checkPhotos(database, [prior.id], store)
-    signal.throwIfAborted()
-    return prior
-  }
-  // Общая блокировка планов здесь не нужна. Одновременные загрузки разрешают
-  // конфликт по уникальным индексам имени и квитанции уже после записи файла.
+  const finish = beginRequest(pool)
+  let reservation: Awaited<ReturnType<typeof reserveUpload>> = undefined
+  let written = false
   let saved = false
   try {
+    reservation = await reserveUpload(pool, id, length)
+    signal.throwIfAborted()
+    const data = await store.write(id, source, signal, photo, reservation?.check)
+    written = true
+    // Уникальные индексы разрешают гонки по имени и квитанции после записи файла.
     const receipt = await database.transaction(async (tx) => {
       for (let n = 1; ; n++) {
         signal.throwIfAborted()
@@ -71,7 +69,20 @@ export async function saveFile(pool: Pool, store: ReturnType<typeof localFiles>,
     }
     return receipt
   }
+  catch (error) {
+    // Повтор возвращает прежнюю квитанцию даже после исчерпания квоты.
+    if (written || !(error instanceof PhotoFormatError || error instanceof HttpError && error.code === 'QUOTA')) throw error
+    const prior = await fileReceipt(database, clientId)
+    if (!prior) throw error
+    if (photo) await checkPhotos(database, [prior.id], store)
+    signal.throwIfAborted()
+    return prior
+  }
   finally {
-    if (!saved) await store.remove(id)
+    try { if (written && !saved) await store.remove(id) }
+    finally {
+      try { await reservation?.release() }
+      finally { finish() }
+    }
   }
 }

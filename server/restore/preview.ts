@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Pool } from 'pg'
 import type { RestorePreview } from '../../shared/restore'
 import { EngineError } from '../engine/errors'
 import { queryCalendar } from '../engine/query/filters'
@@ -33,8 +34,8 @@ async function inspectFile(file: Attachment, source: string, store: ReturnType<t
   await rm(source)
 }
 
-export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: AbortSignal) {
-  const root = filesDirectory()
+export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: AbortSignal, pool?: Pool) {
+  const root = filesDirectory(pool)
   await mkdir(root, { recursive: true, mode: 0o700 })
   const directory = await mkdtemp(join(root, '.incoming-'))
   const dispose = () => rm(directory, { recursive: true, force: true })
@@ -45,6 +46,7 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     const props: Record<string, unknown> = Object.create(null)
     const found = new Set<string>()
     const counts = { tables: 0, records: 0, links: 0, notes: 0, tasks: 0, files: 0, chats: 0 }
+    let attachmentBytes = 0
     let oldFields = false
     for await (const part of readManifest(manifest, signal)) {
       const key = part.key
@@ -70,6 +72,7 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
             await inspectFile(file, path, store, signal)
             files.delete(file.path)
             attachments.set(file.id, file.sha256)
+            attachmentBytes += file.size
             counts.files++
             break
           }
@@ -104,7 +107,7 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     queryCalendar(info.timeZone, new Date(info.exportedAt))
     signal.throwIfAborted()
     const preview: RestorePreview = { id: randomUUID(), exportedAt: info.exportedAt, counts }
-    return { manifest, info, preview, attachments, store, dispose }
+    return { root, manifest, info, preview, attachments, attachmentBytes, store, dispose }
   }
   catch (error) {
     await dispose()
@@ -118,7 +121,7 @@ export type Prepared = Awaited<ReturnType<typeof inspectArchive>>
 // Обе папки на одном томе. Файлы неизменяемы: даже при совпадении UUID
 // старый файл не перезаписываем. До COMMIT новые имена недоступны через API.
 export async function publishFiles(archive: Prepared, added: string[]) {
-  const current = localFiles()
+  const current = localFiles(archive.root)
   for (const [id, sha] of archive.attachments) {
     try {
       await link(archive.store.path(id), current.path(id))

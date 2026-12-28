@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { attachmentUrl, type FileInfo } from '#shared/files'
+import type { FileInfo } from '#shared/files'
 
 defineProps<{ photos: FileInfo[] }>()
-const base = useRuntimeConfig().public.apiBase
+const attachmentUrl = useAttachmentUrl()
 const opened = ref<number>()
 </script>
 
@@ -14,7 +14,7 @@ const opened = ref<number>()
       :aria-label="`Открыть фото «${photo.name}»`" @click="opened = index"
     >
       <img
-        :src="attachmentUrl(base, photo.id)" :alt="photo.name" :width="photo.width ?? undefined" :height="photo.height ?? undefined"
+        :src="attachmentUrl(photo.id)" :alt="photo.name" :width="photo.width ?? undefined" :height="photo.height ?? undefined"
         class="block h-auto max-h-[190px] w-auto max-w-[200px] object-contain" loading="lazy" decoding="async"
       >
     </button>

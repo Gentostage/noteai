@@ -16,7 +16,7 @@ const emit = defineEmits<{ open: [target: EntryTarget], changed: [], closeSearch
 const searchOpen = defineModel<boolean>('searchOpen', { required: true })
 const searchInput = useTemplateRef('searchInput')
 const { text, query } = usePlannerSearch()
-const quickTarget = useState<string | undefined>('open-quick-note')
+const quickTarget = useAccountState<string | undefined>('open-quick-note')
 const clock = ref(0)
 const { items, failed, more, loading, fetchPage } = useEntryList(() => ({
   list: 'quick', ...(query.value && { query: query.value }),

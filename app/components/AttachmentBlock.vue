@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import { attachmentUrl, isPicture, type FileInfo } from '#shared/files'
+import { isPicture, type FileInfo } from '#shared/files'
 
 const props = defineProps<{
   name: string
@@ -11,7 +11,7 @@ const props = defineProps<{
   loading?: boolean
 }>()
 const emit = defineEmits<{ open: [], remove: [], retry: [] }>()
-const base = useRuntimeConfig().public.apiBase
+const attachmentUrl = useAttachmentUrl()
 const menuButton = useTemplateRef('menuButton')
 const failedImage = ref<string>()
 let openAfterMenu = false
@@ -20,15 +20,15 @@ const uploading = computed(() => props.progress !== undefined)
 const file = computed(() => uploading.value || props.error ? undefined : props.file)
 const name = computed(() => file.value?.name ?? props.name)
 const pdf = computed(() => file.value?.type === 'application/pdf')
-const downloadUrl = computed(() => file.value ? attachmentUrl(base, file.value.id, true) : undefined)
-const openUrl = computed(() => pdf.value && file.value ? attachmentUrl(base, file.value.id) : downloadUrl.value)
+const downloadUrl = computed(() => file.value ? attachmentUrl(file.value.id, true) : undefined)
+const openUrl = computed(() => pdf.value && file.value ? attachmentUrl(file.value.id) : downloadUrl.value)
 const picture = computed(() => {
   const image = file.value
   if (!image?.width || !image.height || failedImage.value === image.id || !isPicture(image)) return
   const width = Math.min(image.width, image.width * 440 / image.height)
   return {
     id: image.id,
-    src: attachmentUrl(base, image.id),
+    src: attachmentUrl(image.id),
     style: { width: `min(100%, max(64px, ${width}px))`, aspectRatio: `${image.width} / ${image.height}` },
   }
 })

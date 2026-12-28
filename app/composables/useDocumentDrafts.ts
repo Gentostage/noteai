@@ -38,6 +38,8 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
 
   const entries = shallowReactive(new Map<string, Draft>())
   const generation = useSession().value!.generation
+  const storage = useAccountStorage()
+  const storagePrefix = storage.key(options.storagePrefix)
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const online = ref(true)
   const revision = ref(0)
@@ -62,7 +64,7 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
   }
 
   function persist(draft: Draft) {
-    const key = options.storagePrefix + draft.key
+    const key = storagePrefix + draft.key
     const dirty = options.dirty(draft)
     if (dirty) entries.set(draft.key, draft)
     else entries.delete(draft.key)
@@ -233,14 +235,24 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
 
   onMounted(() => {
     try {
-      for (let index = 0; index < localStorage.length; index++) {
-        const key = localStorage.key(index)
-        if (!key?.startsWith(options.storagePrefix)) continue
+      const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      for (const key of keys) {
+        const legacy = storage.legacy && key?.startsWith(options.storagePrefix)
+        if (!key || (!key.startsWith(storagePrefix) && !legacy)) continue
         let saved: (SavedDraft & { generation?: string }) | undefined
-        try { saved = JSON.parse(localStorage.getItem(key)!) as SavedDraft }
+        const raw = localStorage.getItem(key)
+        try { saved = JSON.parse(raw!) as SavedDraft }
         catch { continue }
         if ((saved?.generation ?? 'initial') !== generation) continue
-        if (saved?.key && saved.editId && saved.values && saved.base && key === options.storagePrefix + saved.key) register(saved)
+        if (!saved?.key || !saved.editId || !saved.values || !saved.base) continue
+        if (legacy && key === options.storagePrefix + saved.key) {
+          if (!localStorage.getItem(storagePrefix + saved.key)) {
+            register(saved)
+            localStorage.setItem(storagePrefix + saved.key, raw!)
+          }
+          localStorage.removeItem(key)
+        }
+        else if (key === storagePrefix + saved.key) register(saved)
       }
     }
     catch { /* Хранилище браузера может быть недоступно. */ }

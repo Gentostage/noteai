@@ -45,7 +45,7 @@ async function ensureActiveSection(tx: Tx, sectionId: string | null) {
 }
 
 // Вся пара сообщений и, при необходимости, её новый чат появляются одной транзакцией.
-export async function insertTurn(tx: Tx, input: z.infer<typeof sendMessageSchema>) {
+export async function insertTurn(tx: Tx, input: z.infer<typeof sendMessageSchema>, store?: Parameters<typeof checkPhotos>[2]) {
   const { text, clientId, chatId, sectionId } = input
   let fileIds = input.fileIds ?? []
   const [prior] = await tx.select({ message: messages, sectionId: chats.sectionId }).from(messages)
@@ -70,7 +70,7 @@ export async function insertTurn(tx: Tx, input: z.infer<typeof sendMessageSchema
     }
   }
   if (!text && !fileIds.length) throw new EngineError('VALIDATION', 'Напишите сообщение или добавьте фото.')
-  if (fileIds.length) await checkPhotos(tx, fileIds)
+  if (fileIds.length) await checkPhotos(tx, fileIds, store)
   // Явный null начинает новый чат. Старый клиент без chatId продолжает последнюю переписку.
   let id = chatId
   let areaId = sectionId ?? null

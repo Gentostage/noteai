@@ -20,6 +20,7 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
   const api = useNoteApi()
   const windowId = useWindowId()
   const session = useSession()
+  const { account, generation } = session.value!
   const base = useRuntimeConfig().public.apiBase.replace(/\/$/, '')
   const guard = inject(beforeLeavingEntry)
   const picker = useTemplateRef<HTMLInputElement>('attachmentPicker')
@@ -127,6 +128,8 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
       request.setRequestHeader('Content-Type', 'application/octet-stream')
       request.setRequestHeader('X-NoteAI', '1')
       request.setRequestHeader('X-NoteAI-Window', windowId)
+      request.setRequestHeader('X-NoteAI-Account', account.id)
+      request.setRequestHeader('X-NoteAI-Generation', generation)
       request.setRequestHeader('X-NoteAI-Client-Id', id)
       request.setRequestHeader('X-NoteAI-File-Name', encodeURIComponent(task.block.name))
       request.upload.onprogress = (event) => {

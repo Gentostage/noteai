@@ -1,9 +1,10 @@
 import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError } from 'openai'
 import { zodTextFormat } from 'openai/helpers/zod'
 import type { ResponseCreateParamsStreaming, ResponseInput, ResponseInputImage, ResponseInputItem, ResponseOutputItem, ResponseReasoningItem, ResponseUsage } from 'openai/resources/responses/responses'
+import { pricingFor, requestCost } from './pricing'
 import {
   ContextLimitError, maxContextSize, ModelError, replySchema, type FinishModelRequest, type ModelProvider, type ModelTokens,
-  type ModelPhoto, type ModelUsage, type ToolCall, type ToolResult,
+  type ModelPhoto, type ModelRequestAccess, type ModelUsage, type ToolCall, type ToolResult,
 } from './provider'
 import { openAIFetch } from './proxy'
 
@@ -16,6 +17,7 @@ type OpenAIConfig = {
   onRequest?: () => void
   onUsage?: (usage: ModelTokens) => void
   onHttpError?: (status: number) => void
+  requestAccess?: ModelRequestAccess
 }
 
 const transientNetworkCodes = new Set([
@@ -176,32 +178,39 @@ export function openAIProvider(config: OpenAIConfig): ModelProvider {
   let transport: typeof fetch | undefined
   return {
     start({ instructions, history, photos, data, tools, beginRequest }) {
-      const apiKey = config.apiKey?.trim()
-      if (!apiKey) throw new ModelError('Задайте OPENAI_API_KEY на сервере для работы помощника.')
+      const { requestAccess } = config
+      const staticKey = config.apiKey?.trim()
+      if (!requestAccess && !staticKey) throw new ModelError('Задайте OPENAI_API_KEY на сервере для работы помощника.')
 
       const fetch = transport ??= openAIFetch(proxyUrl, config.fetch)
       const request: typeof fetch = (input, init) => {
         config.onRequest?.()
         return fetch(input, init)
       }
-      let client: OpenAI
-      try {
-        client = new OpenAI({
-          apiKey,
-          adminAPIKey: null,
-          organization: null,
-          project: null,
-          webhookSecret: null,
-          baseURL: 'https://api.openai.com/v1',
-          fetch: request,
-          fetchOptions: { redirect: 'error' },
-          logLevel: 'off',
-          maxRetries: 0,
-        })
-      } catch {
-        throw new ModelError('Не удалось настроить подключение к модели.')
+      function connect(apiKey: string | undefined, fetch: typeof globalThis.fetch) {
+        if (!apiKey) throw new ModelError('Задайте OPENAI_API_KEY на сервере для работы помощника.')
+        try {
+          return new OpenAI({
+            apiKey,
+            adminAPIKey: null,
+            organization: null,
+            project: null,
+            webhookSecret: null,
+            baseURL: 'https://api.openai.com/v1',
+            defaultHeaders: requestAccess ? { Authorization: `Bearer ${apiKey}` } : undefined,
+            fetch,
+            fetchOptions: { redirect: 'error' },
+            logLevel: 'off',
+            maxRetries: 0,
+          })
+        }
+        catch {
+          throw new ModelError('Не удалось настроить подключение к модели.')
+        }
       }
+      const staticClient = requestAccess ? undefined : connect(staticKey, request)
       const model = config.model?.trim() || 'gpt-6.1-terra'
+      const pricing = pricingFor(model)
       const effort = model === 'gpt-6.1-terra' ? (config.effort ?? 'low') : 'none'
       const reasoning = model === 'gpt-6-luna' || model === 'gpt-6.1-terra' ? { effort } : undefined
       const functionTools = tools.map(({ name, description, parameters }) => ({
@@ -242,14 +251,14 @@ export function openAIProvider(config: OpenAIConfig): ModelProvider {
         onTerminal: () => void,
       ) {
         let finish: FinishModelRequest | undefined
+        let access: Awaited<ReturnType<ModelRequestAccess>> | undefined
         let started = 0
         let usage: ModelUsage | undefined
         let outcome: 'success' | 'error' = 'error'
         let recordingError: ModelError | undefined
-        // У SDK нет повторов. Каждый вызов здесь соответствует отдельной попытке HTTP.
-        const attemptClient = beginRequest ? client.withOptions({
-          fetch: async (target, options) => {
-            checkAborted(signal)
+        const trackedRequest: typeof request = async (target, options) => {
+          checkAborted(signal)
+          if (beginRequest) {
             try {
               finish = await beginRequest({ model, startedAt: new Date() })
             } catch {
@@ -258,10 +267,16 @@ export function openAIProvider(config: OpenAIConfig): ModelProvider {
             }
             started = performance.now()
             checkAborted(signal)
-            return request(target, options)
-          },
-        }) : client
+          }
+          return request(target, options)
+        }
         try {
+          // У SDK нет повторов. Перед каждой попыткой заново проверяем доступ и выбираем ключ.
+          if (requestAccess) access = await requestAccess({ kind: 'response', model, priced: pricing !== null, signal })
+          checkAborted(signal)
+          const attemptClient = staticClient
+            ? (beginRequest ? staticClient.withOptions({ fetch: trackedRequest }) : staticClient)
+            : connect(access?.apiKey, trackedRequest)
           const output = await readOutput(attemptClient, body, signal, onText, (responseUsage) => {
             onTerminal()
             usage = readUsage(responseUsage)
@@ -279,9 +294,13 @@ export function openAIProvider(config: OpenAIConfig): ModelProvider {
           // Иначе SDK представит ошибку начала учёта как ошибку соединения.
           throw recordingError ?? error
         } finally {
-          await finish?.({ outcome, durationMs: Math.round(performance.now() - started), usage }).catch(() => {
-            throw usageRecordingError()
-          })
+          const durationMs = Math.round(performance.now() - started)
+          try {
+            await access?.finish(requestCost(pricing, usage))
+          }
+          finally {
+            await finish?.({ outcome, durationMs, usage }).catch(() => { throw usageRecordingError() })
+          }
         }
       }
 

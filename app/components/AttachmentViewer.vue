@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { attachmentUrl, type FileInfo } from '#shared/files'
+import type { FileInfo } from '#shared/files'
 
 const props = defineProps<{ images: FileInfo[], index: number }>()
 const emit = defineEmits<{ close: [], 'update:index': [index: number] }>()
-const base = useRuntimeConfig().public.apiBase
+const attachmentUrl = useAttachmentUrl()
 const titleId = useId()
 const dialog = useTemplateRef('dialog')
 const closeButton = useTemplateRef('closeButton')
@@ -31,7 +31,7 @@ function move(step: -1 | 1) {
 function markImageFailed(event: Event) {
   const target = event.currentTarget as HTMLImageElement
   const current = image.value
-  if (current && target.getAttribute('src') === attachmentUrl(base, current.id)) failed.value = current.id
+  if (current && target.getAttribute('src') === attachmentUrl(current.id)) failed.value = current.id
 }
 
 onMounted(() => {
@@ -55,7 +55,7 @@ watch(image, (value) => {
           {{ image?.name ?? 'Просмотр изображения' }}
         </span>
         <a
-          v-if="image" class="attachment-viewer-control" :href="attachmentUrl(base, image.id, true)"
+          v-if="image" class="attachment-viewer-control" :href="attachmentUrl(image.id, true)"
           :download="image.name" aria-label="Скачать" title="Скачать"
         >
           <UIcon name="i-lucide-download" class="size-5" aria-hidden="true" />
@@ -69,7 +69,7 @@ watch(image, (value) => {
       </header>
       <div class="attachment-viewer-stage" @click.self="close">
         <img
-          v-if="image && failed !== image.id" :key="image.id" :src="attachmentUrl(base, image.id)"
+          v-if="image && failed !== image.id" :key="image.id" :src="attachmentUrl(image.id)"
           :alt="image.name" draggable="false" @error="markImageFailed"
         >
         <p v-else-if="image" role="status">Изображение не открылось</p>

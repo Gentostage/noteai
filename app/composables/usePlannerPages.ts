@@ -12,6 +12,7 @@ type Page = {
   sectionId: string | null
   entry?: { key: string, back: string, target: EntryTarget }
   memory?: MemoryPage
+  users?: boolean
 }
 type Overlay = 'sidebar' | 'chat' | 'archive'
 type Address = Page & { tab: string, plannerTab: string, day: string, overlay?: Overlay }
@@ -20,12 +21,13 @@ export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undef
 // Панель и полноэкранный чат занимают один шаг. Выбор в панели заменяет этот шаг,
 // поэтому «Назад» ведёт на исходный экран. Тексты и черновики в history не попадают.
 export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: Ref<string>) {
-  const historyKey = 'noteaiPage:' + useSession().value!.generation
+  const historyKey = useAccountStorage().key('page:' + useSession().value!.generation)
   const page = shallowRef<Page>({ sectionId: null })
   const overlay = ref<Overlay>()
   const sectionId = computed(() => page.value.sectionId)
   const memory = computed(() => page.value.memory)
   const entry = computed(() => page.value.entry)
+  const users = computed(() => page.value.users === true)
   const leaveGuard = shallowRef<() => boolean>()
   provide(beforeLeavingEntry, leaveGuard)
 
@@ -71,7 +73,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
     if (next.entry && child?.parentId && next.entry.target.id === child.parentId) {
       next.entry.target.focusChildId = child.id
     }
-    page.value = { sectionId: next.sectionId, entry: next.entry, memory: next.memory }
+    page.value = { sectionId: next.sectionId, entry: next.entry, memory: next.memory, users: next.users }
     overlay.value = next.overlay
     tab.value = next.tab
     plannerTab.value = next.plannerTab
@@ -84,5 +86,5 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   })
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
-  return { sectionId, memory, entry, overlay, go, showOverlay, identify, back: () => window.history.back() }
+  return { sectionId, memory, entry, users, overlay, go, showOverlay, identify, back: () => window.history.back() }
 }

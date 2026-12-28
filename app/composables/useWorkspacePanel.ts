@@ -5,13 +5,12 @@ import { entryDirty } from './useEntryDrafts'
 type Group = SidebarGroup['id']
 type ChatGroup = Group | 'other'
 
-const layoutKey = 'noteai:layout'
 const clampWidth = (width: number) => Math.min(480, Math.max(200, width))
 
-function readLayout() {
+function readLayout(key: string, legacy: boolean) {
   const layout = { width: 270, hidden: false, chats: { tables: true, notes: false, other: false } }
   try {
-    const saved = JSON.parse(localStorage.getItem(layoutKey) ?? '{}')
+    const saved = JSON.parse(localStorage.getItem(key) ?? (legacy ? localStorage.getItem('noteai:layout') : null) ?? '{}')
     if (Number.isFinite(saved.width)) layout.width = clampWidth(saved.width)
     layout.hidden = saved.hidden === true
     for (const key of Object.keys(layout.chats) as ChatGroup[]) {
@@ -25,7 +24,9 @@ function readLayout() {
 export function useWorkspacePanel(store: ReturnType<typeof useEntryDrafts>) {
   const api = useNoteApi()
   const toast = useToast()
-  const layout = reactive(readLayout())
+  const storage = useAccountStorage()
+  const layoutKey = storage.key('layout')
+  const layout = reactive(readLayout(layoutKey, storage.legacy))
   const tree = shallowRef<NotebookTree['items']>([])
   const settings = shallowRef<SidebarGroup[]>([])
   const groupNames = computed(() => ({

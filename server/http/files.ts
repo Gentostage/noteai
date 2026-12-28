@@ -7,7 +7,7 @@ import { isPicture, maxFileSize } from '../../shared/files'
 import { db } from '../db'
 import { parse } from '../engine/errors'
 import { fileInfo, resolveFiles, saveFile } from '../files'
-import { FileTooLarge, localFiles } from '../files/storage'
+import { FileTooLarge, filesFor } from '../files/storage'
 import { readJson } from './body'
 import { HttpError } from './errors'
 
@@ -28,26 +28,28 @@ function encodedName(name: string) {
 }
 
 export function fileRoutes(pool: Pool) {
-  const store = localFiles()
-
   async function upload(event: H3Event) {
     const { req, res } = event.node
     const controller = new AbortController()
     const cancel = () => controller.abort()
     res.once('close', cancel)
     try {
-      if (Number(getHeader(event, 'content-length')) > maxFileSize) throw tooLarge()
+      const declared = getHeader(event, 'content-length')
+      const length = declared === undefined ? undefined : Number(declared)
+      if (length !== undefined && length > maxFileSize) throw tooLarge()
       const clientId = parse(messageSchema.shape.clientId, getHeader(event, 'X-NoteAI-Client-Id'))
       const photo = getHeader(event, 'X-NoteAI-Photo') === '1'
-      return await saveFile(pool, store, clientId, uploadName(event), req.iterator({ destroyOnReturn: false }), controller.signal, photo)
+      return await saveFile(pool, filesFor(pool), clientId, uploadName(event), req.iterator({ destroyOnReturn: false }), controller.signal, photo, length)
     }
     catch (error) {
-      // Не уничтожаем сокет при досрочном выходе, иначе клиент не получит 413.
-      req.resume()
       if (error instanceof FileTooLarge) throw tooLarge()
       throw error
     }
-    finally { res.off('close', cancel) }
+    finally {
+      // Дочитываем тело после отказа по размеру или возврата прежней квитанции.
+      req.resume()
+      res.off('close', cancel)
+    }
   }
 
   async function download(event: H3Event, id: string) {
@@ -55,7 +57,7 @@ export function fileRoutes(pool: Pool) {
     if (!z.uuid().safeParse(id).success) throw missing
     const file = await fileInfo(db(pool), id)
     if (!file) throw missing
-    const stream = await store.read(file.id).catch((error: NodeJS.ErrnoException) => {
+    const stream = await filesFor(pool).read(file.id).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') throw missing
       throw error
     })

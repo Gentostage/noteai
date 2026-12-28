@@ -20,8 +20,8 @@ const hintId = useId()
 const root = useTemplateRef('root')
 const list = useTemplateRef('list')
 const addInput = useTemplateRef('addInput')
-const quickTarget = useState<string | undefined>('open-quick-note')
-const composer = useState('planner-quick-note', () => ({
+const quickTarget = useAccountState<string | undefined>('open-quick-note')
+const composer = useAccountState('planner-quick-note', () => ({
   body: '',
   busy: false,
   error: '',

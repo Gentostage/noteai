@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
+import type { Pool } from 'pg'
 import type { RestoreResult } from '../../shared/restore'
+import { checkRestoreQuota } from '../accounts/quota'
 import { db, withTransaction } from '../db'
 import { exclusive } from '../db/maintenance'
 import { files, restorations } from '../db/schema'
 import { databaseError, EngineError } from '../engine/errors'
 import type { ExportSettings } from '../export'
-import { localFiles } from '../files/storage'
+import { filesDirectory, filesFor } from '../files/storage'
+import { HttpError } from '../http/errors'
 import { backupInfo, inspectBackup, recordRestore, removeBackup, writeBackup } from './backups'
 import { validateDocuments } from './documents'
 import { emptyContent, restoreDismissed, restoreMetadata, stageRows } from './metadata'
@@ -15,6 +18,7 @@ import { restoreTables, verifyComputed } from './tables'
 import { validateCatalog } from './validate-catalog'
 
 function failed(error: unknown): never {
+  if (error instanceof HttpError) throw error
   try { databaseError(error) }
   catch (cause) {
     if (cause instanceof EngineError) {
@@ -29,8 +33,8 @@ function failed(error: unknown): never {
   }
 }
 
-async function removeFiles(ids: Iterable<string>) {
-  const store = localFiles()
+async function removeFiles(pool: Pool, ids: Iterable<string>) {
+  const store = filesFor(pool)
   for (const id of ids) {
     try { await store.remove(id) }
     catch { console.error('NoteAI: не удалось убрать неиспользуемое вложение.') }
@@ -47,6 +51,8 @@ export function replaceArchive(settings: ExportSettings, input: Prepared | strin
     let awaitingCommit = false
     const archive = typeof input === 'string' ? await inspectBackup(pool, input, signal) : input
     try {
+      if (archive.root !== filesDirectory(pool)) throw new EngineError('VALIDATION', 'Архив выбран в другом аккаунте.')
+      await checkRestoreQuota(pool, archive.attachmentBytes)
       const backup = await db(pool).transaction(async (tx) => {
         await tx.execute(sql`set local time zone 'UTC'`)
         await tx.execute(sql`set local lock_timeout = '2s'`)
@@ -63,6 +69,7 @@ export function replaceArchive(settings: ExportSettings, input: Prepared | strin
         obsolete = previous.map(file => file.id).filter(id => !archive.attachments.has(id))
         backupStarted = true
         await writeBackup(tx, settings, generation, signal)
+        await checkRestoreQuota(pool, archive.attachmentBytes)
         await emptyContent(tx)
         await restoreMetadata(tx, archive.info.schemaVersion)
         await restoreTables(tx, signal)
@@ -70,6 +77,7 @@ export function replaceArchive(settings: ExportSettings, input: Prepared | strin
         await validateCatalog(tx, archive.info.timeZone, new Date(archive.info.exportedAt))
         await restoreDismissed(tx)
         await verifyComputed(tx, archive.info, signal)
+        await checkRestoreQuota(pool, archive.attachmentBytes, tx)
         await publishFiles(archive, added)
         signal.throwIfAborted()
         const result = await recordRestore(tx, generation)
@@ -77,7 +85,7 @@ export function replaceArchive(settings: ExportSettings, input: Prepared | strin
         return result
       })
       // До подтверждения COMMIT все прежние файлы остаются на своих местах.
-      await removeFiles(obsolete)
+      await removeFiles(pool, obsolete)
       return { generation, backup }
     }
     catch (error) {
@@ -87,12 +95,12 @@ export function replaceArchive(settings: ExportSettings, input: Prepared | strin
         const [marker] = await withTransaction(pool, tx =>
           tx.select().from(restorations).where(eq(restorations.id, generation)), 'read')
         if (marker) {
-          await removeFiles(obsolete)
+          await removeFiles(pool, obsolete)
           return { generation, backup: backupInfo(marker) }
         }
       }
-      await removeFiles(added)
-      if (backupStarted) await removeBackup(generation).catch(() => {})
+      await removeFiles(pool, added)
+      if (backupStarted) await removeBackup(pool, generation).catch(() => {})
       failed(error)
     }
     finally {

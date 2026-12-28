@@ -3,7 +3,7 @@ import { getRequestHeader, type H3Event } from 'h3'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { transcriptionCost } from '../assistant/pricing'
-import { ModelError } from '../assistant/provider'
+import { ModelAccessError, ModelError, type ModelAccessCode } from '../assistant/provider'
 import type { Transcriber } from '../assistant/transcription'
 import { db } from '../db'
 import { chats, sections, transcriptions } from '../db/schema'
@@ -13,6 +13,14 @@ const maxBytes = 25_000_000
 const maxSeconds = 300
 const uuid = z.uuid().toLowerCase()
 const pcmSubtype = Buffer.from('0100000000001000800000aa00389b71', 'hex')
+const accessStatus = {
+  MODEL_ACCESS_DISABLED: 403,
+  MODEL_KEY_REQUIRED: 403,
+  MODEL_KEY_UNAVAILABLE: 503,
+  MODEL_ACCESS_UNAVAILABLE: 503,
+  MODEL_SPEND_LIMIT: 429,
+  MODEL_PRICE_UNKNOWN: 503,
+} satisfies Record<ModelAccessCode, number>
 
 const tooLarge = () => new HttpError(413, 'BODY_TOO_LARGE', 'Запись больше 25 МБ.')
 const invalidAudio = () => new HttpError(
@@ -115,6 +123,7 @@ export function transcriptionRoute(pool: Pool, provider: Transcriber, timeoutMs 
       connection.signal.throwIfAborted()
       const context = contextOf(event)
       const wav = await readAudio(event, connection.signal)
+      await event.context.revalidateSession?.()
       const audioMs = audioDuration(wav)
       const { chatId, sectionId } = context
       const id = await database.transaction(async (tx) => {
@@ -146,7 +155,7 @@ export function transcriptionRoute(pool: Pool, provider: Transcriber, timeoutMs 
       let outcome: 'success' | 'error' | 'interrupted' = 'error'
       try {
         signal.throwIfAborted()
-        const job = Promise.resolve().then(() => provider.transcribe(wav, signal))
+        const job = Promise.resolve().then(() => provider.transcribe(wav, signal, audioMs))
         const text = await Promise.race([job, cancellation.promise])
         signal.throwIfAborted()
         outcome = 'success'
@@ -155,6 +164,7 @@ export function transcriptionRoute(pool: Pool, provider: Transcriber, timeoutMs 
       catch (error) {
         if (signal.reason === interrupted) outcome = 'interrupted'
         signal.throwIfAborted()
+        if (error instanceof ModelAccessError) throw new HttpError(accessStatus[error.code], error.code, error.message)
         throw new HttpError(502, 'TRANSCRIPTION_FAILED',
           error instanceof ModelError ? error.message : 'Не удалось распознать речь. Попробуйте ещё раз.')
       }

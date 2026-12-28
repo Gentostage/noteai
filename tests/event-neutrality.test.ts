@@ -29,7 +29,7 @@ const exactWords = new Set([
 // в app.goals. Запрет тематической справки topic:goal проверяет recipes.test.ts.
 // Остальные технические омонимы допустимы только в указанных файлах.
 const allowed: Record<string, readonly string[]> = {
-  'server/auth/index.ts': ['account'], // единственная учётная запись приложения
+  'server/auth/index.ts': ['account'], // прежний вход и данные до перехода на реестр
   'server/assistant/spending.ts': ['spending'], // фактическая стоимость запросов к модели
   'server/assistant/feed.ts': ['spending'], // импорт того же расчёта для журнала
   'shared/widgets.ts': ['wallet', 'dumbbell', 'book', 'car'], // совместимость ID сохранённых иконок
@@ -37,7 +37,26 @@ const allowed: Record<string, readonly string[]> = {
   'server/runtime.ts': ['rub'], // значение настройки NOTEAI_CURRENCY по умолчанию
   'server/http/api.ts': ['rub'], // та же настройка в HTTP API
   'server/assistant/chat.ts': ['rub'], // та же настройка при создании чата
+  'server/accounts/spend.ts': ['расход', 'расхода'], // стоимость модели для пользователя
+  'app/components/UsersPage.vue': ['spending', 'расход'], // лимит общего ключа
+  'app/components/AccountSettings.vue': ['расход', 'счёт'], // оплата собственного ключа OpenAI
+  'app/utils/accountFormat.ts': ['spending'], // подпись к этому лимиту
 }
+
+// Account — учётная запись NoteAI. Допуск только в реестре и там, где
+// проверяется сессия или выбирается персональное хранилище и его квота.
+const identityFiles = new Set([
+  'server/accounts/auth.ts', 'server/accounts/databases.ts', 'server/accounts/instances.ts', 'server/accounts/keys.ts',
+  'server/accounts/model.ts', 'server/accounts/quota.ts', 'server/accounts/registry.ts', 'server/accounts/settings.ts',
+  'server/accounts/spend.ts', 'server/runtime.ts', 'server/http/accounts.ts', 'server/http/events.ts', 'server/http/api.ts',
+  'server/files/index.ts', 'server/restore/index.ts', 'shared/accounts.ts', 'shared/model.ts',
+  'app/components/AccountSettings.vue', 'app/components/UsersPage.vue', 'app/components/NoteWorkspace.vue',
+  'app/components/NotesPane.vue', 'app/components/PlannerNotes.vue', 'app/components/QuickNotes.vue',
+  'app/pages/index.vue', 'app/utils/accountFormat.ts', 'app/composables/useAccountSession.ts',
+  'app/composables/useWorkspacePanel.ts', 'app/composables/useDocumentDrafts.ts', 'app/composables/useNoteApi.ts',
+  'app/composables/useNoteChat.ts', 'app/composables/usePlannerPages.ts', 'app/composables/useSidebarTree.ts',
+  'app/composables/useReminderNotifications.ts', 'app/composables/useRestoreArchive.ts', 'app/composables/useEditorFiles.ts',
+])
 
 function subjectWords(text: string) {
   const words = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().match(/[\p{L}\p{N}]+/gu)
@@ -58,6 +77,7 @@ it('приложение, сервер и общая модель не соде�
     const lines = [file, ...readFileSync(join(root, file), 'utf8').split('\n')]
     for (const [number, line] of lines.entries()) {
       for (const word of subjectWords(line)) {
+        if ((word === 'account' || word === 'accounts') && identityFiles.has(file)) continue
         if (!allowed[file]?.includes(word)) matches.push(`${file}:${number} ${word}`)
       }
     }

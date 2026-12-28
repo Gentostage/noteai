@@ -6,7 +6,7 @@ export function useSession() {
 }
 
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number, readonly details?: { extension?: EntryExtension }) {
+  constructor(message: string, readonly status: number, readonly details?: { extension?: EntryExtension }, readonly code?: string) {
     super(message)
   }
 }
@@ -40,24 +40,30 @@ function readableError(path: string, error?: { code: string, message: string }) 
 export function useNoteApi() {
   const base = useRuntimeConfig().public.apiBase.replace(/\/$/, '')
   const session = useSession()
+  const account = session.value?.account.id
   const windowId = useWindowId()
   return async function api<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+    if (account && session.value?.account.id !== account) throw new RequestError('Сеанс завершён. Войдите снова.', 401)
     const method = options.method ?? 'GET'
     const response = await fetch(base + path, {
       method, signal: options.signal, credentials: 'include',
-      headers: method === 'GET' ? {} : {
-        'Content-Type': options.binary?.contentType ?? 'application/json', 'X-NoteAI': '1',
-        ...(session.value && { 'X-NoteAI-Generation': session.value.generation }),
-        ...(!options.notifySelf && { 'X-NoteAI-Window': windowId }),
-        ...options.binary?.headers,
+      headers: {
+        ...(account && { 'X-NoteAI-Account': account }),
+        ...(method !== 'GET' && {
+          'Content-Type': options.binary?.contentType ?? 'application/json', 'X-NoteAI': '1',
+          ...(account && { 'X-NoteAI-Generation': session.value?.generation ?? '' }),
+          ...(!options.notifySelf && { 'X-NoteAI-Window': windowId }),
+          ...options.binary?.headers,
+        }),
       },
       body: options.binary?.body ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     })
     const result = await response.json().catch(() => null)
-    if (response.status === 401 && path !== '/auth/login') session.value = null
-    if (response.status === 409 && result?.error?.code === 'RESTORED') window.location.reload()
+    if (account && session.value?.account.id !== account) throw new RequestError('Сеанс завершён. Войдите снова.', 401)
+    if (response.status === 401 && account && ['UNAUTHORIZED', 'SESSION_EXPIRED'].includes(result?.error?.code)) session.value = null
+    if (response.status === 409 && ['RESTORED', 'ACCOUNT_CHANGED'].includes(result?.error?.code)) window.location.reload()
     if (!response.ok || result === null) {
-      throw new RequestError(readableError(path, result?.error), response.status, result?.error?.details)
+      throw new RequestError(readableError(path, result?.error), response.status, result?.error?.details, result?.error?.code)
     }
     return result as T
   }

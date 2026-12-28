@@ -44,7 +44,7 @@ export function restoreRoutes(settings: ExportSettings, exporting: () => boolean
         throw new HttpError(415, 'CONTENT_TYPE', 'Выберите ZIP из профиля NoteAI.')
       }
       if (res.destroyed) controller.abort()
-      const archive = await inspectArchive(req.iterator({ destroyOnReturn: false }), signal)
+      const archive = await inspectArchive(req.iterator({ destroyOnReturn: false }), signal, settings.pool)
       selected = { archive, session, expiry: timeout() }
       signal.throwIfAborted()
       return archive.preview
@@ -101,5 +101,5 @@ export function restoreRoutes(settings: ExportSettings, exporting: () => boolean
     if (!working) void release()
   }
 
-  return { handle, close }
+  return { handle, close, active: () => working || !!selected }
 }

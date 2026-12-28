@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { AccountInfo } from '#shared/accounts'
 import type { NotePreview } from '#shared/notes'
 import { noteDirty, noteValidation, type NoteDraft, type NoteFields, type NoteWrite } from '~/composables/useNoteDrafts'
 import { RequestError } from '~/composables/useNoteApi'
@@ -12,17 +13,22 @@ const props = defineProps<{
   store: ReturnType<typeof useNoteDrafts>
   profile: boolean
   notifications: ReturnType<typeof useReminderNotifications>['settings']
+  account?: AccountInfo
+  accountError: string
+  accountLoading: boolean
 }>()
 const emit = defineEmits<{
   back: []
   journal: [opener: HTMLElement]
   opened: [entry: { key: string, id?: string }]
+  users: []
+  accountRefresh: []
+  accountUpdated: [account: AccountInfo]
 }>()
 const screenName = computed(() => props.profile ? 'Профиль' : 'Память')
-const session = useSession()
 const mode = useColorMode()
-const loggingOut = ref(false)
 const exportUrl = useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/export/'
+const resourceUrl = useAccountResourceUrl()
 const preparing = ref(false)
 const exportError = ref('')
 
@@ -33,7 +39,7 @@ async function downloadAll() {
   try {
     const archive = await api<{ id: string, name: string }>('/export', { method: 'POST', body: {} })
     const link = document.createElement('a')
-    link.href = exportUrl + encodeURIComponent(archive.id)
+    link.href = resourceUrl(exportUrl + encodeURIComponent(archive.id))
     link.download = archive.name
     link.click()
   }
@@ -41,20 +47,6 @@ async function downloadAll() {
     exportError.value = error instanceof RequestError ? error.message : 'Не удалось скачать архив. Проверьте подключение.'
   }
   finally { preparing.value = false }
-}
-
-async function logout() {
-  if (loggingOut.value) return
-  loggingOut.value = true
-  try {
-    await api('/auth/logout', { method: 'POST' })
-    forgetPending()
-    session.value = null
-  }
-  catch {
-    if (session.value) toast.add({ title: 'Не удалось выйти. Проверьте подключение.', color: 'error' })
-  }
-  finally { loggingOut.value = false }
 }
 
 const searchThreshold = 10
@@ -440,10 +432,11 @@ async function undoEdit() {
               >Скачать всё</UButton>
             </RestoreArchive>
             <p v-if="exportError" role="alert" class="text-sm text-error">{{ exportError }}</p>
-            <UButton v-if="!session?.localAccess" variant="ghost" color="neutral" class="setting" :loading="loggingOut" @click="logout">
-              Выйти
-            </UButton>
           </section>
+          <AccountSettings
+            v-if="profile" :info="account" :error="accountError" :loading="accountLoading"
+            @users="emit('users')" @refresh="emit('accountRefresh')" @updated="emit('accountUpdated', $event)"
+          />
         </div>
       </div>
     </template>

@@ -2,6 +2,7 @@ import { and, asc, eq, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Pool, PoolClient } from 'pg'
 import type { z } from 'zod'
+import { filesFor } from '../files/storage'
 import { db } from '../db'
 import { beginRequest } from '../db/maintenance'
 import { chats, messageFiles, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
@@ -21,15 +22,20 @@ import { decidePhotoPlan, postPhotoPlan, type PhotoDraft } from './photo-plans'
 export type { ChatEvent } from '../../shared/chat'
 
 type ChatMessage = typeof messages.$inferSelect
-type Settings = { pool: Pool, provider: ModelProvider, timeZone: string, currency?: string, timeoutMs?: number, requestTimeoutMs?: number, now?: Date }
+type Settings = {
+  pool: Pool, provider: ModelProvider, timeZone: string, currency?: string, timeoutMs?: number, requestTimeoutMs?: number, now?: Date,
+  runTurnSlot?: (action: () => Promise<void>, signal: AbortSignal) => Promise<void>
+}
 const pending = and(eq(messages.role, 'user'), eq(messages.status, 'processing'))
 
 export function createChat({
-  pool, provider, timeZone, currency = 'RUB', timeoutMs = 300_000, requestTimeoutMs, now,
+  pool, provider, timeZone, currency = 'RUB', timeoutMs = 300_000, requestTimeoutMs, now, runTurnSlot = action => action(),
 }: Settings) {
   const database = db(pool)
   const listeners = new Set<(event: ChatEvent) => void>()
   const shutdown = new AbortController()
+  let paused = false
+  let draining = 0
   let owner: PoolClient | undefined
   let startup: Promise<void> | undefined
   let queue = Promise.resolve()
@@ -165,7 +171,7 @@ export function createChat({
   async function drain() {
     const proposal = alias(messages, 'proposal')
     const original = alias(messages, 'original')
-    while (!shutdown.signal.aborted) {
+    while (!paused && !shutdown.signal.aborted) {
       const [next] = await database.select({
         message: messages, originalTime: original.createdAt, homeChatId: original.chatId,
       }).from(messages)
@@ -174,15 +180,20 @@ export function createChat({
         .leftJoin(original, eq(original.id, proposal.replyTo))
         .where(and(pending, isNull(messages.startedAt)))
         .orderBy(asc(messages.position)).limit(1)
-      if (!next || shutdown.signal.aborted) return
-      await database.update(messages).set({ startedAt: new Date() }).where(eq(messages.id, next.message.id))
-      await processTurn(next.message, next.originalTime)
-      if (next.homeChatId) emit({ type: 'data_changed', chatId: next.homeChatId, change: { targets: ['chats'] } })
+      if (!next || paused || shutdown.signal.aborted) return
+      // Ждём общую очередь до startedAt. Незахваченные ходы можно продолжить после SIGTERM.
+      await runTurnSlot(async () => {
+        if (paused || shutdown.signal.aborted) return
+        await database.update(messages).set({ startedAt: new Date() }).where(eq(messages.id, next.message.id))
+        await processTurn(next.message, next.originalTime)
+        if (next.homeChatId) emit({ type: 'data_changed', chatId: next.homeChatId, change: { targets: ['chats'] } })
+      }, shutdown.signal)
     }
   }
 
   function schedule() {
-    queue = queue.then(drain, drain)
+    draining++
+    queue = queue.then(drain, drain).finally(() => { draining-- })
     // Ошибки модели уже записаны в ленту. Здесь возможна недоступность самой БД.
     void queue.catch(() => console.error('NoteAI: ошибка очереди сообщений. Проверьте подключение к БД.'))
   }
@@ -234,8 +245,8 @@ export function createChat({
 
   async function submit(input: z.infer<typeof sendMessageSchema>) {
     await start()
-    if (shutdown.signal.aborted) throw new EngineError('BUSY', 'Очередь сообщений временно недоступна.')
-    const { message, inserted } = await database.transaction(tx => insertTurn(tx, input))
+    if (paused || shutdown.signal.aborted) throw new EngineError('BUSY', 'Очередь сообщений временно недоступна.')
+    const { message, inserted } = await database.transaction(tx => insertTurn(tx, input, filesFor(pool)))
     if (inserted) {
       emit({ type: 'accepted', chatId: message.chatId, messageId: message.id })
       schedule()
@@ -257,7 +268,9 @@ export function createChat({
 
   return {
     start,
-    isReady: () => owner !== undefined && !shutdown.signal.aborted,
+    isReady: () => owner !== undefined && !paused && !shutdown.signal.aborted,
+    busy: () => draining > 0,
+    pause: () => { paused = true },
     stop: () => shutdown.abort(),
     idle,
     async send(input: unknown) {
@@ -268,7 +281,7 @@ export function createChat({
       const { proposalId } = parse(confirmSchema, input)
       return enqueue(async () => {
         await start()
-        if (shutdown.signal.aborted) throw new EngineError('BUSY', 'Очередь сообщений временно недоступна.')
+        if (paused || shutdown.signal.aborted) throw new EngineError('BUSY', 'Очередь сообщений временно недоступна.')
         const { chatId, forwarded } = await dispatchProposal(pool, proposalId)
         notifyForwarded(chatId, forwarded)
         if (forwarded.length) schedule()

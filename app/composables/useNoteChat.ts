@@ -52,53 +52,54 @@ export type ChatArea = {
   request: number
 }
 
-const storageKey = 'noteai:pending-chats'
-const generationKey = 'noteai:pending-generation'
-const legacyStorageKey = 'noteai:pending'
-
 export function hasChatDraft(state: ChatView) {
   return !!(state.draft.trim() || state.photos.length || state.voice.audio || state.voice.status !== 'idle')
 }
 
-function persisted(generation: string): Submission[] {
+function persisted(generation: string, storage: ReturnType<typeof useAccountStorage>): Submission[] {
   try {
-    if ((sessionStorage.getItem(generationKey) ?? 'initial') !== generation) {
-      forgetPending()
-      return []
-    }
-    const data: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? '[]')
+    const saved = sessionStorage.getItem(storage.key('pending-chats'))
+    const legacy = !saved && storage.legacy
+    const envelope = saved ? JSON.parse(saved) ?? {} : {}
+    const storedGeneration = legacy ? sessionStorage.getItem('noteai:pending-generation') ?? 'initial' : envelope.generation
+    if (storedGeneration !== generation) return []
+    const data: unknown = legacy ? JSON.parse(sessionStorage.getItem('noteai:pending-chats') ?? '[]') : envelope.items
     const stored = Array.isArray(data) ? data.filter((item): item is Submission =>
       item && typeof item.clientId === 'string' && typeof item.text === 'string'
       && (item.chatId == null || typeof item.chatId === 'string')
       && (item.sectionId === null || typeof item.sectionId === 'string')) : []
-    const legacy = JSON.parse(sessionStorage.getItem(legacyStorageKey) ?? 'null')
-    if (typeof legacy?.clientId === 'string' && typeof legacy.text === 'string'
-      && !stored.some(item => item.clientId === legacy.clientId)) {
+    const previous = legacy ? JSON.parse(sessionStorage.getItem('noteai:pending') ?? 'null') : null
+    if (typeof previous?.clientId === 'string' && typeof previous.text === 'string'
+      && !stored.some(item => item.clientId === previous.clientId)) {
       // Прежняя отправка без chatId продолжает основной чат через совместимый API.
-      stored.push({ clientId: legacy.clientId, text: legacy.text, sectionId: null })
+      stored.push({ clientId: previous.clientId, text: previous.text, sectionId: null })
     }
     return stored
   }
   catch { return [] }
 }
 
-export function forgetPending() {
+export function forgetPending(storage: ReturnType<typeof useAccountStorage>) {
   try {
-    sessionStorage.removeItem(storageKey)
-    sessionStorage.removeItem(generationKey)
-    sessionStorage.removeItem(legacyStorageKey)
+    sessionStorage.removeItem(storage.key('pending-chats'))
+    if (storage.legacy) {
+      sessionStorage.removeItem('noteai:pending-chats')
+      sessionStorage.removeItem('noteai:pending-generation')
+      sessionStorage.removeItem('noteai:pending')
+    }
   }
   catch { /* Хранилище недоступно. */ }
 }
 
 export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminders: {
   enabled: Readonly<Ref<boolean>>, refresh: () => void,
-}) {
+}, refreshAccount: () => void) {
   const api = useNoteApi()
   const windowId = useWindowId()
   const generation = useSession().value!.generation
+  const storage = useAccountStorage()
   const toast = useToast()
-  const url = useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/events'
+  const url = useAccountResourceUrl()(useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/events')
   const connected = ref(false)
   const chats = new Map<string, ChatView>()
   const areas = new Map<string | null, ChatArea>()
@@ -149,7 +150,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     return state
   }
 
-  for (const pending of persisted(generation)) {
+  for (const pending of persisted(generation, storage)) {
     const { chatId, sectionId } = pending
     const state = chatId ? chatFor(sectionId, chatId) : makeChat(sectionId)
     state.pending = pending
@@ -159,9 +160,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
 
   function savePending() {
     try {
-      sessionStorage.removeItem(legacyStorageKey)
-      sessionStorage.setItem(storageKey, JSON.stringify([...submissions].map(state => state.pending)))
-      sessionStorage.setItem(generationKey, generation)
+      sessionStorage.setItem(storage.key('pending-chats'), JSON.stringify({ generation, items: [...submissions].map(state => state.pending) }))
     }
     catch { /* Запросы остаются в памяти вкладки. */ }
   }
@@ -570,13 +569,14 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     }
     heartbeat()
     source.addEventListener('heartbeat', heartbeat)
+    source.addEventListener('account', () => { if (source === stream) refreshAccount() })
     source.addEventListener('restored', (event) => {
       const update = JSON.parse(event.data)
       if (source !== stream || update.generation === generation) return
       disconnect()
       // Событие может прийти до ответа на POST. «Отменить» показываем только инициатору.
       if (update.windowId !== windowId) window.location.reload()
-      else afterRestore(update)
+      else afterRestore(update, storage.key('restored'))
     })
     source.addEventListener('ready', async (event) => {
       if (source !== stream) return
@@ -585,6 +585,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
         return window.location.reload()
       }
       connected.value = true
+      refreshAccount()
       if (document.hidden) return reminders.refresh()
       // Подписка уже действует. Даже после перезапуска процесса обычные чтения
       // покрывают весь разрыв, не требуя хранить или воспроизводить события.
@@ -606,8 +607,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
       disconnect()
       if (!navigator.onLine || (document.hidden && !reminders.enabled.value)) return
       // Обычное чтение обнаружит истечение сессии, EventSource не отдаёт HTTP-статус.
-      if (document.hidden) reminders.refresh()
-      else if (active) void refreshArea(active)
+      refreshAccount()
       reconnectTimer = setTimeout(connect, 2000)
     }
   }

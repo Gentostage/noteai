@@ -2,24 +2,37 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import type { Pool } from 'pg'
 import { maxFileSize } from '../../shared/files'
 import { cleanImage, PhotoFormatError } from './image'
 
 export class FileTooLarge extends Error {}
 
-export const filesDirectory = () => resolve(process.env.NOTEAI_FILES_DIR || '.data/files')
+const directories = new WeakMap<Pool, string>()
+export const storedFileId = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/
+
+export function bindFiles(pool: Pool, directory: string) {
+  directories.set(pool, resolve(directory))
+}
+
+export function filesDirectory(pool?: Pool) {
+  return (pool && directories.get(pool)) ?? resolve(process.env.NOTEAI_FILES_DIR || '.data/files')
+}
+
+export const backupDirectory = (pool?: Pool) => join(filesDirectory(pool), '.restore')
+export const filesFor = (pool: Pool) => localFiles(filesDirectory(pool))
 
 export function localFiles(directory = filesDirectory()) {
   const root = resolve(directory)
   // ID генерируется сервером. Имя из запроса никогда не участвует в пути.
   function path(id: string) {
-    if (!/^[\da-f-]{36}$/.test(id)) throw new Error('Неверный ID файла.')
+    if (!storedFileId.test(id)) throw new Error('Неверный ID файла.')
     return join(root, id)
   }
 
   return {
     path,
-    async write(id: string, source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false) {
+    async write(id: string, source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false, checkSize?: (size: number) => void) {
       const file = path(id)
       const temp = file + '.part'
       const hash = createHash('sha256')
@@ -29,6 +42,7 @@ export function localFiles(directory = filesDirectory()) {
         for await (const chunk of source) {
           signal.throwIfAborted()
           if (size + chunk.length > maxFileSize) throw new FileTooLarge()
+          checkSize?.(size + chunk.length)
           if (size < head.length) chunk.copy(head, size)
           size += chunk.length
           hash.update(chunk)
@@ -56,6 +70,7 @@ export function localFiles(directory = filesDirectory()) {
           height = image.height
           size = image.data.length
           if (size > maxFileSize) throw new FileTooLarge()
+          checkSize?.(size)
           const cleaned = createHash('sha256').update(image.data).digest('hex')
           if (sha256 !== cleaned) await writeFile(temp, image.data, { signal })
           sha256 = cleaned

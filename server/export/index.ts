@@ -9,7 +9,7 @@ import {
   catalogState, chats, files, goals, goalTargets, messageFiles, messages, options, photoPlans, proposalDeliveries, rules,
   ruleSuggestions, sidebarGroups, widgets, widgetTemplates,
 } from '../db/schema'
-import { localFiles } from '../files/storage'
+import { filesFor } from '../files/storage'
 import { exportDocuments } from './documents'
 import { array, pages, selectColumns, Staging } from './staging'
 import { exportTables } from './tables'
@@ -17,8 +17,8 @@ import { zip } from './zip'
 
 export type ExportSettings = { pool: Pool, timeZone: string, currency: string }
 
-async function* attachments(tx: Tx, stage: Staging, backup: boolean) {
-  const store = localFiles()
+async function* attachments(tx: Tx, stage: Staging, pool: Pool, backup: boolean) {
+  const store = filesFor(pool)
   const missing: { id: string, name: string }[] = []
   async function* list() {
     const query = sql`${selectColumns(files, ['id', 'name', 'type', 'size', 'width', 'height', 'sha256', 'createdAt'])} order by ${files.id}`
@@ -94,7 +94,7 @@ async function* manifest(tx: Tx, stage: Staging, settings: ExportSettings, now: 
   yield* list('forwardedMessages', sql`${selectColumns(proposalDeliveries, [
     'proposalId', 'sectionId', 'messageId', 'error',
   ])} order by proposal_id, section_id`)
-  yield* attachments(tx, stage, backup)
+  yield* attachments(tx, stage, settings.pool, backup)
   yield '}\n'
 }
 

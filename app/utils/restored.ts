@@ -1,9 +1,8 @@
 import type { RestoreResult } from '#shared/restore'
 
-const notice = 'noteai:restored'
 let reloading = false
 
-export function afterRestore(result: RestoreResult) {
+export function afterRestore(result: RestoreResult, notice: string) {
   // SSE и ответ на POST могут прийти в любом порядке.
   if (reloading) return
   reloading = true
@@ -12,7 +11,7 @@ export function afterRestore(result: RestoreResult) {
   window.location.reload()
 }
 
-export function takeRestoreNotice(generation: string) {
+export function takeRestoreNotice(generation: string, notice: string) {
   try {
     const id = sessionStorage.getItem(notice)
     sessionStorage.removeItem(notice)

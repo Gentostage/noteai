@@ -1,67 +1,86 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { Pool } from 'pg'
-import { createChat } from './assistant/chat'
-import { openAIProvider } from './assistant/openai'
-import { openAITranscriber } from './assistant/transcription'
+import { defineEventHandler, setResponseStatus, type H3Event } from 'h3'
+import { registryConfig } from './accounts/model'
+import { openRegistry } from './accounts/registry'
 import { assertLocalAccessHost } from './auth/local-access'
-import { createApi } from './http/api'
-import { clearExpiredEntries } from './engine/entry-life'
-import { indexLegacyLinks } from './engine/entry-links'
-import { availableBackups } from './restore/backups'
+import { usersApi } from './http/accounts'
+import { route } from './http/api'
 
 function createRuntime() {
   assertLocalAccessHost()
-  const connectionString = process.env.DATABASE_URL
-  if (!connectionString) throw new Error('В окружении сервера не задан DATABASE_URL.')
-  const pool = new Pool({ connectionString, connectionTimeoutMillis: 2000, lock_timeout: 2000 })
-  pool.on('error', () => console.error('NoteAI: потеряно соединение с БД.'))
-  const timeZone = process.env.NOTEAI_TIME_ZONE || 'Europe/Moscow'
+  const config = registryConfig()
   const currency = process.env.NOTEAI_CURRENCY?.trim().toUpperCase() || 'RUB'
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('В NOTEAI_CURRENCY нужен трёхбуквенный код валюты.')
   const effort = process.env.OPENAI_REASONING_EFFORT
-  const credentials = { apiKey: process.env.OPENAI_API_KEY, proxyUrl: process.env.AI_PROXY_URL }
-  const provider = openAIProvider({
-    ...credentials, model: process.env.OPENAI_MODEL,
-    effort: effort === 'low' || effort === 'none' ? effort : undefined,
-  })
-  const chat = createChat({ pool, provider, timeZone, currency })
-  const transcriber = openAITranscriber({ ...credentials, model: process.env.OPENAI_TRANSCRIBE_MODEL })
-  const api = createApi(pool, chat, timeZone, currency, transcriber)
   const shutdown = new AbortController()
   let startup: Promise<void> | undefined
   let closing: Promise<void> | undefined
-  let cleanup: ReturnType<typeof setInterval> | undefined
+  let owner: ReturnType<typeof usersApi> | undefined
+  let dispose: (() => Promise<void>) | undefined
 
-  async function expireQuickNotes() {
-    try { await availableBackups(pool) }
-    catch {
-      if (!shutdown.signal.aborted) console.error('NoteAI: очистку копий повторим позже.')
-    }
+  async function connect() {
+    const registry = await openRegistry(config)
     try {
-      if (await clearExpiredEntries({ pool, timeZone })) chat.notifyChange({ targets: ['planner'] })
+      // На реестр один процесс. Без этой блокировки два экземпляра могли бы
+      // параллельно допустить запросы к общему ключу и принимать загрузки.
+      const connection = await registry.pool.connect()
+      let lost = false
+      connection.on('error', () => {
+        lost = true
+        if (!shutdown.signal.aborted && owner === server) {
+          server.beginShutdown()
+          owner = undefined
+          const previous = dispose
+          dispose = undefined
+          startup = (async () => {
+            await previous?.().catch(() => {})
+            await start()
+          })()
+        }
+      })
+      const server = usersApi(registry, {
+        currency, trustedProxy: process.env.NOTEAI_TRUSTED_PROXY, secret: process.env.NOTEAI_SECRET,
+        apiKey: process.env.OPENAI_API_KEY, proxyUrl: process.env.AI_PROXY_URL,
+        model: process.env.OPENAI_MODEL, transcriptionModel: process.env.OPENAI_TRANSCRIBE_MODEL,
+        effort: effort === 'low' || effort === 'none' ? effort : undefined,
+      })
+      try {
+        const { rows } = await connection.query("select pg_try_advisory_lock(hashtext('noteai.runtime')) as owned")
+        if (!rows[0].owned) throw new Error()
+        await server.start()
+        if (lost || shutdown.signal.aborted) throw new Error()
+        owner = server
+        dispose = async () => {
+          try { await server.close() }
+          finally {
+            connection.release(true)
+            await registry.close()
+          }
+        }
+      }
+      catch (error) {
+        try { await server.close() }
+        finally { connection.release(true) }
+        throw error
+      }
     }
-    catch {
-      if (!shutdown.signal.aborted) console.error('NoteAI: очистку архива быстрых заметок повторим позже.')
+    catch (error) {
+      await registry.close()
+      throw error
     }
   }
 
-  async function startQueue() {
+  async function start() {
     let logged = false
     while (!shutdown.signal.aborted) {
       try {
-        await indexLegacyLinks(pool)
-        await chat.start()
-        if (!shutdown.signal.aborted) {
-          void expireQuickNotes()
-          cleanup = setInterval(expireQuickNotes, 60 * 60 * 1000)
-          cleanup.unref()
-        }
+        await connect()
         return
       }
       catch {
         if (shutdown.signal.aborted) return
         if (!logged) {
-          console.error('NoteAI: очередь сообщений недоступна. Повторяем запуск.')
+          console.error('NoteAI: проверьте реестр, права PostgreSQL, миграции и блокировку сервера. Повторяем запуск.')
           logged = true
         }
         try { await delay(1000, undefined, { signal: shutdown.signal }) }
@@ -71,23 +90,29 @@ function createRuntime() {
   }
 
   function beginShutdown() {
-    if (shutdown.signal.aborted) return
     shutdown.abort()
-    clearInterval(cleanup)
-    api.close()
-    chat.stop()
+    owner?.beginShutdown()
   }
 
   async function close() {
     beginShutdown()
     await startup
-    try { await chat.close() }
-    finally { await pool.end() }
+    await dispose?.()
+  }
+
+  function unavailable(event: H3Event) {
+    setResponseStatus(event, 503)
+    return route(event) === 'GET /api/health'
+      ? { ok: false }
+      : { error: { code: 'BUSY', message: 'Сервер запускается. Повторите через несколько секунд.' } }
   }
 
   return {
-    api,
-    start: () => startup ??= startQueue(),
+    api: {
+      guard: defineEventHandler(event => owner && !shutdown.signal.aborted ? owner.guard(event) : unavailable(event)),
+      handler: defineEventHandler(event => owner && !shutdown.signal.aborted ? owner.handler(event) : unavailable(event)),
+    },
+    start: () => startup ??= start(),
     beginShutdown,
     close: () => closing ??= close(),
   }

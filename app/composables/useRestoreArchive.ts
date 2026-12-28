@@ -18,6 +18,7 @@ function unavailable(error: unknown) {
 
 export function useRestoreArchive() {
   const api = useNoteApi()
+  const restoreNotice = useAccountStorage().key('restored')
   const dialog = shallowRef<RestoreDialog>()
   const backups = shallowRef<RestoreBackup[]>([])
   const loadingBackups = ref(false)
@@ -143,7 +144,7 @@ export function useRestoreArchive() {
         error.value = ''
         setBackups([result.backup, ...backups.value.filter(backup => backup.id !== result.backup.id)])
       }
-      try { afterRestore(result) }
+      try { afterRestore(result, restoreNotice) }
       catch { error.value = 'Данные заменены. Обновите страницу, чтобы их открыть.' }
       finally { show() }
     }

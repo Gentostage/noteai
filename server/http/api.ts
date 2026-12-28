@@ -7,6 +7,7 @@ import { journalPage } from '../assistant/feed'
 import { decideRuleSuggestion } from '../assistant/rule-suggestions'
 import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
+import { checkWriteQuota, purgeFiles } from '../accounts/quota'
 import { beginRequest } from '../db/maintenance'
 import { currentGeneration } from '../restore/backups'
 import {
@@ -65,7 +66,7 @@ const undo = z.union([
 const save = saveChartSchema.extend(mutation.shape)
 const remove = removeChartSchema.extend(mutation.shape)
 
-function route(event: H3Event) {
+export function route(event: H3Event) {
   return `${event.method} ${getRequestURL(event).pathname}`
 }
 
@@ -73,7 +74,7 @@ const errorStatus: Partial<Record<ErrorCode, number>> = {
   NOT_FOUND: 404, CONFLICT: 409, DEPENDENCY: 409, BUSY: 503,
 }
 
-function failure(event: H3Event, error: unknown) {
+export function failure(event: H3Event, error: unknown) {
   if (error instanceof HttpError) {
     setResponseStatus(event, error.status)
     return { error: { code: error.code, message: error.message } }
@@ -86,8 +87,14 @@ function failure(event: H3Event, error: unknown) {
   return { error: { code: 'INTERNAL', message: 'Не удалось обработать запрос.' } }
 }
 
-export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = 'RUB', transcriber?: Transcriber) {
-  const streams = eventStreams(pool, chat)
+const removals = new Set([
+  'removeGoal', 'archiveSection', 'archiveCollection', 'archiveField', 'archiveOption',
+  'archiveRelation', 'deleteRecord', 'delete', 'archiveQuick', 'remove',
+])
+
+export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = 'RUB', transcriber?: Transcriber,
+  validate?: (event: H3Event) => Promise<void>) {
+  const streams = eventStreams(pool, chat, validate)
   let home = homeReader(pool, timeZone)
   const files = fileRoutes(pool)
   const transcribe = transcriptionRoute(pool, transcriber ?? openAITranscriber({}))
@@ -118,35 +125,44 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       expectedSchemaVersion: request.expectedSchemaVersion,
     })
     switch (path) {
-      case 'POST /api/planner/reminders': return respondToReminders(input, { pool, timeZone, onCommit })
+      case 'POST /api/planner/reminders':
+        await checkWriteQuota(pool)
+        return respondToReminders(input, { pool, timeZone, onCommit })
       case 'POST /api/planner/entries': {
         const request = parse(editEntries, input)
+        if (!request.commands.every(c => removals.has(c.op))) await checkWriteQuota(pool)
         return changeEntries(request.commands, { ...context(request, 'Ежедневник'), editId: request.editId, windowId })
       }
       case 'POST /api/notes': {
         const request = parse(editNote, input)
+        if (!('remove' in request.note)) await checkWriteQuota(pool)
         // source участвует в проверке повторного запроса.
         return changeNote(request.note, { ...context(request, 'Правка заметки'), editId: request.editId })
       }
       case 'POST /api/notes/suggestion': {
+        if ((input as { decision?: string } | null)?.decision !== 'decline') await checkWriteQuota(pool)
         const result = await decideRuleSuggestion(pool, input)
         onCommit({ targets: ['memory', 'chats'] })
         return result
       }
       case 'POST /api/widgets': {
         const request = parse(widgets, input)
+        if (!request.commands.every(c => removals.has(c.op))) await checkWriteQuota(pool)
         return changeWidgets(request.commands, context(request, 'Настройка обзора'))
       }
       case 'POST /api/plan': {
         const request = parse(plan, input)
+        if (!request.commands.every(c => removals.has(c.op))) await checkWriteQuota(pool)
         return applyPlan(request.commands, context(request, 'Ручная правка'))
       }
       case 'POST /api/undo': {
+        await checkWriteQuota(pool)
         const request = parse(undo, input)
         const ctx = context(request, 'Отмена изменений')
         return 'groupId' in request ? undoGroup(request.groupId, ctx) : undoMessage(request.messageId, ctx)
       }
       case 'POST /api/charts': {
+        await checkWriteQuota(pool)
         const { clientId, source, expectedSchemaVersion, ...chart } = parse(save, input)
         return saveChart(chart, context({ clientId, source, expectedSchemaVersion }, 'Сохранение графика'))
       }
@@ -167,7 +183,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
         if (!ok) setResponseStatus(event, 503)
         return { ok }
       }
-      if (path === 'POST /api/auth/login') return await login(pool, event, await readJson(event))
+      if (!validate && path === 'POST /api/auth/login') return await login(pool, event, await readJson(event))
       const session = event.context.noteaiSession as Awaited<ReturnType<typeof authenticate>> | undefined
       if (!session) throw new HttpError(401, 'UNAUTHORIZED', 'Требуется вход.')
       const windowId = getHeader(event, 'X-NoteAI-Window')
@@ -184,6 +200,13 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       if (path === 'GET /api/restore' || path.startsWith('POST /api/restore/')) {
         return await restore.handle(event, path, session.tokenHash, windowId)
       }
+      if (path === 'POST /api/account/cleanup' && validate) {
+        parse(z.strictObject({}), await readJson(event, 1))
+        if (exports.active()) throw new HttpError(409, 'BUSY', 'Дождитесь окончания выгрузки архива.')
+        await purgeFiles(pool)
+        streams.accountChanged()
+        return { ok: true }
+      }
       if (event.method !== 'GET' && path !== 'POST /api/auth/logout') release = beginRequest(pool)
       if (path === 'POST /api/export') {
         parse(z.strictObject({}), await readJson(event, 1))
@@ -198,6 +221,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
       switch (path) {
         case 'GET /api/auth/session': return {
           expiresAt: session.expiresAt, timeZone, currency, generation, ...(session.tokenHash === null && { localAccess: true }),
+          account: event.context.publicAccount,
         }
         case 'POST /api/auth/logout':
           await logout(pool, event, session.tokenHash)
@@ -205,13 +229,16 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           return { ok: true }
         case 'GET /api/sidebar': return await readSidebar(pool)
         case 'PATCH /api/sidebar': {
+          await checkWriteQuota(pool)
           const result = await renameSidebarGroup(pool, await readJson(event))
           chat.notifyChange({ targets: ['sidebar'] }, windowId)
           return result
         }
         case 'GET /api/chats': return await listChats(pool, getQuery(event))
         case 'PATCH /api/chats': {
-          const result = await updateChat(pool, await readJson(event))
+          const input = await readJson(event)
+          if ((input as { archived?: boolean } | null)?.archived !== true) await checkWriteQuota(pool)
+          const result = await updateChat(pool, input)
           chat.notifyChange({ targets: ['chats'] }, windowId)
           return result
         }
@@ -238,14 +265,22 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           if ('id' in query) return await readNote({ pool, id: query.id })
           return await listNotes({ pool, sectionId: query.sectionId ?? null, query: query.q, offset: query.offset, limit: 50 })
         }
-        case 'POST /api/transcriptions': return await transcribe(event)
-        case 'POST /api/photo-plans': return await chat.decidePhoto(await readJson(event), windowId)
+        case 'POST /api/transcriptions':
+          await checkWriteQuota(pool)
+          return await transcribe(event)
+        case 'POST /api/photo-plans': {
+          const input = await readJson(event)
+          if ((input as { decision?: string } | null)?.decision !== 'decline') await checkWriteQuota(pool)
+          return await chat.decidePhoto(input, windowId)
+        }
         case 'POST /api/proposals/confirm': {
+          await checkWriteQuota(pool)
           if (!chat.isReady()) throw new HttpError(503, 'BUSY', 'Очередь сообщений временно недоступна.')
           return await chat.confirm(await readJson(event))
         }
         case 'POST /api/messages': {
           const input = await readJson(event)
+          await checkWriteQuota(pool)
           if (!chat.isReady()) throw new HttpError(503, 'BUSY', 'Очередь сообщений временно недоступна.')
           const message = await chat.send(input)
           setResponseStatus(event, message.status === 'processing' ? 202 : 200)
@@ -289,5 +324,8 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
     exports.close()
     restore.close()
   }
-  return { guard, handler, disconnect: streams.disconnect, close }
+  return {
+    guard, handler, disconnect: streams.disconnect, accountChanged: streams.accountChanged,
+    busy: () => exports.active() || restore.active(), close,
+  }
 }

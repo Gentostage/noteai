@@ -12,7 +12,7 @@
     "typecheck": "nuxt typecheck",
     "lint": "eslint .",
     "test": "vitest run",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "tsx scripts/migrate.ts",
     "check": "npm run typecheck && npm run lint && npm test && npm run test:e2e",
     "password": "tsx scripts/password.ts",
     "eval": "tsx scripts/eval.ts",

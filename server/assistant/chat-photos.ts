@@ -3,6 +3,7 @@ import type { EntryCommand } from '../../shared/planner'
 import { db } from '../db'
 import { changeEntries, type ChangeContext } from '../engine'
 import { EngineError } from '../engine/errors'
+import { filesFor } from '../files/storage'
 import { checkPhotos, modelPhotos } from '../files/photos'
 import { photosForMessages } from './message-files'
 import type { PhotoDraft } from './photo-plans'
@@ -18,6 +19,7 @@ export async function chatPhotos(pool: Pool, messageId: string, previous: PhotoH
   const current = (await photosForMessages(database, [messageId])).get(messageId)
   const ids = previous?.ids ?? []
   if (!current && !ids.length) return
+  const store = filesFor(pool)
   const loaded = new Set<string>()
   const state = {
     sourceId: current ? messageId : previous?.correction,
@@ -32,7 +34,7 @@ export async function chatPhotos(pool: Pool, messageId: string, previous: PhotoH
       if (loaded.has(id)) return
       const files = (await photosForMessages(database, [id])).get(id)
       if (!files) throw new EngineError('NOT_FOUND', 'Фото недоступно.')
-      const photos = await modelPhotos(files, signal)
+      const photos = await modelPhotos(files, signal, store)
       loaded.add(id)
       return photos
     },
@@ -50,7 +52,7 @@ export async function chatPhotos(pool: Pool, messageId: string, previous: PhotoH
       state.sourceId = source
       const files = current ?? (await photosForMessages(database, [source])).get(source)
       if (!files?.length) throw new EngineError('NOT_FOUND', 'Фото недоступно.')
-      if (!loaded.has(source)) await checkPhotos(database, files.map(file => file.id))
+      if (!loaded.has(source)) await checkPhotos(database, files.map(file => file.id), store)
       const photoNames = files.map(file => file.name)
       const block = photoNames.map(name => '![[' + name + ']]').join('\n')
       const command = first.op === 'create'
@@ -60,7 +62,7 @@ export async function chatPhotos(pool: Pool, messageId: string, previous: PhotoH
     },
   }
   if (current) {
-    try { state.images = await modelPhotos(current, signal) }
+    try { state.images = await modelPhotos(current, signal, store) }
     catch (error) {
       if (error instanceof EngineError) throw new ModelError(error.message)
       throw error

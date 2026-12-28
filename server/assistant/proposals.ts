@@ -8,6 +8,7 @@ import { chats, messageFiles, messages, proposalDeliveries, sections } from '../
 import { fileIdsForMessage } from './message-files'
 import { EngineError } from '../engine/errors'
 import { scopeViolation } from '../engine/scope'
+import { filesFor } from '../files/storage'
 import { insertTurn } from './threads'
 
 export const confirmSchema = z.strictObject({ proposalId: z.uuid().toLowerCase() })
@@ -127,7 +128,7 @@ export async function dispatchProposal(pool: Pool, proposalId: string, turn?: Co
       let messageId: string | null = null
       let error: string | null = null
       try {
-        const { message } = await tx.transaction(inner => insertTurn(inner, { text: draft, fileIds, sectionId, clientId: randomUUID() }))
+        const { message } = await tx.transaction(inner => insertTurn(inner, { text: draft, fileIds, sectionId, clientId: randomUUID() }, filesFor(pool)))
         messageId = message.id
         forwarded.push({ chatId: message.chatId, messageId })
       }

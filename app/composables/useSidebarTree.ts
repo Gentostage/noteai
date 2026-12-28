@@ -9,10 +9,11 @@ export type SidebarTreeRow = {
   size: number
 }
 
-const settingsKey = 'noteai:sidebar-expansion'
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' })
 
 export function useSidebarTree(items: () => SidebarEntry[], temporary: () => SidebarEntry | undefined) {
+  const storage = useAccountStorage()
+  const settingsKey = storage.key('sidebar-expansion')
   const groups = reactive<Record<SidebarGroup, boolean>>({ tables: true, notes: true })
   const expanded = ref(new Set<string>())
   const byId = computed(() => new Map(items().map(entry => [entry.id, entry])))
@@ -82,7 +83,7 @@ export function useSidebarTree(items: () => SidebarEntry[], temporary: () => Sid
 
   onMounted(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(settingsKey) ?? '{}')
+      const saved = JSON.parse(localStorage.getItem(settingsKey) ?? (storage.legacy ? localStorage.getItem('noteai:sidebar-expansion') : null) ?? '{}')
       if (typeof saved?.tables === 'boolean') groups.tables = saved.tables
       if (typeof saved?.notes === 'boolean') groups.notes = saved.notes
       if (Array.isArray(saved?.folders)) expanded.value = new Set(saved.folders.filter((id: unknown) => typeof id === 'string'))

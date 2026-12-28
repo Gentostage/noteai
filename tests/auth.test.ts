@@ -10,7 +10,10 @@ import { authenticate, login, logout, setPassword } from '../server/auth'
 import { db } from '../server/db'
 import { credentials, sessions } from '../server/db/schema'
 import { HttpError } from '../server/http/errors'
+import { hashPassword } from '../server/auth/password'
 import { useTestDatabase } from './database'
+import { withAccounts } from './users-fixture'
+import { client, cookie as sessionCookie, withHttp } from './users-http'
 
 const pool = useTestDatabase()
 const app = createApp()
@@ -151,32 +154,36 @@ it('ограничивает параллельные неверные попы�
   expect((await signIn()).status).toBe(200)
 })
 
-it('меняет пароль через stdin и отзывает все ранее выданные сессии', async () => {
-  await setPassword(pool, currentPassword)
-  const cookie = browserSession(await signIn())
-  const bearer = await signIn(currentPassword, 'bearer')
-  const { token } = await bearer.json() as { token: string }
-  const [before] = await db(pool).select().from(credentials)
-  const newPassword = randomBytes(24).toString('base64url')
-  const connectionString = pool.options.connectionString
-  if (!connectionString) throw new Error('Нет привязки к временной тестовой БД')
-  const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/password.ts'], {
-    env: { ...process.env, DATABASE_URL: connectionString },
+it('меняет пароль администратора через stdin и отзывает обе ранее выданные сессии', async () => {
+  await withAccounts(async registry => {
+    const before = await registry.setAdminPassword(await hashPassword(currentPassword))
+    await withHttp(registry, async address => {
+      const login = (password: string, mode = 'cookie') => client(address)('POST /auth/login', { name: before.name, password, mode })
+      const cookie = sessionCookie(await login(currentPassword))
+      const { token } = await (await login(currentPassword, 'bearer')).json() as { token: string }
+      const newPassword = randomBytes(24).toString('base64url')
+      const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/password.ts'], {
+        env: {
+          PATH: process.env.PATH, DOTENV_CONFIG_PATH: '/dev/null',
+          NOTEAI_ACCOUNTS_URL: '', NOTEAI_ADMIN_NAME: 'admin', NOTEAI_MIGRATIONS_DIR: 'drizzle',
+          DATABASE_URL: registry.config.databaseUrl, NOTEAI_FILES_DIR: registry.config.filesDir,
+        },
+      })
+      let output = ''
+      child.stdout.on('data', chunk => output += chunk.toString())
+      child.stderr.on('data', chunk => output += chunk.toString())
+      child.stdin.end(`${newPassword}\n`)
+      const [code] = await once(child, 'close')
+      expect(code).toBe(0)
+      expect(output).toContain('Пароль установлен')
+      expect(output).not.toContain(newPassword)
+      const { rows: [after] } = await registry.pool.query('select password_hash from accounts where admin')
+      expect(after.password_hash).toMatch(/^scrypt\$[a-f0-9]{64}\$[a-f0-9]{128}$/)
+      expect(after.password_hash).not.toBe(before.password_hash)
+      expect((await client(address, cookie)('GET /auth/session')).status).toBe(401)
+      expect((await client(address, token)('GET /auth/session')).status).toBe(401)
+      expect((await login(currentPassword)).status).toBe(401)
+      expect((await login(newPassword)).status).toBe(200)
+    })
   })
-  let output = ''
-  child.stdout.on('data', chunk => output += chunk.toString())
-  child.stderr.on('data', chunk => output += chunk.toString())
-  child.stdin.end(`${newPassword}\n`)
-  const [code] = await once(child, 'close')
-  expect(code).toBe(0)
-  expect(output).toContain('Пароль установлен')
-  expect(output).not.toContain(newPassword)
-
-  const [after] = await db(pool).select().from(credentials)
-  expect(after?.passwordHash).toMatch(/^scrypt\$[a-f0-9]{64}\$[a-f0-9]{128}$/)
-  expect(after?.passwordHash).not.toBe(before?.passwordHash)
-  expect((await fetch(`${origin}/protected`, { headers: { cookie } })).status).toBe(401)
-  expect((await fetch(`${origin}/protected`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(401)
-  expect((await signIn()).status).toBe(401)
-  expect((await signIn(newPassword)).status).toBe(200)
-})
+}, 40_000)

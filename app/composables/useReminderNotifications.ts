@@ -1,16 +1,15 @@
 import type { DueReminder } from '#shared/reminders'
 
-const preferenceKey = 'noteai:desktop-reminders'
-const shownKey = 'noteai:shown-reminders'
-const lockName = 'noteai:visible-window'
-
-function allowedHere() {
-  try { return localStorage.getItem(preferenceKey) === '1' }
-  catch { return false }
-}
-
 // Только окна одного браузера. В хранилище не остаётся текста напоминаний.
 export function useReminderNotifications(open: (item: DueReminder) => void) {
+  const storage = useAccountStorage()
+  const preferenceKey = storage.key('desktop-reminders')
+  const shownKey = storage.key('shown-reminders')
+  const lockName = storage.key('visible-window')
+  function allowedHere() {
+    try { return (localStorage.getItem(preferenceKey) ?? (storage.legacy ? localStorage.getItem('noteai:desktop-reminders') : null)) === '1' }
+    catch { return false }
+  }
   const available = typeof window.Notification !== 'undefined' && !!navigator.locks
   const allowed = ref(allowedHere())
   const permission = ref(available ? Notification.permission : undefined)
@@ -68,14 +67,14 @@ export function useReminderNotifications(open: (item: DueReminder) => void) {
     if (!incoming.length || !enabled.value || !document.hidden) return
     void navigator.locks.request(lockName, { ifAvailable: true }, (lock) => {
       if (!lock || !active || !enabled.value || !document.hidden) return
-      const seen = new Set<string>(JSON.parse(localStorage.getItem(shownKey) || '[]'))
+      const seen = new Set<string>(JSON.parse(localStorage.getItem(shownKey) ?? (storage.legacy ? localStorage.getItem('noteai:shown-reminders') : null) ?? '[]'))
       const fresh = incoming.filter(item => !seen.has(item.clientId))
       const [first] = fresh
       if (!first) return
       const single = fresh.length === 1
       close()
       current = new Notification(single ? first.title : 'Напоминания', {
-        tag: 'noteai-reminder', body: single ? describe(first) : fresh.map(item => item.title).join(' · '),
+        tag: storage.key('reminder'), body: single ? describe(first) : fresh.map(item => item.title).join(' · '),
       })
       showing = fresh.map(item => item.clientId)
       localStorage.setItem(shownKey, JSON.stringify(all.map(item => item.clientId)))

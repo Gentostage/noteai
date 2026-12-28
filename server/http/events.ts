@@ -4,12 +4,18 @@ import type { Chat } from '../assistant/chat'
 import { authenticate } from '../auth'
 import { HttpError } from './errors'
 
-export function eventStreams(pool: Pool, chat: Chat) {
+export function eventStreams(pool: Pool, chat: Chat, validate?: (event: H3Event) => Promise<void>) {
   const clients = new Map<H3Event, string | null>()
   let closed = false
-  function disconnect(tokenHash?: string | null) {
+  function disconnect(tokenHash?: string | null, except = false) {
     for (const [event, hash] of clients) {
-      if (tokenHash === undefined || hash === tokenHash) event.node.res.end()
+      if (tokenHash === undefined || (hash === tokenHash) !== except) event.node.res.end()
+    }
+  }
+
+  function accountChanged() {
+    for (const event of clients.keys()) {
+      if (!event.node.res.writableEnded) event.node.res.write('event: account\ndata: {}\n\n')
     }
   }
 
@@ -31,7 +37,8 @@ export function eventStreams(pool: Pool, chat: Chat) {
     })
     const timer = setInterval(async () => {
       try {
-        await authenticate(pool, event)
+        if (validate) await validate(event)
+        else await authenticate(pool, event)
         if (!res.writableEnded) res.write('event: heartbeat\ndata: {}\n\n')
       }
       catch { res.end() }
@@ -55,5 +62,5 @@ export function eventStreams(pool: Pool, chat: Chat) {
     closed = true
     disconnect()
   }
-  return { connect, disconnect, close, restored }
+  return { connect, disconnect, close, restored, accountChanged }
 }

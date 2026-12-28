@@ -20,6 +20,13 @@ export type FinishModelRequest = (result: {
   usage?: ModelUsage
 }) => Promise<void>
 
+export type ModelRequestAccess = (request: {
+  kind: 'response' | 'transcription'
+  model: string
+  priced: boolean
+  signal: AbortSignal
+}) => Promise<{ apiKey: string, finish(cost: string | null): Promise<void> }>
+
 export type ModelInput = {
   instructions: string
   data: string
@@ -47,6 +54,15 @@ export interface ModelProvider {
 
 /** Только безопасные сообщения для пользователя. Ответ и исключения SDK остаются внутри адаптера. */
 export class ModelError extends Error {}
+
+export type ModelAccessCode = 'MODEL_ACCESS_DISABLED' | 'MODEL_KEY_REQUIRED' | 'MODEL_KEY_UNAVAILABLE'
+  | 'MODEL_ACCESS_UNAVAILABLE' | 'MODEL_SPEND_LIMIT' | 'MODEL_PRICE_UNKNOWN'
+
+export class ModelAccessError extends ModelError {
+  constructor(readonly code: ModelAccessCode, message: string) {
+    super(message)
+  }
+}
 
 export class ContextLimitError extends ModelError {
   constructor() {

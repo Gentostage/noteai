@@ -1,7 +1,9 @@
 import { createInterface } from 'node:readline'
 import { config } from 'dotenv'
-import { Pool } from 'pg'
-import { setPassword } from '../server/auth'
+import { newPassword } from '../server/accounts/auth'
+import { registryConfig } from '../server/accounts/model'
+import { openRegistry } from '../server/accounts/registry'
+import { hashPassword } from '../server/auth/password'
 import { HttpError } from '../server/http/errors'
 
 async function readPassword(): Promise<string> {
@@ -19,23 +21,18 @@ async function readPassword(): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  if (process.argv.length !== 2) throw new Error('Вводите пароль через stdin или приглашение в терминале')
+  if (process.argv.length !== 2) throw new HttpError(400, 'PASSWORD', 'Вводите пароль через stdin или приглашение в терминале.')
 
-  config({ quiet: true })
-  const connectionString = process.env.DATABASE_URL
-  if (!connectionString) throw new Error('Укажите DATABASE_URL в окружении или в .env')
-
-  const password = await readPassword()
-  const pool = new Pool({ connectionString })
+  config({ quiet: true, path: process.env.DOTENV_CONFIG_PATH })
+  const { data: password } = newPassword.safeParse(await readPassword())
+  if (!password) throw new HttpError(400, 'PASSWORD', 'Пароль должен содержать не менее 8 знаков и не более 1024 байт.')
+  const registry = await openRegistry(registryConfig(), { recoverFiles: false })
   try {
-    await setPassword(pool, password)
-  }
-  catch (error) {
-    if (error instanceof HttpError) throw error
-    throw new Error('Не удалось установить пароль. Проверьте подключение к БД и применение миграций.', { cause: error })
+    const user = await registry.setAdminPassword(await hashPassword(password))
+    if (user.status !== 'ready') throw new HttpError(503, 'MIGRATION', 'База администратора не готова. Проверьте миграции.')
   }
   finally {
-    await pool.end()
+    await registry.close()
   }
   process.stdout.write('Пароль установлен. Активные сессии отозваны.\n')
 }
@@ -44,6 +41,6 @@ try {
   await main()
 }
 catch (error) {
-  process.stderr.write(`${error instanceof Error ? error.message : 'Не удалось установить пароль'}\n`)
+  process.stderr.write(`${error instanceof HttpError ? error.message : 'Не удалось установить пароль. Проверьте настройки PostgreSQL.'}\n`)
   process.exitCode = 1
 }
