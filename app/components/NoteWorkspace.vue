@@ -643,12 +643,14 @@ const sidebarEvents = {
     </USlideover>
 
     <div class="workspace-page" :data-testid="plannerPage ? 'planner-editor' : undefined" :inert="!wide && chatOpen">
-      <header class="workspace-bar text-muted">
+      <header class="workspace-bar text-muted" :class="{ 'bar-aligned': hasPanel }">
         <UButton
           v-if="!hasPanel" ref="panelButton" variant="ghost" color="neutral" icon="i-lucide-panel-left"
           aria-label="Показать панель" title="Показать панель" @click="togglePanel"
         />
-        <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1" />
+        <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1">
+          <h1 v-if="section && !memory && !plannerPage" class="page-title">{{ section.name }}</h1>
+        </div>
         <SessionControls
           v-if="section && !memory && !plannerPage" ref="sectionControls"
           :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
@@ -671,9 +673,6 @@ const sidebarEvents = {
         class="section-data min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" data-testid="section-data"
       >
         <div data-testid="section-content" class="mx-auto max-w-[1060px] pb-8">
-          <header v-if="section" data-testid="section-header" class="mb-2 flex items-center">
-            <h1 class="min-w-0 flex-1 truncate font-semibold tracking-tight text-highlighted">{{ section.name }}</h1>
-          </header>
           <UAlert
             v-if="failure" title="Не удалось обновить раздел" color="error" variant="soft" class="mb-4"
             :actions="[{ label: 'Повторить', onClick: refresh }]"
@@ -833,7 +832,6 @@ const sidebarEvents = {
   background: var(--ui-primary);
 }
 .section-data { padding: 8px 18px max(16px, env(safe-area-inset-bottom)); }
-.section-data h1 { font-size: 23px; line-height: 1.25; }
 .section-data :deep([role='tablist']) { border-bottom: 1px solid var(--ui-border); }
 .chat-workspace { grid-area: 2 / 2; }
 .chat-open .chat-workspace { grid-area: 1 / 1 / -1 / -1; }
@@ -844,7 +842,7 @@ const sidebarEvents = {
 }
 @media (min-width: 821px) {
   .section-data { padding: 14px 32px 32px; }
-  .section-data h1 { font-size: 27px; }
+  .bar-aligned { padding-inline-start: 28px; }
   .chat-open { --right: clamp(288px, 30vw, 350px); }
   .chat-open .chat-workspace { grid-area: 1 / 3 / -1; border-inline-start: 1px solid var(--ui-border); }
 }

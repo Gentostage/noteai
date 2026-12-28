@@ -36,7 +36,6 @@ function closeSearch() {
       class="mx-auto max-w-[1160px] pt-3.5 max-[820px]:pt-2"
       :class="tab === 'calendar' ? 'flex h-full flex-col pb-3' : 'pb-8'"
     >
-      <h1 class="mb-3 shrink-0 text-[27px] leading-tight font-semibold tracking-tight text-highlighted max-[820px]:text-[23px]">Ежедневник</h1>
       <div class="relative min-h-0 flex-1 @container">
         <UTabs
           v-model="tab" :items="tabs" variant="link" size="lg" :unmount-on-hide="false" :class="{ 'h-full': tab === 'calendar' }"

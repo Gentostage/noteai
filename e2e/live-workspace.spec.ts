@@ -422,7 +422,7 @@ test.describe('Два окна рабочего пространства', { tag
     await expect(overview.getByTestId('goal-row')).toContainText('Пополнение экспозиции')
     await button(await openPanel(desktop), 'Профиль').click()
     const memory = desktop.getByTestId('notes-pane')
-    await expect(memory.getByRole('heading', { name: 'Профиль' })).toBeVisible()
+    await expect(desktop.getByRole('heading', { name: 'Профиль', level: 1 })).toBeVisible()
     const note = await post('notes', { note: { sectionId: null, title: 'Формулировки', text: 'Указывать название полностью.', enabled: true } })
     await memory.getByText('Формулировки', { exact: true }).click()
     await expect(memory).toContainText('Указывать название полностью.')

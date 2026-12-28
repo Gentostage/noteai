@@ -352,15 +352,15 @@ async function undoEdit() {
   <div class="notes-pane flex h-full min-w-0 flex-col bg-default" data-testid="notes-pane">
     <template v-if="!draft">
       <div ref="noteList" class="memory-list min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div class="mx-auto max-w-[780px]">
-          <UButton
-            v-if="!profile" type="button" class="-ms-2 min-w-0 gap-1 px-2" icon="i-lucide-chevron-left" variant="link"
-            @click="emit('back')"
-          ><span class="truncate">{{ sectionName }}</span></UButton>
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <h1 ref="heading" tabindex="-1" class="memory-heading">{{ screenName }}</h1>
-          </div>
-          <div class="flex items-center justify-between gap-3" :class="profile ? 'mt-7' : 'mt-1'">
+        <div class="max-w-[780px]">
+          <Teleport to="#page-actions">
+            <UButton
+              v-if="!profile" type="button" class="min-h-11 min-w-0 gap-0.5 px-2" icon="i-lucide-chevron-left" variant="link"
+              @click="emit('back')"
+            ><span class="truncate">{{ sectionName }}</span></UButton>
+            <h1 ref="heading" tabindex="-1" class="page-title shrink-0">{{ screenName }}</h1>
+          </Teleport>
+          <div class="flex items-center justify-between gap-3">
             <h2 v-if="profile" class="font-semibold text-highlighted">Память обо мне</h2>
             <UButton
               ref="addButton" type="button" variant="link" class="-me-2 ms-auto shrink-0 px-2"
@@ -506,22 +506,13 @@ async function undoEdit() {
 .memory-list { padding: 8px 18px max(24px, env(safe-area-inset-bottom)); }
 .setting { display: flex; padding-inline: 0; width: 100%; font-size: 15px; font-weight: 400; }
 
-.memory-heading {
-  max-width: 100%;
-  color: var(--ui-text-highlighted);
-  font-size: 23px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
-}
-.memory-heading:focus-visible, .notes-pane li > button:focus-visible {
+.notes-pane li > button:focus-visible {
   outline: 2px solid var(--ui-primary);
   outline-offset: 3px;
   border-radius: 3px;
 }
 @media (min-width: 821px) {
   .memory-list { padding: 14px 32px 32px; }
-  .memory-heading { font-size: 27px; }
 }
 .notes-pane footer {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));

@@ -136,14 +136,14 @@ test('По местной полуночи Главная показывает �
   await openApp(page, app)
 
   const home = page.getByTestId('home-page')
-  await expect(home.getByRole('heading', { level: 1 })).toHaveText('Суббота, 26 декабря')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Суббота, 26 декабря')
   await expect(home.getByRole('button', { name: 'Открыть раздел «Черновики»', exact: true })).toBeVisible()
   await expect(home.getByTestId('home-upcoming-item')).toContainText('Рисунок')
   await expect(home.getByTestId('home-latest')).toHaveCount(0)
 
   now = midnight
   await page.clock.runFor(midnight.getTime() - before.getTime())
-  await expect(home.getByRole('heading', { level: 1 })).toHaveText('Воскресенье, 27 декабря')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Воскресенье, 27 декабря')
   await expect(home.getByTestId('home-upcoming')).toHaveCount(0)
   await expect(home.getByTestId('home-latest')).toContainText('Рисунок')
 })
@@ -212,6 +212,6 @@ test('Главная открывает дальнее событие и исх�
   await expect(travel).toHaveCount(0)
   await expect(rows.filter({ hasText: 'Билеты' })).toBeVisible()
   await openSection(page, tripSection)
-  await expect(page.getByTestId('section-data').getByRole('heading', { name: tripSection, exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: tripSection, level: 1, exact: true })).toBeVisible()
   await expect(tab('Обзор')).toHaveAttribute('aria-selected', 'true')
 })

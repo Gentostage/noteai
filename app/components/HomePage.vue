@@ -222,10 +222,9 @@ const sections = computed(() => {
       />
       <p v-if="!snapshot && !error" role="status" class="text-sm text-muted">Загрузка…</p>
       <template v-if="snapshot">
-        <h1
-          ref="headingEl" tabindex="-1"
-          class="mb-3.5 text-2xl leading-tight font-semibold tracking-tight text-highlighted sm:text-[28px]"
-        >{{ heading }}</h1>
+        <Teleport to="#page-actions">
+          <h1 ref="headingEl" tabindex="-1" class="page-title">{{ heading }}</h1>
+        </Teleport>
         <QuickNotes
           v-if="snapshot.catalog.planner" :items="snapshot.quickEntries ?? []" :time-zone="timeZone" :store="store"
           @changed="emit('changed')"

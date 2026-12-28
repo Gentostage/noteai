@@ -168,16 +168,11 @@ onMounted(() => {
 
 <template>
   <main class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-[18px] pt-2 pb-8 lg:px-8">
-    <div class="mx-auto max-w-[780px]">
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h1
-          ref="heading" tabindex="-1"
-          class="rounded-sm text-[23px] leading-tight font-semibold tracking-tight text-highlighted focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-primary lg:text-[27px]"
-        >
-          Пользователи
-        </h1>
-        <UButton variant="link" class="min-h-11" @click="show()">Добавить</UButton>
-      </div>
+    <div class="max-w-[780px]">
+      <Teleport to="#page-actions">
+        <h1 ref="heading" tabindex="-1" class="page-title">Пользователи</h1>
+        <UButton variant="link" class="ms-auto min-h-11 shrink-0" @click="show()">Добавить</UButton>
+      </Teleport>
       <p v-if="loading && !users.length" class="py-3 text-sm text-muted" role="status">Загрузка…</p>
       <div v-if="error" class="flex flex-wrap items-center gap-x-3">
         <p class="py-2 text-sm text-error" role="alert">{{ error }}</p>

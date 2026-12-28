@@ -8,9 +8,10 @@ import { closeChat, expect, openApp, openChat, openJournal, openSection, test } 
 function controls(page: Page, mobile: boolean) {
   const button = (name: string, scope: Locator | Page = page) => scope.getByRole('button', { name, exact: true })
   const pane = page.getByTestId('notes-pane')
+  const bar = page.locator('#page-actions')
   const tab = (name: string) => page.getByRole('tab', { name, exact: true })
   const row = (title: string) => button(title, pane)
-  const heading = (name: 'Память' | 'Профиль') => pane.getByRole('heading', { name, level: 1, exact: true })
+  const heading = (name: 'Память' | 'Профиль') => page.getByRole('heading', { name, level: 1, exact: true })
   const menuItem = (name: string) => page.getByRole('menuitem', { name, exact: true })
   const sectionMenu = page.getByTestId('section-menu')
   const add = button('Добавить запись в память', pane)
@@ -49,7 +50,7 @@ function controls(page: Page, mobile: boolean) {
     await activate(menuItem(name))
   }
   return {
-    activate, profile, section, openMemory, pane, button, tab, row, heading,
+    activate, profile, section, openMemory, bar, pane, button, tab, row, heading,
     sectionMenu, add, action, title, text, edit, preview, status, ai, menuItem,
   }
 }
@@ -213,7 +214,7 @@ test('Память сохраняет вкладку и фокус при воз
 
   async function expectMemoryList() {
     await expect(ui.heading('Память')).toBeVisible()
-    await expect(ui.button('Финансы', ui.pane)).toBeVisible()
+    await expect(ui.button('Финансы', ui.bar)).toBeVisible()
     await expect(ui.add).toHaveText('Добавить')
     await expect(tabs).toBeHidden()
     await expect(records).toBeHidden()
@@ -230,7 +231,7 @@ test('Память сохраняет вкладку и фокус при воз
     await expect(ui.heading('Память')).toBeVisible()
     await expect(row).toBeFocused()
     if (method === 'browser') await page.goBack()
-    else await ui.activate(ui.button('Финансы', ui.pane))
+    else await ui.activate(ui.button('Финансы', ui.bar))
     await expect(ui.pane).toBeHidden()
     await expect(ui.sectionMenu).toBeFocused()
     await expect(ui.tab(sectionTab)).toHaveAttribute('aria-selected', 'true')
@@ -255,6 +256,8 @@ test('Память сохраняет вкладку и фокус при воз
       if (!isMobile) {
         await expect(ui.heading('Память')).toBeFocused()
         await page.keyboard.press('Tab')
+        await expect(ui.button('Чат')).toBeFocused()
+        await page.keyboard.press('Tab')
         await expect(ui.add).toBeFocused()
       }
       await ui.activate(row)
@@ -276,7 +279,7 @@ test('Память сохраняет вкладку и фокус при воз
     await expect(bankQuestionsRow).toBeFocused()
     await expect(bankQuestionsRow).toHaveAccessibleDescription('')
     await expect(list.getByTestId('note-row')).toHaveCount(3)
-    await ui.activate(ui.button('Финансы', ui.pane))
+    await ui.activate(ui.button('Финансы', ui.bar))
     await expect(ui.tab('Операции')).toHaveAttribute('aria-selected', 'true')
     await ui.section('Зал')
     await ui.openMemory()
@@ -400,7 +403,7 @@ test('Черновик переживает перезагрузку, конфл
     await ui.edit(local)
     await expect(ui.status).toContainText('Черновик сохранён на устройстве')
     await ui.activate(ui.button('Память', ui.pane))
-    await ui.activate(ui.button('Проекты', ui.pane))
+    await ui.activate(ui.button('Проекты', ui.bar))
     await ui.section('Идеи')
     await ui.openMemory()
     await expect(ui.row(noteTitle)).toBeHidden()
