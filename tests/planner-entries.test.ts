@@ -38,6 +38,19 @@ beforeAll(async () => {
   global = data.refs.c!
 })
 
+it('быстрая запись остаётся в своей области при подмене назначения, чужой метке и устаревшей версии', async () => {
+  const { entries: [row] } = await changeEntries([{ op: 'create', quick: true, body: 'Короткий список' }], context(one))
+  const id = row!.id
+  await expect(changeEntries([{ op: 'keep', area: 'notes', id }], context(planner))).rejects.toMatchObject(denied)
+  await expect(changeEntries([{ op: 'archiveQuick', id }], context(two))).rejects.toMatchObject(denied)
+  await changeEntries([{ op: 'update', id, expectedVersion: row!.version, body: 'Исправленный список' }], context(one))
+  await expect(changeEntries([{ op: 'keep', area: 'notes', id, expectedVersion: row!.version }], context(one)))
+    .rejects.toMatchObject({ code: 'CONFLICT' })
+  expect((await readEntry(id, context(one))).entry).toMatchObject({
+    area: 'planner', body: 'Исправленный список', labelSectionId: one.sectionId, expiresAt: expect.any(String),
+  })
+})
+
 it('создаёт дерево с локальными ссылками атомарно, считает только прямые дела и не отмечает потомков', async () => {
   const before = await describeCatalog({ pool })
   const commands = [

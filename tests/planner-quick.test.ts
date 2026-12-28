@@ -78,6 +78,46 @@ it('перенос внутрь и «Оставить» снимают срок,
   expect((await readEntry(id, context(start))).entry).toMatchObject({ parentId: plan.refs.a, expiresAt: null, checkedLines: [1] })
 })
 
+it('отмена переноса списка и ручного архива возвращает текст, привязку ссылки, галочки и исходный срок', async () => {
+  const ctx = () => context(start)
+  const body = 'Варианты\r\nСм. [[Черновик]]'
+  const target = await changeEntries([{ op: 'create', area: 'notes', title: 'Черновик' }], ctx())
+  const { id } = await create(body, start, { checkedLines: [1] })
+  const original = (await readEntry(id, ctx())).entry
+  for (const command of [{ op: 'keep', area: 'notes' }, { op: 'keep', area: 'planner' }, { op: 'archiveQuick' }]) {
+    const { entry } = await readEntry(id, ctx())
+    const change = await changeEntries([{ ...command, id, expectedVersion: entry.version }], ctx())
+    if (command.area === 'notes') {
+      const saved = await readEntry(id, ctx())
+      expect(saved.entry).toMatchObject({ area: 'notes', body: '- [ ] Варианты\r\n- [x] См. [[Черновик]]', expiresAt: null })
+      expect(saved.links[0]?.targetId).toBe(target.entries[0]!.id)
+    }
+    else if (command.area) expect((await readEntry(id, ctx())).entry).toMatchObject({ done: false, expiresAt: null })
+    else expect((await findEntries({ list: 'archive' }, ctx())).items.map(row => row.id)).toContain(id)
+    await undoGroup(change.groupId, ctx())
+    const restored = await readEntry(id, ctx())
+    expect(restored.entry).toMatchObject({ area: 'planner', body, checkedLines: [1], expiresAt: original.expiresAt, done: null })
+    expect(restored.links[0]?.targetId).toBe(target.entries[0]!.id)
+  }
+})
+
+it('ручное удаление из быстрых начинает срок архива один раз, с защитой постоянных записей', async () => {
+  const { id } = await create('Краткая пометка', start, { title: 'Временная' })
+  const archived = context('2029-03-02T08:30:00Z')
+  const group = await changeEntries([{ op: 'archiveQuick', id, expectedVersion: 1 }], archived)
+  expect(await changeEntries([{ op: 'archiveQuick', id, expectedVersion: 1 }], archived)).toEqual(group)
+  expect((await findEntries({ list: 'archive' }, archived)).items).toContainEqual(
+    expect.objectContaining({ id, version: 2, expiresAt: archived.now.toISOString() }))
+  const regular = await changeEntries([{ op: 'create', title: 'Постоянная' }], context(start))
+  await expect(changeEntries([{ op: 'archiveQuick', id: regular.entries[0]!.id }], context(start)))
+    .rejects.toMatchObject({ code: 'VALIDATION' })
+  const prior = context('2029-04-01T08:29:59.999Z')
+  expect((await findEntries({ list: 'archive' }, prior)).items.some(row => row.id === id)).toBe(true)
+  const expiry = context('2029-04-01T08:30:00Z')
+  expect((await findEntries({ list: 'archive' }, expiry)).items.some(row => row.id === id)).toBe(false)
+  await expect(changeEntries([{ op: 'restore', id }], expiry)).rejects.toMatchObject({ code: 'CONFLICT' })
+})
+
 it('очистка через 30 дней стирает только просроченную быструю запись и все её снимки, повтор ничего не стирает', async () => {
   const at = '2027-01-03T20:10:00Z'
   const { id, groupId } = await create('Изначальный текст', at, { title: 'Особая фраза' })

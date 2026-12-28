@@ -9,6 +9,7 @@ import { changeCatalog, checkVersion, getField } from './catalog'
 import { restoreInput, setCalculation } from './convert-to-computed'
 import { EngineError } from './errors'
 import { checkEntryTree } from './entry-tree'
+import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
 import { restoreEntry } from './entry-write'
 import { restoreGoal } from './goals'
 import { validateComputedField } from './query'
@@ -157,6 +158,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
     const setupRules = setupRuleOwners(ordered)
     const setupSections = new Set(setupRules.values())
     const changes: Change[] = []
+    const legacy: Change[] = []
     for (const entry of entries) {
       await access?.changeOwner(entry, setupRules)
       // Между шагами одного сообщения могла пройти чужая правка. Внутри цепочки
@@ -177,10 +179,12 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
         expected = await estimateVersion(tx, entry.after, position)
       }
       const restored = await reverse(tx, entry, timeZone, expected, sectionAccess, now)
+      if (legacyPlacement(entry)) legacy.push(restored)
       if ('setupStep' in entry.after) Object.assign(restored.after, { setupStep: true })
       changes.push(restored)
       versions.set(key, entry.before?.version ?? 0)
     }
+    if (legacy.length) changes.push(...await arrangeNoteFolders(tx, legacy, now ?? new Date(), sectionAccess, true))
     batches.push({ changes, undoOf: id })
   }
   await checkEntryTree(tx, batches.flatMap(batch => batch.changes), timeZone)

@@ -132,23 +132,65 @@ test('Открытая заметка и список обновляются н�
   }
 })
 
-test('Подзапись доступна сразу после создания без повторного чтения, путь обновляется при переименовании', async ({ app, page }) => {
+test('Новая заметка доступна для редактирования без повторного чтения', async ({ app, page }) => {
   await signIn(page, app)
   await openSection(page, app.origin, 'Заметки')
   await button(notebook(page), 'Добавить заметку').click()
   await expect(title(page)).toBeFocused()
   const requests = observeRequests(page)
-  const first = await saveEntry(page, () => title(page).fill('Развеска работ'))
-  await button(editor(page), 'Действия с записью').click()
-  await page.getByRole('menuitem', { name: 'Добавить подзапись' }).click()
-  await expect(title(page)).toHaveValue('')
-  await saveEntry(page, () => title(page).fill('Эскизы'))
-  const trail = page.getByRole('navigation', { name: 'Путь к заметке' })
-  await expect(trail).toContainText('Развеска работ')
+  await saveEntry(page, () => title(page).fill('Развеска работ'))
+  await saveEntry(page, () => updateBody(page, 'Сверить расположение эскизов.'))
+  await expect(title(page)).toHaveValue('Развеска работ')
   expect(requests.filter(item => item.method() === 'GET' && path(item) === entriesPath)).toHaveLength(0)
-  const { entries } = await first.json() as EntryResult
-  await seedEntries(page, app.origin, [{ op: 'update', id: entries[0]!.id, expectedVersion: 1, title: 'Выставка работ' }])
+})
+
+test('Создание, переименование и перенос папки обновляют список и путь в другом окне', async ({ app, screens: { desktop, mobile } }) => {
+  const { destination } = await seedEntries(desktop, app.origin, [
+    { op: 'create', area: 'notes', ref: 'destination', folder: true, title: 'Архив выставок' },
+  ])
+  const requests = [observeRequests(desktop), observeRequests(mobile)]
+  await Promise.all([desktop, mobile].map(page => openSection(page, app.origin, 'Заметки')))
+  const atDesktop = (id: string) => notebook(desktop).locator(`[data-folder-entry="${id}"]`)
+  await expect(atDesktop(destination!)).toBeVisible()
+  await expect(button(notebook(mobile), 'Развернуть Архив выставок')).toBeVisible()
+
+  const { folder } = await seedEntries(desktop, app.origin, [
+    { op: 'create', area: 'notes', ref: 'folder', folder: true, title: 'Развеска работ' },
+  ])
+  for (const screen of [desktop, mobile]) {
+    const branch = button(notebook(screen), 'Развернуть Развеска работ')
+    await expect(branch).toBeVisible()
+    await branch.click()
+    await expect(button(notebook(screen), 'Свернуть Развеска работ')).toHaveAttribute('aria-expanded', 'true')
+  }
+  const { note } = await seedEntries(mobile, app.origin, [
+    { op: 'create', ref: 'note', parentId: folder!, title: 'Эскизы', body: 'Начать с пробных оттисков.' },
+  ])
+  await expect(row(desktop, note!)).toBeVisible()
+  await openNote(mobile, note!, 'Эскизы')
+  const trail = editor(mobile).getByRole('navigation', { name: 'Путь к заметке', exact: true })
+  await expect(trail).toContainText('Развеска работ')
+
+  await seedEntries(desktop, app.origin, [
+    { op: 'update', id: folder!, expectedVersion: 1, title: 'Выставка работ' },
+  ])
+  await expect(atDesktop(folder!)).toHaveAccessibleName('Свернуть Выставка работ')
+  await expect(row(desktop, note!)).toBeVisible()
   await expect(trail).toContainText('Выставка работ')
+  await atDesktop(destination!).click()
+  await seedEntries(desktop, app.origin, [
+    { op: 'move', id: folder!, expectedVersion: 2, parentId: destination! },
+  ])
+  const nested = atDesktop(destination!).locator('..').locator(`[data-folder-entry="${folder}"]`)
+  await expect(nested).toHaveAccessibleName('Развернуть Выставка работ')
+  await nested.click()
+  await expect(row(desktop, note!)).toBeVisible()
+  await expect(trail).toHaveText(/Архив выставок\s*\/\s*Выставка работ/)
+  await expect(body(mobile)).toHaveText('Начать с пробных оттисков.')
+  for (const screenRequests of requests) {
+    expect(screenRequests.filter(request => request.resourceType() === 'document')).toHaveLength(1)
+    expect(screenRequests.filter(request => path(request) === eventsPath)).toHaveLength(1)
+  }
 })
 
 test('Открытый журнал обновляет один шаг при наборе в другом окне и отменяет его целиком', async ({ app, screens: { desktop, mobile } }) => {

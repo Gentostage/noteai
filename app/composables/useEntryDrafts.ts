@@ -50,6 +50,7 @@ export function entryValidation({ title, body, startDate, endDate, startAt, endA
 
 export function useEntryDrafts() {
   const api = useNoteApi()
+  const lastSavedId = ref<string>()
   function prepare(draft: EntryDraft): Pending {
     const values = fields(draft.values)
     const command: EntryChange = draft.id && draft.version !== undefined
@@ -71,6 +72,7 @@ export function useEntryDrafts() {
       const saved = await api<EntryResult>('/planner/entries', { method: 'POST', body })
       const entry = saved.entries[0]
       if (!entry) throw new Error('В ответе нет квитанции записи.')
+      lastSavedId.value = entry.id
       return { ...entry, groupId: saved.groupId }
     },
     writtenFields: pending => fields(pending.commands[0]),
@@ -101,5 +103,5 @@ export function useEntryDrafts() {
     return store.flush(draft, pending)
   }
 
-  return { ...store, begin, update, extend }
+  return { ...store, begin, update, extend, lastSavedId }
 }

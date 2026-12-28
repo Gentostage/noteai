@@ -74,12 +74,12 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
 }
 
 const tools = [
-  tool('findEntries', 'Поиск. list:titles — заголовки обеих областей для ссылок.',
+  tool('findEntries', 'Поиск. folder:true — папки, false — записи. list:titles — заголовки для ссылок.',
     z.union([findEntriesSchema, z.strictObject({ list: z.literal('titles'), query: z.string().optional(), offset: cursor })]),
     false, (args, ctx) => args.list === 'titles' ? findEntryLinks({ query: args.query, offset: args.offset }, ctx)
       : findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
     z.strictObject({
-      area: z.enum(['planner', 'notes']).optional(),
+      area: z.enum(['planner', 'notes']).optional(), folder: z.boolean().optional(),
       query: z.string().optional(), from: z.string().optional(), to: z.string().optional(),
       state: z.enum(['open', 'done', 'note']).optional(), labelSectionId: z.string().nullable().optional(),
       parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive', 'titles']).optional(), offset: cursor,
@@ -95,7 +95,7 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?. Иначе id, expectedVersion. update: поля, append, replace:{from,to} или linkTo:ID. move: parentId (null в корень), beforeId?. mark: done. keep убирает срок, restore из архива.',
+  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. keep убирает срок, restore из архива.',
     z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
     z.strictObject({ commands: z.array(z.looseObject({ op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']) })) })),
   tool('readRecipe', 'Справка о командах.',

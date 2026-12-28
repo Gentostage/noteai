@@ -18,7 +18,7 @@ async function capture(page: Page, name: string) {
 test('Список, путь и обратные ссылки, кнопка Markdown и подсказка на узком экране', async ({ app, page }) => {
   const context = { pool: app.pool, source: 'Пример', clientId: randomUUID() }
   const { refs } = await changeEntries([
-    { op: 'create', ref: 'folder', area: 'notes', title: 'Выставка весной' },
+    { op: 'create', ref: 'folder', area: 'notes', title: 'Выставка весной', folder: true },
     { op: 'create', ref: 'stuff', parentId: '$folder', title: 'Что взять' },
     { op: 'create', area: 'notes', title: 'Пробный оттиск' },
     { op: 'create', ref: 'plan', parentId: '$folder', title: 'Развеска', body: [
@@ -26,8 +26,8 @@ test('Список, путь и обратные ссылки, кнопка Mark
       '## Первый день', '- [ ] Выставить свет', '- [ ] Подписать работы', '',
       '> До вечера проверить крепления.', '', 'Другой вариант — [[Запасной зал]].',
     ].join('\n') },
-    { op: 'update', id: '$folder', body: 'Порядок работ — [[Развеска]], размеры указаны на обороте.' },
-    { op: 'create', ref: 'kit', area: 'notes', title: 'Инструменты' },
+    { op: 'create', parentId: '$folder', title: 'Порядок работ', body: 'Порядок работ — [[Развеска]], размеры указаны на обороте.' },
+    { op: 'create', ref: 'kit', area: 'notes', title: 'Инструменты', folder: true },
     { op: 'create', parentId: '$kit', title: 'Что проверить' },
     { op: 'create', area: 'notes', title: 'Эскизы' },
     { op: 'create', area: 'notes', title: 'Идеи', body: 'Повторить [[Развеска|развеску]] в начале лета.' },
@@ -55,7 +55,9 @@ test('Список, путь и обратные ссылки, кнопка Mark
   await expect(task).toBeVisible()
   expect((await task.boundingBox())!.width).toBeLessThan(25)
   await expect(page.getByRole('region', { name: 'Ссылаются сюда' }).getByRole('button')).toHaveCount(2)
-  await expect(button('Выставка весной')).toBeVisible()
+  const breadcrumb = page.getByRole('navigation', { name: 'Путь к заметке', exact: true })
+    .getByText('Выставка весной', { exact: true })
+  await expect(breadcrumb).toBeVisible()
   await capture(page, 'note')
   await body.click()
   await page.keyboard.press('Control+End')
@@ -66,7 +68,7 @@ test('Список, путь и обратные ссылки, кнопка Mark
   const menu = page.locator('.cm-tooltip-autocomplete')
   await expect(menu.getByRole('option').filter({ hasText: 'Что взять' })).toBeVisible()
   await expect(menu.getByRole('option').filter({ hasText: 'Что подготовить' })).toBeVisible()
-  if (page.viewportSize()!.width >= 760) await expect(button('Выставка весной')).toBeVisible()
+  if (page.viewportSize()!.width >= 760) await expect(breadcrumb).toBeVisible()
   await capture(page, 'suggest')
   expect(await menu.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
   const rect = (await menu.boundingBox())!

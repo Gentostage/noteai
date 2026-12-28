@@ -2,12 +2,13 @@ import type { EntryArea } from '../../shared/planner'
 import type { Entry } from './change-history'
 
 type Kind = Entry['kind']
-type DisplayKind = Kind | 'note' | 'entryToNotes' | 'entryToPlanner'
+type DisplayKind = Kind | 'note' | 'folder' | 'entryToNotes' | 'entryToPlanner'
 type Action = 'add' | 'edit' | 'delete' | 'archive' | 'restore' | 'mark' | 'unmark' | 'move' | 'keep'
 const forms: Record<DisplayKind, [string, string, string, 'm' | 'f' | 'n']> = {
   record: ['запись', 'записи', 'записей', 'f'],
   entry: ['запись в ежедневнике', 'записи в ежедневнике', 'записей в ежедневнике', 'f'],
   note: ['заметка', 'заметки', 'заметок', 'f'],
+  folder: ['папка', 'папки', 'папок', 'f'],
   entryToNotes: ['запись из ежедневника в заметки', 'записи из ежедневника в заметки', 'записей из ежедневника в заметки', 'f'],
   entryToPlanner: ['запись из заметок в ежедневник', 'записи из заметок в ежедневник', 'записей из заметок в ежедневник', 'f'],
   section: ['раздел', 'раздела', 'разделов', 'm'],
@@ -53,6 +54,7 @@ export function changeAction({ kind, before, after }: Entry): Action {
     // Истечение определяется на момент изменения. Старые действия не меняют подпись со временем.
     if (!after.archived && before.expiresAt && after.updatedAt && before.expiresAt !== after.expiresAt) {
       const updated = Date.parse(after.updatedAt)
+      if (after.expiresAt && Date.parse(after.expiresAt) <= updated) return 'archive'
       if (Date.parse(before.expiresAt) <= updated && (!after.expiresAt || Date.parse(after.expiresAt) > updated)) return 'restore'
     }
     if (before.parentId !== after.parentId || before.position !== after.position) return 'move'
@@ -73,6 +75,7 @@ function displayKind({ kind, before, after }: Entry, action: Action): DisplayKin
   if (action === 'move' && before && 'expiresAt' in before && entryArea(before) !== area) {
     return area === 'notes' ? 'entryToNotes' : 'entryToPlanner'
   }
+  if (after.folder) return 'folder'
   return area === 'notes' ? 'note' : kind
 }
 

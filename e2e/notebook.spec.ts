@@ -13,6 +13,7 @@ const tasks = (page: Page) => planner(page).getByRole('tab', { name: 'Дела',
 const editor = (page: Page) => page.getByTestId('planner-editor')
 const title = (page: Page) => editor(page).getByRole('textbox', { name: 'Заголовок', exact: true })
 const entry = (root: Locator, id: string) => root.locator(`[data-open-entry="${id}"]`)
+const folder = (root: Locator, id: string) => root.locator(`[data-folder-entry="${id}"]`)
 const entryMutation = (page: Page, origin: string) =>
   page.waitForResponse(item => item.url() === origin + entriesPath && item.request().method() === 'POST')
 
@@ -33,11 +34,16 @@ async function move(page: Page, origin: string, name: string) {
   return await response
 }
 
-test('Дела и постоянные заметки открываются из своих разделов, ветка сохраняет раскрытие и фокус', async ({ app, page }) => {
+test('Папки и заметки различаются по действию, список сохраняет раскрытие и фокус', async ({ app, page }) => {
   const refs = await seed(page, app, [
     { op: 'create', ref: 'task', title: 'Промыть кисти', done: false },
-    { op: 'create', ref: 'album', title: 'Альбом отпечатков', area: 'notes' },
+    { op: 'create', ref: 'album', title: 'Альбом отпечатков', area: 'notes', folder: true },
     { op: 'create', ref: 'page', title: 'Пробный оттиск', parentId: '$album' },
+    { op: 'create', ref: 'namesake', title: 'Альбом отпечатков', area: 'notes' },
+    { op: 'create', title: 'Архив 10', area: 'notes', folder: true },
+    { op: 'create', title: 'Архив 2', area: 'notes', folder: true },
+    { op: 'create', title: 'Лист 10', area: 'notes' },
+    { op: 'create', title: 'Лист 2', area: 'notes' },
   ])
 
   const nav = navigation(page)
@@ -52,16 +58,20 @@ test('Дела и постоянные заметки открываются и�
   await expect(planner(page).getByRole('tab', { name: 'Заметки', exact: true })).toHaveCount(0)
   await tasks(page).click()
   await expect(entry(planner(page), refs.task!)).toContainText('Промыть кисти')
-  await expect(entry(planner(page), refs.album!)).toHaveCount(0)
+  await expect(folder(planner(page), refs.album!)).toHaveCount(0)
 
   await button(nav, 'Заметки').click()
   const notes = notebook(page)
-  await expect(entry(notes, refs.album!)).toContainText('Альбом отпечатков')
+  await expect(notes.locator('[data-folder-entry], [data-open-entry]')).toHaveText([
+    /Альбом отпечатков/, /Архив 2/, /Архив 10/, /Альбом отпечатков/, /Лист 2/, /Лист 10/,
+  ])
+  await expect(folder(notes, refs.album!)).toHaveAttribute('aria-expanded', 'false')
   await expect(entry(notes, refs.task!)).toHaveCount(0)
   const row = entry(notes, refs.page!)
   await expect(row).toBeHidden()
   await button(notes, 'Развернуть Альбом отпечатков').press('Enter')
   await expect(button(notes, 'Свернуть Альбом отпечатков')).toHaveAttribute('aria-expanded', 'true')
+  await expect(editor(page)).toHaveCount(0)
   await expect(row).toContainText('Пробный оттиск')
   await row.press('Enter')
   await expect(title(page)).toHaveValue('Пробный оттиск')
@@ -70,15 +80,35 @@ test('Дела и постоянные заметки открываются и�
   await expect(row).toBeFocused()
 
   await row.press('Enter')
-  await button(editor(page), 'Альбом отпечатков').click()
+  const trail = editor(page).getByRole('navigation', { name: 'Путь к заметке', exact: true })
+  await expect(trail.getByText('Альбом отпечатков', { exact: true })).toBeVisible()
+  await expect(trail.getByRole('button')).toHaveCount(0)
+  await expect(trail.getByRole('link')).toHaveCount(0)
+  await button(editor(page), 'Заметки').click()
+  await entry(notes, refs.namesake!).press('Enter')
   await expect(title(page)).toHaveValue('Альбом отпечатков')
+
+  await button(editor(page), 'Действия с записью').click()
+  await expect(page.getByRole('menuitem', { name: 'Добавить подзапись', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('menuitem', { name: 'Изменить порядок', exact: true })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: 'Переместить', exact: true }).click()
+  const placement = page.getByRole('dialog', { name: 'Переместить в', exact: true })
+  await expect(button(placement, 'Альбом отпечатков')).toBeVisible()
+  await expect(button(placement, 'Архив 10')).toBeVisible()
+  await expect(button(placement, 'Лист 2')).toHaveCount(0)
+  const moved = entryMutation(page, app.origin)
+  await button(placement, 'Архив 2').click()
+  expect((await moved).ok()).toBe(true)
+  await expect(trail.getByText('Архив 2', { exact: true })).toBeVisible()
 })
 
 test('Поиск по тексту из списка и редактора, создание заметки и переход с клавиатуры', async ({ app, page }) => {
   const refs = await seed(page, app, [
-    { op: 'create', ref: 'root', title: 'Полевые записи', area: 'notes' },
+    { op: 'create', ref: 'root', title: 'Полевые записи', area: 'notes', folder: true },
     { op: 'create', ref: 'casting', title: 'Альбом слепков', body: 'Слой палеогена', parentId: '$root' },
     { op: 'create', ref: 'catalog', title: 'Каталог пород', body: 'Раздел о палеогене', area: 'notes' },
+    { op: 'create', title: 'Каталог пород', area: 'notes', folder: true },
+    { op: 'create', ref: 'era', title: 'Палеоген', area: 'notes', folder: true },
     { op: 'create', ref: 'task', title: 'Сверить список', body: 'Материалы о палеогене', done: false },
   ])
   await button(navigation(page), 'Заметки').click()
@@ -93,12 +123,13 @@ test('Поиск по тексту из списка и редактора, со
   const search = notes.getByLabel('Найти или создать', { exact: true })
   await page.keyboard.press('Control+k')
   await expect(search).toBeFocused()
-  await expect(entry(notes, refs.root!)).toBeVisible()
+  await expect(folder(notes, refs.root!)).toBeVisible()
   await expect(entry(notes, refs.casting!)).toBeHidden()
   await search.fill('палеоген')
   await expect(entry(notes, refs.casting!)).toBeVisible()
   await expect(entry(notes, refs.catalog!)).toBeVisible()
-  await expect(entry(notes, refs.root!)).toHaveCount(0)
+  await expect(folder(notes, refs.root!)).toHaveCount(0)
+  await expect(folder(notes, refs.era!)).toHaveCount(0)
   await expect(entry(notes, refs.task!)).toHaveCount(0)
 
   const newTitle = 'Образцы для витрины'
@@ -131,18 +162,27 @@ test('Поиск по тексту из списка и редактора, со
   const matches = dialog.getByText(/^(Альбом слепков|Каталог пород)$/)
   await expect(matches).toHaveCount(2)
   await expect(dialog.getByText('Сверить список', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByText('Палеоген', { exact: true })).toHaveCount(0)
   const firstTitle = await matches.first().innerText()
   await query.press('Enter')
   await expect(dialog).toBeHidden()
   await expect(title(page)).toHaveValue(firstTitle)
+
+  await button(editor(page), 'Найти заметку').click()
+  await query.fill('Каталог пород')
+  await expect(dialog.getByRole('option')).toHaveCount(1)
+  await expect(dialog.getByRole('option')).toContainText('Каталог пород')
+  await query.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(title(page)).toHaveValue('Каталог пород')
 })
 
-test('Ветка из пяти уровней переносится в оба раздела, запись с датой остаётся в ежедневнике', async ({ app, page }) => {
+test('Ветка ежедневника переносится в папки, а отдельная заметка переносится в оба раздела', async ({ app, page }) => {
   const branch = ['Коллекция пород', 'Осадочные породы', 'Известняк', 'Обломки', 'Пробный образец']
   const dated = 'Забрать маркировку'
   const refs = await seed(page, app, [
     ...branch.map((title, level): EntryCommand => ({
-      op: 'create', title, ref: `level${level}`, ...(level === 0 ? { area: 'notes' } : { parentId: `$level${level - 1}` }),
+      op: 'create', title, ref: `level${level}`, ...(level ? { parentId: `$level${level - 1}` } : {}),
     })),
     { op: 'create', ref: 'dated', title: dated, startDate: '2032-05-01' },
   ])
@@ -152,11 +192,8 @@ test('Ветка из пяти уровней переносится в оба �
     await expect(entry(list, refs.level4!)).toContainText('Пробный образец')
   }
 
-  await button(navigation(page), 'Заметки').click()
-  await entry(notebook(page), refs.level0!).press('Enter')
-  await expect(title(page)).toHaveValue('Коллекция пород')
-  const toPlanner = await move(page, app.origin, 'Перенести в ежедневник')
-  expect(toPlanner.ok()).toBe(true)
+  await button(navigation(page), 'Ежедневник').click()
+  await tasks(page).click()
   await expect(tasks(page)).toHaveAttribute('aria-selected', 'true')
   await expectBranch(planner(page))
 
@@ -172,11 +209,28 @@ test('Ветка из пяти уровней переносится в оба �
   await entry(planner(page), refs.level0!).press('Enter')
   const toNotes = await move(page, app.origin, 'Перенести в заметки')
   expect(toNotes.ok()).toBe(true)
-  await expect(notebook(page)).toBeVisible()
-  await expectBranch(notebook(page))
-  await expect(entry(notebook(page), refs.dated!)).toHaveCount(0)
-  await button(navigation(page), 'Ежедневник').click()
-  await tasks(page).click()
+  const notes = notebook(page)
+  await expect(notes).toBeVisible()
+  await expectBranch(notes)
+  await expect(entry(notes, refs.level0!)).toContainText('Коллекция пород')
+  await expect(entry(notes, refs.dated!)).toHaveCount(0)
+
+  const folderId = await button(notes, 'Свернуть Коллекция пород').getAttribute('data-folder-entry')
+  expect(folderId).toBeTruthy()
+  const rejectedFolder = await page.request.post(app.origin + entriesPath, { headers, data: {
+    clientId: randomUUID(), commands: [{ op: 'move', id: folderId!, parentId: null, area: 'planner' }],
+  } })
+  expect(rejectedFolder.status()).toBe(400)
+  await expect(folder(notes, folderId!)).toBeVisible()
+
+  await entry(notes, refs.level4!).press('Enter')
+  await expect(title(page)).toHaveValue('Пробный образец')
+  expect((await move(page, app.origin, 'Перенести в ежедневник')).ok()).toBe(true)
+  await expect(tasks(page)).toHaveAttribute('aria-selected', 'true')
   await expect(entry(planner(page), refs.dated!)).toBeVisible()
   await expect(entry(planner(page), refs.level0!)).toHaveCount(0)
+  await entry(planner(page), refs.level4!).press('Enter')
+  await expect(title(page)).toHaveValue('Пробный образец')
+  expect((await move(page, app.origin, 'Перенести в заметки')).ok()).toBe(true)
+  await expect(entry(notes, refs.level4!)).toBeVisible()
 })

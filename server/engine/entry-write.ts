@@ -4,6 +4,7 @@ import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
 import { quickExpiry } from './entry-life'
+import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
 import { linkTitle, syncEntryLinks } from './entry-links'
 import { entryPeriod, shiftedPeriod, type EntryShift } from './entry-time'
 import { checkEntryTree } from './entry-tree'
@@ -77,6 +78,8 @@ function values(cmd: Content, before: Row | null) {
 }
 
 function checkArea(area: EntryArea, row: Partial<Row>) {
+  if (row.folder && area !== 'notes') invalid('Папка может быть только в «Заметках». В ежедневник можно перенести отдельную заметку.')
+  if (row.folder && (!row.title?.trim() || row.body)) invalid('Для папки нужно название без текста и ссылок.')
   if (area === 'notes' && (row.startDate || row.startAt || row.endDate || row.endAt
     || row.done != null || row.checkedLines || row.expiresAt)) {
     invalid('В заметках нет дат, дел и сроков хранения. Сначала уберите их у записи и её подзаписей или оставьте ветку в ежедневнике.')
@@ -196,19 +199,27 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     const parentId = cmd.op === 'create' || cmd.op === 'move'
       ? cmd.parentId ? resolve(cmd.parentId) : null : before?.parentId ?? null
     const parent = parentId ? await writable(tx, parentId, clock, access) : null
-    const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area ?? parent?.area ?? access?.entryArea ?? 'planner'
+    const folder = cmd.op === 'create' ? !!cmd.folder : before!.folder
+    const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area ?? (folder ? 'notes' : parent?.area ?? access?.entryArea ?? 'planner')
     access?.requireArea(area)
     if (parent && parent.area !== area) invalid('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
+    if (parent?.area === 'notes' && !parent.folder) invalid('В «Заметках» можно положить запись только в папку. Выберите папку или корень.')
+    if (folder && (cmd.op === 'create' || cmd.op === 'update')) {
+      if (cmd.links?.length || (cmd.op === 'update' && (cmd.append || cmd.replace || cmd.linkTo))) {
+        invalid('В папке нет текста и ссылок. Сохраните их в отдельной заметке.')
+      }
+      if (!(cmd.title ?? before?.title)) invalid('Укажите название папки.')
+    }
     const section = builtin.find(row => row.area === area)?.id
     if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
-    if (parent?.expiresAt) invalid('Сначала нажмите «Оставить» у быстрой заметки, затем добавляйте подзаписи.')
+    if (parent?.expiresAt) invalid('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)
     let links = 'links' in cmd ? cmd.links?.map(link => ({ ...link, targetId: resolve(link.targetId) })) : undefined
     if (cmd.op === 'create') {
       if (cmd.ref && refs.has(cmd.ref)) invalid('Имя локальной ссылки уже занято.')
       if (cmd.quick && area === 'notes') invalid('Быстрые записи со сроком хранения доступны только в ежедневнике.')
-      const data = { ...values(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
+      const data = { folder, ...values(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
       checkArea(area, data)
       const [after] = await tx.insert(entries).values({
         ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
@@ -228,9 +239,16 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
         invalid('Нельзя перенести запись в саму себя или в её подзапись.')
       }
       checkArea(area, before)
-      const moved = await reposition(tx, section, area, before, parentId, cmd.beforeId ? resolve(cmd.beforeId) : null, now, access)
-      extra.push(...moved.changes)
-      patch = { area, parentId, position: moved.position, labelSectionId: label }
+      if (area === 'notes' && cmd.beforeId) {
+        await access?.entry(resolve(cmd.beforeId), 'beforeId')
+        invalid('В «Заметках» порядок определяется названием. Укажите только папку или корень.')
+      }
+      patch = { area, parentId, labelSectionId: label }
+      if (area === 'planner') {
+        const moved = await reposition(tx, section, area, before, parentId, cmd.beforeId ? resolve(cmd.beforeId) : null, now, access)
+        extra.push(...moved.changes)
+        patch.position = moved.position
+      }
     }
     if (cmd.op === 'update') {
       if (!Object.keys(cmd).some(key => !['op', 'id', 'expectedVersion'].includes(key))) invalid('Укажите, что изменить.')
@@ -254,10 +272,24 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     }
     if (cmd.op === 'mark') patch.done = cmd.done
     if (cmd.op === 'delete') patch.archived = true
-    if (cmd.op === 'keep' && !before.expiresAt) invalid('Эта запись уже хранится без срока.')
+    if ((cmd.op === 'keep' || cmd.op === 'archiveQuick') && !before.expiresAt) invalid('Эта запись уже хранится без срока.')
+    if (cmd.op === 'keep' && cmd.area === 'planner') patch.done = before.done ?? false
+    if (cmd.op === 'keep' && cmd.area === 'notes') {
+      patch.area = area
+      if (!before.title) patch.title = Array.from(entryLines(before.body)[0] ?? '').slice(0, 300).join('')
+      if (before.checkedLines) {
+        const checked = new Set(before.checkedLines)
+        let line = 0
+        patch.body = before.body.replace(/[^\r\n]+/g, text =>
+          text.trim() ? `- [${checked.has(line++) ? 'x' : ' '}] ${text}` : text)
+        if (Array.from(patch.body).length > 100000) invalid('После добавления галочек текст длиннее 100 000 знаков. Разделите список.')
+        patch.checkedLines = null
+      }
+    }
     if (patch.done !== undefined) patch.doneAt = patch.done ? before.doneAt ?? at : null
     if (before.expiresAt && !patch.archived) {
-      patch.expiresAt = cmd.op === 'keep' || parentId ? null : quickExpiry({ ...before, ...patch }, now, timeZone, cmd.op === 'restore')
+      if (cmd.op === 'archiveQuick') patch.expiresAt = at
+      else patch.expiresAt = cmd.op === 'keep' || parentId ? null : quickExpiry({ ...before, ...patch }, now, timeZone, cmd.op === 'restore')
     }
     if (patch.archived || before.labelSectionId !== label || before.area !== area || shift) {
       const ids = await descendants(tx, before.id)
@@ -268,8 +300,12 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       extra.push(...await changeBranch(tx, section, ids, cascade, clock, access, shift))
     }
     const after = await save(tx, before, patch, now)
-    if (cmd.op === 'update') await syncEntryLinks(tx, before, after, at, links, access)
-    changes.push(journalRow(section, before, after), ...extra)
+    if (cmd.op === 'update' || before.body !== after.body) await syncEntryLinks(tx, before, after, at, links, access)
+    const branch = [journalRow(section, before, after), ...extra]
+    if (area === 'notes' && before.area !== area && extra.length) {
+      branch.push(...await arrangeNoteFolders(tx, branch, now, access))
+    }
+    changes.push(...branch)
   }
   for (const [index, command] of commands.entries()) {
     try { await run(command) }
@@ -292,6 +328,8 @@ export async function restoreEntry(tx: Tx, change: Change, expectedVersion?: num
     if (before.parentId) await access?.entry(before.parentId, 'parentId')
   }
   const { links, ...patch } = before ?? { archived: true }
+  // Старая правка текста не должна уводить заметку из созданной миграцией папки.
+  if ('parentId' in patch && !Object.hasOwn(patch, 'folder') && !legacyPlacement(change)) patch.parentId = row.parentId
   const saved = await save(tx, row, patch, now)
   if (before) await syncEntryLinks(tx, row, saved, now.toISOString(), links, access, links !== undefined)
   if (saved.area === after.area) return journalRow(parentId, row, saved)

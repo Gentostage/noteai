@@ -9,6 +9,7 @@ const props = defineProps<{
   collapsed: boolean
   canCollapse: boolean
   home?: boolean
+  memory?: boolean
   planner?: boolean
   notebook?: boolean
   sectionName?: string
@@ -33,7 +34,6 @@ const composer = useTemplateRef('composer')
 const composerBox = useTemplateRef('composerBox')
 const list = useTemplateRef('list')
 const heading = useTemplateRef('heading')
-const openButton = useTemplateRef('openButton')
 const lastChanged = computed(() => props.state?.items.findLast(item => item.changes.length && item.status !== 'processing'))
 const lastMessage = computed(() => props.state?.items.at(-1))
 const lastReply = computed(() => props.state?.items.findLast(item => item.role === 'assistant'))
@@ -43,19 +43,19 @@ const anchors = new Map<string, { id: string, offset: number }>()
 const title = computed(() => props.state?.details?.title ?? (props.planner ? 'Чат ежедневника'
   : props.notebook ? 'Чат заметок'
   : props.home ? 'Чат Главной' : props.sectionName ? 'Чат · ' + props.sectionName : 'Чат'))
-const placeholder = computed(() => props.planner ? 'Запишите в ежедневник…'
-  : props.notebook ? 'Запишите в заметки…'
+const placeholder = computed(() => props.memory ? 'Что запомнить?' : props.planner ? 'Запишите в ежедневник…'
+  : props.notebook ? 'Что сделать с заметкой?'
   : props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
-const compactHome = computed(() => props.home && props.collapsed)
+const compact = computed(() => props.collapsed)
 const homeNotice = computed(() => {
   if (props.state?.sendError) return 'Не удалось отправить'
   if (props.state?.pending || props.state?.sending || lastMessage.value?.status === 'processing') return 'Ассистент отвечает…'
   return replyNotice.value
 })
-watch([() => props.state?.key, compactHome], () => { replyNotice.value = '' })
+watch([() => props.state?.key, compact], () => { replyNotice.value = '' })
 watch([() => props.state?.key, () => props.state?.loaded, () => lastReply.value?.id, () => lastReply.value?.status],
   ([key, loaded, id, status], [previousKey, previousLoaded, previousId, previousStatus]) => {
-    if (compactHome.value && loaded && previousLoaded && key === previousKey && id
+    if (compact.value && loaded && previousLoaded && key === previousKey && id
       && (id !== previousId || status !== previousStatus) && status && status !== 'processing') {
       replyNotice.value = status === 'done' ? 'Есть ответ' : 'Ответ не получен'
     }
@@ -155,11 +155,10 @@ async function suggest(text: string) {
 
 function focusHeading() { heading.value?.focus() }
 function focusOpen() {
-  if (props.home) composerBox.value?.focus({ preventScroll: true })
-  else openButton.value?.$el.focus()
+  composerBox.value?.focus({ preventScroll: true })
 }
 function revealFromComposer(event: FocusEvent) {
-  if (compactHome.value && event.target instanceof HTMLTextAreaElement) emit('reveal')
+  if (compact.value && event.target instanceof HTMLTextAreaElement) emit('reveal')
 }
 defineExpose({ suggest, focusHeading, focusOpen })
 
@@ -201,55 +200,33 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
 
 <template>
   <section class="relative min-h-0 min-w-0 flex-col bg-default" aria-label="Чат с NoteAI" data-testid="chat-pane">
-    <header
-      v-if="!compactHome"
-      class="mx-auto flex w-full max-w-[880px] shrink-0 flex-wrap items-center gap-x-1 px-4 lg:px-5"
-      :class="collapsed ? 'h-11 pt-0.5' : 'min-h-16 py-2 lg:min-h-[76px]'"
-    >
-      <UButton
-        v-if="canCollapse && !collapsed && !home" type="button" color="neutral" variant="ghost" icon="i-lucide-chevron-left"
-        aria-label="К данным раздела" class="-ms-2 size-11 shrink-0 justify-center" @click="emit('collapse')"
-      />
-      <UButton
-        v-if="collapsed" ref="openButton" type="button" color="neutral" variant="ghost" icon="i-lucide-message-circle"
-        aria-label="Открыть чат" class="-ms-2 min-h-11 min-w-0 flex-1 justify-start" @click="emit('reveal', true)"
-      >
-        Чат
-      </UButton>
-      <div v-else class="min-w-0 flex-1">
+    <header v-if="!collapsed" class="chat-header flex w-full shrink-0 items-start gap-0">
+      <div class="min-w-0 flex-1 pt-1">
         <h2
-          ref="heading" tabindex="-1" class="truncate text-base font-semibold tracking-tight text-highlighted outline-none lg:text-lg"
+          ref="heading" tabindex="-1" class="truncate text-[15px] leading-[1.4] font-semibold text-highlighted outline-none"
           data-testid="chat-title" :title="title"
         >
           {{ title }}
         </h2>
+        <p v-if="context" data-testid="chat-context" class="mt-0.5 text-[12.5px] leading-5 text-muted">
+          {{ context }}
+        </p>
+        <span data-testid="connection-status" role="status" class="text-[13px] text-muted" :class="{ 'sr-only': connected }">
+          {{ connected ? 'На связи' : 'Нет связи' }}
+        </span>
       </div>
-      <span data-testid="connection-status" role="status" class="shrink-0 text-[13px] text-muted" :class="{ 'sr-only': connected }">
-        {{ connected ? 'На связи' : 'Нет связи' }}
-      </span>
       <UButton
         type="button" color="neutral" variant="ghost" icon="i-lucide-history"
-        aria-label="Прошлые чаты" title="Прошлые чаты" class="size-11 shrink-0 justify-center"
-        @click="emit('history', $event.currentTarget as HTMLElement)"
+        aria-label="Прошлые чаты" title="Прошлые чаты" @click="emit('history', $event.currentTarget as HTMLElement)"
       />
       <UButton
         type="button" color="neutral" variant="ghost" icon="i-lucide-plus"
-        aria-label="Новый чат" title="Новый чат" class="size-11 shrink-0 justify-center"
-        @click="emit('create')"
+        aria-label="Новый чат" title="Новый чат" @click="emit('create')"
       />
       <UButton
-        v-if="home" type="button" color="neutral" variant="ghost" class="home-close min-h-11 text-muted"
-        aria-label="Закрыть" @click="emit('collapse')"
-      >
-        <UIcon name="i-lucide-x" aria-hidden="true" class="home-close-icon hidden size-5" />
-        <span class="home-close-text">Закрыть</span>
-      </UButton>
-      <p
-        v-if="context && !collapsed" data-testid="chat-context"
-        class="-mt-2 basis-full text-[13px] leading-5 text-muted" :class="{ 'ps-10': canCollapse }"
-      >
-        {{ context }}
-      </p>
+        type="button" color="neutral" variant="ghost" icon="i-lucide-message-square"
+        :aria-label="canCollapse ? 'К данным раздела' : 'Закрыть'" title="Свернуть чат" @click="emit('collapse')"
+      />
     </header>
 
     <div
@@ -257,7 +234,7 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
       class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
       :class="{ 'fade-top': state && state.scrollTop > 1 }" @scroll.passive="readScroll"
     >
-      <div class="mx-auto flex min-h-full w-full max-w-[880px] flex-col px-4 lg:px-5">
+      <div class="mx-auto flex min-h-full w-full flex-col px-[18px]">
         <UAlert
           v-if="areaError && !state" color="error" variant="soft" :description="areaError"
           :actions="[{ label: 'Повторить', onClick: refreshArea }]"
@@ -269,7 +246,7 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
         <div v-if="(!state && !areaError) || (state && !state.loaded && !state.loadError)" class="grid flex-1 place-content-center">
           <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-muted" aria-label="Загрузка" />
         </div>
-        <div v-if="state && (state.items.length || state.pending || state.before !== null)" class="space-y-5 py-5">
+        <div v-if="state && (state.items.length || state.pending || state.before !== null)" class="mt-auto space-y-3.5 py-2">
           <div v-if="state.before !== null" class="text-center">
             <UButton color="neutral" variant="link" class="text-muted" :loading="state.loadingMore" @click="earlier">
               Показать предыдущие
@@ -296,17 +273,17 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
 
     <div
       ref="composerBox" data-testid="composer"
-      class="relative mx-auto w-full max-w-[880px] shrink-0 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:px-5 lg:pb-6"
-      :class="{ 'home-composer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary': compactHome }"
-      :tabindex="compactHome ? -1 : undefined" @focusin="revealFromComposer" @click="compactHome && emit('reveal', !state)"
+      class="relative mx-auto w-full max-w-[752px] shrink-0 px-3.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))]"
+      :class="{ 'px-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary': compact }"
+      :tabindex="compact ? -1 : undefined" @focusin="revealFromComposer" @click="compact && emit('reveal', !state)"
     >
-      <p v-if="compactHome && homeNotice" role="status" class="mb-1.5 px-3 text-xs text-muted">{{ homeNotice }}</p>
+      <p v-if="compact && homeNotice" role="status" class="mb-1.5 px-3 text-xs text-muted">{{ homeNotice }}</p>
       <UButton
         v-if="!collapsed && state && !state.follow" class="absolute -top-12 left-1/2 z-10 size-11 -translate-x-1/2 justify-center rounded-full"
         color="neutral" variant="outline" icon="i-lucide-arrow-down"
         aria-label="К последнему сообщению" @click="toBottom"
       />
-      <p v-if="!compactHome && state?.details?.longChat" class="flex flex-wrap items-baseline gap-x-1.5 text-[13px] text-muted">
+      <p v-if="!compact && state?.details?.longChat" class="flex flex-wrap items-baseline gap-x-1.5 text-[13px] text-muted">
         <span>Чат стал длинным.</span>
         <UButton
           type="button" variant="link" class="min-h-11 px-0 text-[13px]" @click="emit('create')"
@@ -315,7 +292,7 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
         </UButton>
       </p>
       <UAlert
-        v-if="!compactHome && state?.sendError && state.pending" :description="state.sendError" color="error" variant="soft" class="mb-3"
+        v-if="!compact && state?.sendError && state.pending" :description="state.sendError" color="error" variant="soft" class="mb-3"
         :actions="[
           { label: 'Повторить', disabled: state.sending, onClick: () => state && send(state) },
           { label: 'Изменить', variant: 'ghost', color: 'neutral', disabled: state.sending || !!draft.trim(), onClick: editPending },
@@ -323,19 +300,23 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
       />
       <UChatPrompt
         ref="composer" v-model="draft" :placeholder="placeholder" aria-label="Сообщение"
-        :rows="1" :maxrows="compactHome ? 1 : 5" autoresize :maxlength="16000" submit-on-enter :disabled="!state"
-        variant="naked" class="rounded-[22px] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary"
-        :class="compactHome ? 'home-prompt bg-elevated p-0' : 'bg-elevated p-1.5'"
+        :rows="1" :maxrows="compact ? 1 : 5" autoresize :maxlength="16000" submit-on-enter :disabled="!state"
+        variant="naked" class="rounded-[22px] bg-elevated p-0 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary"
         :ui="{
           body: 'items-end',
-          base: 'min-h-11 ps-3 pe-[52px] text-[16px] leading-6 py-2.5 lg:text-[15px]',
+          base: 'min-h-11 ps-4 pe-[52px] text-[16px] leading-6 py-2.5 lg:text-[15px]',
           trailing: 'inset-y-0 items-end pe-0',
         }"
         @submit="submit"
       >
         <template #trailing>
           <UButton
-            type="submit" class="size-11 justify-center rounded-full"
+            v-if="collapsed" type="button" variant="ghost" color="neutral" class="size-11 justify-center rounded-full text-muted"
+            icon="i-lucide-arrow-up" aria-label="Открыть чат" title="Открыть чат"
+            @click.stop="emit('reveal', true)"
+          />
+          <UButton
+            v-else type="submit" class="size-11 justify-center rounded-full"
             :color="draft.trim() ? 'primary' : 'neutral'" :variant="draft.trim() ? 'solid' : 'ghost'"
             aria-label="Отправить" title="Отправить" icon="i-lucide-arrow-up"
             :disabled="!state || !draft.trim() || !!state.pending || state.sending" :ui="{ leadingIcon: 'size-[22px]' }"
@@ -355,17 +336,10 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
 .fade-top {
   mask-image: linear-gradient(transparent, black 20px);
 }
-@media (min-width: 760px) {
-  .home-composer { padding-inline: 1.5rem; padding-bottom: max(1.125rem, env(safe-area-inset-bottom)); }
-  .home-prompt {
-    background: var(--ui-bg);
-    box-shadow: inset 0 0 0 1px var(--ui-border);
-  }
-  .home-prompt:focus-within { outline: 2px solid var(--ui-primary); }
-}
-@media (760px <= width < 1024px) {
-  .home-close { width: 2.75rem; flex-shrink: 0; justify-content: center; padding-inline: 0; }
-  .home-close-icon { display: block; }
-  .home-close-text { display: none; }
+.chat-header { padding: 10px 8px 6px 18px; }
+.chat-header button { justify-content: center; padding: 0; color: var(--ui-text-muted); }
+.chat-header button :deep(span) { width: 17px; height: 17px; }
+@media (min-width: 821px) and (pointer: fine) {
+  .chat-header button { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 }
 </style>

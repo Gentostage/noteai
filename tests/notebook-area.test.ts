@@ -64,24 +64,27 @@ it('показывает Заметки как встроенный раздел
 it('наследует область родителя в пятиуровневом дереве и использует ежедневник по умолчанию', async () => {
   const { refs } = await changeEntries([
     { op: 'create', ref: 'default', title: 'Общий черновик' },
-    { op: 'create', ref: 'root', area: 'notes', title: 'Зарисовки' },
-    { op: 'create', ref: 'album', parentId: '$root', title: 'Альбом' },
-    { op: 'create', ref: 'spread', parentId: '$album', title: 'Разворот' },
-    { op: 'create', ref: 'page', parentId: '$spread', title: 'Страница' },
-    { op: 'create', ref: 'sample', parentId: '$page', title: 'Краплак', body: '## Образец' },
+    { op: 'create', ref: 'root', area: 'notes', folder: true, title: 'Зарисовки' },
+    { op: 'create', ref: 'album', folder: true, parentId: '$root', title: 'Альбом' },
+    { op: 'create', ref: 'spread', folder: true, parentId: '$album', title: 'Разворот' },
+    { op: 'create', ref: 'page', folder: true, parentId: '$spread', title: 'Страница' },
+    { op: 'create', ref: 'palette', folder: true, parentId: '$page', title: 'Палитра' },
+    { op: 'create', ref: 'sample', parentId: '$palette', title: 'Краплак', body: '## Образец' },
   ], context(scopes.home))
   expect((await readEntry(refs.default!, context(scopes.planner))).entry.area).toBe('planner')
   const detail = await readEntry(refs.sample!, context(scopes.notes))
-  expect(detail.entry).toMatchObject({ area: 'notes', parentId: refs.page, body: '## Образец' })
-  expect(detail.path.map(item => item.id)).toEqual([refs.root, refs.album, refs.spread, refs.page])
+  expect(detail.entry).toMatchObject({ area: 'notes', parentId: refs.palette, body: '## Образец', folder: false })
+  expect(detail.path.map(item => item.id)).toEqual([refs.root, refs.album, refs.spread, refs.page, refs.palette])
   expect(await findIds({ area: 'notes', query: 'краплак' }, scopes.home)).toEqual([refs.sample])
-  await expect(changeEntries([{ op: 'create', parentId: refs.sample, title: 'Шестой уровень' }], context(scopes.notes)))
+  await expect(changeEntries([{ op: 'create', parentId: refs.palette, folder: true, title: 'Шестой уровень' }], context(scopes.notes)))
     .rejects.toMatchObject({ code: 'DEPENDENCY' })
+  await expect(changeEntries([{ op: 'create', parentId: refs.sample, title: 'Вложенная запись' }], context(scopes.notes)))
+    .rejects.toMatchObject(invalid)
 })
 
 it('записывает перенос всей ветки между областями одной группой и восстанавливает её отменой', async () => {
   const { refs } = await changeEntries([
-    { op: 'create', ref: 'target', area: 'notes', title: 'Камни' },
+    { op: 'create', ref: 'target', area: 'notes', folder: true, title: 'Камни' },
     { op: 'create', ref: 'root', area: 'planner', title: 'Отпечаток' },
     { op: 'create', ref: 'child', parentId: '$root', title: 'Слепок' },
     { op: 'create', ref: 'leaf', parentId: '$child', title: 'Аммонит', body: 'Спираль из гипса' },
@@ -92,13 +95,21 @@ it('записывает перенос всей ветки между обла�
   const moved = await changeEntries([{ op: 'move', id: refs.root, parentId: refs.target, area: 'notes' }],
     { ...context(scopes.home), messageId: message!.id })
   const changes = await database.select().from(journal).where(eq(journal.groupId, moved.groupId))
-  expect(changes).toHaveLength(3)
+  expect(changes).toHaveLength(5)
+  expect(changes.filter(c => !c.before)).toMatchObject([
+    { after: { folder: true, setupStep: true } }, { after: { folder: true, setupStep: true } },
+  ])
+  expect(moved.entries).toEqual([{ id: refs.root, version: 2 }])
   expect(changes).toEqual(expect.arrayContaining([refs.root, refs.child, refs.leaf].map(id => expect.objectContaining({
     kind: 'entry', before: expect.objectContaining({ id, area: 'planner' }), after: expect.objectContaining({ id, area: 'notes' }),
   }))))
   const detail = await readEntry(refs.leaf!, context(scopes.notes))
-  expect(detail.entry).toMatchObject({ area: 'notes', parentId: refs.child, body: 'Спираль из гипса' })
-  expect(detail.path.map(item => item.id)).toEqual([refs.target, refs.root, refs.child])
+  expect(detail.path.map(item => item.title)).toEqual(['Камни', 'Отпечаток', 'Слепок'])
+  const [target, first, second] = detail.path
+  expect(target!.id).toBe(refs.target)
+  expect((await readEntry(refs.root!, context(scopes.notes))).entry.parentId).toBe(first!.id)
+  expect((await readEntry(refs.child!, context(scopes.notes))).entry.parentId).toBe(second!.id)
+  expect(detail.entry).toMatchObject({ area: 'notes', parentId: second!.id, body: 'Спираль из гипса' })
   expect(await findIds({ area: 'planner', query: 'аммонит' }, scopes.home)).toEqual([])
 
   for (const area of areas) await expect(undoMessage(message!.id, context(scopes[area]))).rejects.toMatchObject(denied)
@@ -182,7 +193,7 @@ it.each(areas)('чат %s читает и меняет только свою о�
   const foreignArea = area === 'notes' ? 'planner' : 'notes'
   const query = `Беседка ${area}`
   const { refs } = await changeEntries([
-    { op: 'create', ref: 'root', title: query },
+    { op: 'create', ref: 'root', folder: area === 'notes', title: query },
     { op: 'create', ref: 'first', parentId: '$root', title: 'Чертёж' },
   ], context(scope))
   const { refs: other } = await changeEntries([{ op: 'create', ref: 'root', title: query }], context(scopes[foreignArea]))
@@ -209,7 +220,7 @@ it.each(areas)('чат %s читает и меняет только свою о�
   const { refs: added } = await changeEntries([{ op: 'create', ref: 'child', parentId: refs.root, title: 'Размеры' }], context(scope))
   await changeEntries([
     { op: 'update', id: added.child, title: 'Точные размеры' },
-    { op: 'move', id: added.child, parentId: refs.root, beforeId: refs.first },
+    { op: 'move', id: added.child, parentId: refs.root, beforeId: area === 'planner' ? refs.first : undefined },
   ], context(scope))
   expect((await readEntry(refs.root!, context(scope))).children).toMatchObject([
     { id: added.child, title: 'Точные размеры' }, { id: refs.first, title: 'Чертёж' },

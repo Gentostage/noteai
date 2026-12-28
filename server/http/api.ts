@@ -8,10 +8,11 @@ import { listChats, updateChat } from '../assistant/threads'
 import { authenticate, login, logout } from '../auth'
 import {
   applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, EngineError, findEntries, homeReader, listCharts, listNotes,
-  findEntryLinks, savedEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readOverview, removeChart,
+  findEntryLinks, savedEntryLinks, plannerCalendar, readEntry, readGoal, readNote, readNotebookTree, readOverview, removeChart,
   runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
+import { readSidebar, renameSidebarGroup } from '../engine/sidebar'
 import { messageSchema, planSchema } from '../../shared/commands'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { widgetPlanSchema } from '../../shared/widgets'
@@ -32,6 +33,7 @@ const entriesQuery = z.union([
   z.strictObject({ id: z.uuid() }),
   z.strictObject({
     ...findEntriesSchema.shape,
+    folder: z.enum(['true', 'false']).transform(value => value === 'true').optional(),
     parentId: z.union([z.uuid(), z.literal('root').transform(() => null)]).optional(),
     offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(200).default(50),
   }),
@@ -160,6 +162,12 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           await logout(pool, event, session.tokenHash)
           streams.disconnect(session.tokenHash)
           return { ok: true }
+        case 'GET /api/sidebar': return await readSidebar(pool)
+        case 'PATCH /api/sidebar': {
+          const result = await renameSidebarGroup(pool, await readJson(event))
+          chat.notifyChange({ targets: ['sidebar'] }, windowId)
+          return result
+        }
         case 'GET /api/chats': return await listChats(pool, getQuery(event))
         case 'PATCH /api/chats': {
           const result = await updateChat(pool, await readJson(event))
@@ -177,6 +185,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           if ('sourceId' in query) return await savedEntryLinks(pool, query.sourceId, query.version)
           return await findEntryLinks(query, { pool })
         }
+        case 'GET /api/planner/tree': return await readNotebookTree({ pool })
         case 'GET /api/planner/entries': {
           const query = parse(entriesQuery, getQuery(event))
           if ('id' in query) return await readEntry(query.id, { pool, timeZone })

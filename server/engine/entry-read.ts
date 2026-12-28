@@ -3,7 +3,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
-import { entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview } from '../../shared/planner'
+import { entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview, type NotebookTree } from '../../shared/planner'
 import { withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
 import { EngineError, parse } from './errors'
@@ -25,7 +25,7 @@ function instant(t: AnyPgColumn) {
 }
 
 export const entryPreviewColumns = {
-  area: entries.area, updatedAt: entries.updatedAt,
+  area: entries.area, folder: entries.folder, updatedAt: entries.updatedAt,
   id: entries.id, parentId: entries.parentId, position: entries.position,
   title: entries.title, preview: sql<string>`left(${entries.body}, 180)`,
   labelSectionId: entries.labelSectionId, done: entries.done,
@@ -68,6 +68,20 @@ export function entryPreviews(tx: Tx, now: string) {
   }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id))
 }
 
+const notebookOrder = [desc(entries.folder), sql`${entries.title} collate app.notebook_title`, entries.id]
+
+export async function readNotebookTree({ pool, scope }: Context): Promise<NotebookTree> {
+  return withTransaction(pool, async (tx) => {
+    const access = await chatAccess(tx, scope)
+    access?.requireArea('notes')
+    const items = await tx.select({
+      id: entries.id, parentId: entries.parentId, folder: entries.folder, title: entries.title, version: entries.version,
+    }).from(entries).where(and(eq(entries.area, 'notes'), eq(entries.archived, false), access?.entryFilter()))
+      .orderBy(...notebookOrder)
+    return { items }
+  }, 'read')
+}
+
 export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now = new Date(), scope }: Context): Promise<EntryPage> {
   const filter = parse(findEntriesSchema, input)
   const { query, from, to, labelSectionId, parentId, state, list, offset, limit } = filter
@@ -75,7 +89,8 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
     if (filter.area) access?.requireArea(filter.area)
-    const area = filter.area ?? (scope ? undefined : 'planner')
+    if (filter.folder) access?.requireArea('notes')
+    const area = filter.area ?? (filter.folder ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
     const text = sql`${entries.title} || ' ' || ${entries.body}`
@@ -85,6 +100,8 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
       : query && area === 'notes' ? [desc(sql`lower(${entries.title}) = lower(${query})`)] : []
     const items = await entryPreviews(tx, at).where(and(
       available(at, timeZone, list === 'archive'), access?.entryFilter(), area ? eq(entries.area, area) : undefined,
+      filter.folder === undefined ? undefined : eq(entries.folder, filter.folder),
+      state === 'note' ? eq(entries.folder, false) : undefined,
       list === 'quick' ? isNotNull(entries.expiresAt) : list === 'tree' ? isNull(entries.expiresAt) : undefined,
       labelSectionId === null ? isNull(entries.labelSectionId) : labelSectionId ? eq(entries.labelSectionId, labelSectionId) : undefined,
       parentId === null ? isNull(entries.parentId) : parentId ? eq(entries.parentId, parentId) : undefined,
@@ -92,7 +109,7 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
       query ? or(sql`to_tsvector('russian', ${text}) @@ plainto_tsquery('russian', ${query})`,
         sql`strpos(lower(${text}), lower(${query})) > 0`) : undefined,
       from ? sql`${end} >= ${from}::date` : undefined, to ? sql`${start} <= ${to}::date` : undefined,
-    )).orderBy(...order, entries.position, entries.id)
+    )).orderBy(...order, ...area === 'notes' ? notebookOrder : [entries.position, entries.id])
       .offset(offset).limit(limit + 1)
     return { items: items.slice(0, limit), more: items.length > limit }
   }, 'read')
@@ -131,8 +148,8 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
     }
     const children: EntryPreview[] = entry.childCount ? await entryPreviews(tx, at)
       .where(and(eq(entries.parentId, entryId), access?.entryFilter(), activeEntry(entries, at)))
-      .orderBy(entries.position, entries.id) : []
-    const related = scope ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
+      .orderBy(...entry.folder ? notebookOrder : [entries.position, entries.id]) : []
+    const related = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
     return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, ...related }
   }, 'read')
 }

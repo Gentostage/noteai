@@ -23,7 +23,7 @@ beforeAll(async () => {
 
 function snapshot(title: string, fields: Partial<PlannerEntry> = {}): PlannerEntry {
   return {
-    id: randomUUID(), area: 'notes', title, body: '', parentId: null, labelSectionId: null, position: 1,
+    id: randomUUID(), area: 'notes', folder: false, title, body: '', parentId: null, labelSectionId: null, position: 1,
     done: null, doneAt: null, startDate: null, endDate: null, startAt: null, endAt: null,
     expiresAt: null, checkedLines: null, clearedAt: null, version: 1, archived: false,
     createdBy: 'user', createdAt: timestamp, updatedAt: timestamp, ...fields,
@@ -85,21 +85,29 @@ it('показывает итог хода с заметками, записью
   expect(page.items.find(row => row.messageId === messageId)?.outcome).toEqual(reply?.outcome)
 })
 
-it('показывает правку текста, перемещение и удаление заметки в ручном журнале', async () => {
-  const folder = snapshot('Выставка')
+it('показывает изменения заметки и папки в ручном журнале', async () => {
+  const folder = snapshot('Выставка', { folder: true })
   const note = snapshot('План', { body: 'Печать на матовой бумаге' })
   const edited = { ...note, title: 'План печати', body: 'Печать на плотной бумаге', version: 2 }
   const moved = { ...edited, parentId: folder.id, version: 3 }
   const created = await log([entryChange(null, note)])
-  await log([entryChange(null, folder)])
+  const createdFolder = await log([entryChange(null, folder)])
   const edit = await log([entryChange(note, edited)])
   const move = await log([entryChange(edited, moved)])
   const remove = await log([entryChange(moved, { ...moved, version: 4, archived: true })])
-  await log([entryChange(folder, { ...folder, title: 'Новый проект', version: 2 })])
+  const renamedFolder = await log([entryChange(folder, { ...folder, title: 'Новый проект', version: 2 })])
+  const unknownParent = await log([entryChange(null, snapshot('План хранения', { parentId: randomUUID() }))])
 
   const page = await journalPage(pool, {}, timeZone, now)
   const action = (id: string) => page.items.find(row => row.messageId === id)
   expect(action(created)).toMatchObject({ sectionName: 'Заметки', outcome: { label: 'Добавлена 1 заметка' } })
+  expect(action(createdFolder)).toMatchObject({ sectionName: 'Заметки', outcome: { label: 'Добавлена 1 папка' } })
+  expect(action(renamedFolder)?.outcome).toMatchObject({
+    label: 'Изменена 1 папка', details: [{ label: 'Название папки', value: 'Выставка → Новый проект' }],
+  })
+  expect(action(unknownParent)?.outcome).toMatchObject({
+    details: [{ label: 'Добавил заметку «План хранения»', value: 'В папке' }],
+  })
   expect(action(edit)).toMatchObject({
     manualGroupId: edit, sectionName: 'Заметки', text: 'План печати',
     outcome: { label: 'Изменена 1 заметка', details: [
@@ -111,21 +119,22 @@ it('показывает правку текста, перемещение и у
     label: 'Перемещена 1 заметка', details: [{ label: 'Переместил заметку «План печати»', value: 'В корне заметок → Выставка' }],
   })
   expect(action(remove)?.outcome).toMatchObject({
-    label: 'Удалена 1 заметка', details: [{ label: 'Удалил заметку «План печати»', value: 'Печать на плотной бумаге · В заметке «Выставка»' }],
+    label: 'Удалена 1 заметка', details: [{ label: 'Удалил заметку «План печати»', value: 'Печать на плотной бумаге · В папке «Выставка»' }],
   })
 })
 
-it('показывает оба направления переноса, не считает служебные изменения детей и читает старый журнал', async () => {
+it('показывает оба направления переноса и скрывает служебные папки и перемещения детей', async () => {
   const root = snapshot('Чертежи', { area: 'planner' })
   const child = snapshot('Деталь', { area: 'planner', parentId: root.id })
-  const rootNote = { ...root, area: 'notes' as const, version: 2 }
-  const childNote = { ...child, area: 'notes' as const, version: 2 }
+  const folder = Object.assign(snapshot(root.title, { folder: true }), { setupStep: true })
+  const rootNote = { ...root, area: 'notes' as const, parentId: folder.id, version: 2 }
+  const childNote = { ...child, area: 'notes' as const, parentId: folder.id, version: 2 }
   const legacy = await log([entryChange(null, root), entryChange(null, child)])
-  await database.update(journal).set({ after: sql`${journal.after} - 'area'` }).where(eq(journal.groupId, legacy))
+  await database.update(journal).set({ after: sql`${journal.after} - 'area' - 'folder'` }).where(eq(journal.groupId, legacy))
   const toNotes = await log([
-    entryChange(root, rootNote), entryChange(child, Object.assign({}, childNote, { setupStep: true })),
+    entryChange(root, rootNote), entryChange(null, folder), entryChange(child, Object.assign({}, childNote, { setupStep: true })),
   ])
-  await database.update(journal).set({ before: sql`${journal.before} - 'area'` }).where(eq(journal.groupId, toNotes))
+  await database.update(journal).set({ before: sql`${journal.before} - 'area' - 'folder'` }).where(eq(journal.groupId, toNotes))
   const toPlanner = await log([
     entryChange(rootNote, { ...root, version: 3 }),
     entryChange(childNote, Object.assign({}, child, { version: 3, setupStep: true })),

@@ -78,6 +78,15 @@ async function request(path: string, input?: unknown, status = 200, method = inp
   return result
 }
 
+it('переименование группы повторяется безопасно и не затирает более свежую правку другого окна', async () => {
+  const rename = { id: 'notes', name: 'Материалы', expectedVersion: 1, clientId: randomUUID() }
+  const saved = await request('sidebar', rename, 200, 'PATCH')
+  expect(saved).toEqual({ id: 'notes', name: 'Материалы', version: 2 })
+  expect(await request('sidebar', rename, 200, 'PATCH')).toEqual(saved)
+  await request('sidebar', { ...rename, name: 'Второе окно', clientId: randomUUID() }, 409, 'PATCH')
+  expect(await request('sidebar')).toContainEqual(saved)
+})
+
 async function seedMainTurn(text: string, reply: string, transitions: ChatTransition[] = []) {
   return db(pool).transaction(async (tx) => {
     const [main] = await tx.insert(chats).values({ sectionId: null, title: text }).returning({ id: chats.id })
@@ -120,7 +129,7 @@ it('публична только проверка живости и вход, �
   const health = await fetch(base + '/api/health')
   expect(await health.json()).toEqual({ ok: true })
   for (const [method, routes] of Object.entries({
-    GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes', '/api/planner/entries', '/api/planner/calendar'],
+    GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes', '/api/planner/entries', '/api/planner/calendar', '/api/planner/tree'],
     PATCH: ['/api/chats'],
     POST: ['/api/messages', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion', '/api/planner/entries'],
     DELETE: ['/api/charts'],
@@ -132,6 +141,30 @@ it('публична только проверка живости и вход, �
     }
   }
   expect(await request('auth/session')).toMatchObject({ timeZone })
+})
+
+it('дерево заметок отдаётся за один запрос без текстов, фильтр папок не захватывает одноимённую заметку', async () => {
+  const title = 'Коллекция листов'
+  const body = 'Длинная выдержка, доступная только при чтении самой заметки.'
+  const command = { clientId: randomUUID(), commands: [
+    { op: 'create', folder: true, title, ref: 'folder' },
+    { op: 'create', parentId: '$folder', title, body, ref: 'leaf' },
+  ] }
+  const result = await request('planner/entries', command)
+  expect(await request('planner/entries', command)).toEqual(result)
+  const { folder, leaf } = result.refs
+  const tree = await request('planner/tree')
+  expect(tree.items).toEqual(expect.arrayContaining([
+    { id: folder, title, folder: true, parentId: null, version: 1 },
+    { id: leaf, title, folder: false, parentId: folder, version: 1 },
+  ]))
+  expect(JSON.stringify(tree)).not.toContain(body)
+  const query = 'planner/entries?area=notes&query=' + encodeURIComponent(title)
+  expect((await request(query + '&folder=false')).items).toMatchObject([{ id: leaf }])
+  expect((await request(query + '&folder=true')).items).toMatchObject([{ id: folder }])
+  await request(query + '&folder=unknown', undefined, 400)
+  await request('planner/entries', { clientId: randomUUID(), commands: [{ op: 'delete', id: folder, expectedVersion: 1 }] })
+  expect((await request(query)).items).toEqual([])
 })
 
 it('проверяет cookie, источник и отзыв открытой подписки при выходе', async () => {

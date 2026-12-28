@@ -1,0 +1,124 @@
+import type { SidebarGroup } from '#shared/model'
+import type { NotebookTree } from '#shared/planner'
+import { entryDirty } from './useEntryDrafts'
+
+type Group = SidebarGroup['id']
+type ChatGroup = Group | 'other'
+
+const layoutKey = 'noteai:layout'
+const clampWidth = (width: number) => Math.min(480, Math.max(200, width))
+
+function readLayout() {
+  const layout = { width: 270, hidden: false, chats: { tables: true, notes: false, other: false } }
+  try {
+    const saved = JSON.parse(localStorage.getItem(layoutKey) ?? '{}')
+    if (Number.isFinite(saved.width)) layout.width = clampWidth(saved.width)
+    layout.hidden = saved.hidden === true
+    for (const key of Object.keys(layout.chats) as ChatGroup[]) {
+      if (typeof saved.chats?.[key] === 'boolean') layout.chats[key] = saved.chats[key]
+    }
+  }
+  catch { /* При недоступном хранилище состояние живёт до закрытия страницы. */ }
+  return layout
+}
+
+export function useWorkspacePanel(store: ReturnType<typeof useEntryDrafts>) {
+  const api = useNoteApi()
+  const toast = useToast()
+  const layout = reactive(readLayout())
+  const tree = shallowRef<NotebookTree['items']>([])
+  const settings = shallowRef<SidebarGroup[]>([])
+  const groupNames = computed(() => ({
+    tables: settings.value.find(item => item.id === 'tables')?.name ?? 'Таблицы',
+    notes: settings.value.find(item => item.id === 'notes')?.name ?? 'Заметки',
+  }))
+  const drafts = computed(() => store.drafts.value.filter(d => d.area === 'notes'))
+  let treeRequest = 0
+  let settingsRequest = 0
+
+  function saveLayout() {
+    try { localStorage.setItem(layoutKey, JSON.stringify(layout)) }
+    catch { /* Настройки устройства необязательны. */ }
+  }
+  watch([() => layout.hidden, layout.chats], saveLayout, { deep: true })
+
+  function resize(event: PointerEvent) {
+    const handle = event.currentTarget as HTMLElement
+    if (event.button !== 0) return
+    handle.setPointerCapture(event.pointerId)
+    handle.onpointermove = move => { layout.width = clampWidth(move.clientX) }
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null
+      saveLayout()
+    }
+  }
+
+  function adjustWidth(delta: number) {
+    layout.width = clampWidth(layout.width + delta)
+    saveLayout()
+  }
+
+  async function loadTree() {
+    const token = ++treeRequest
+    try {
+      const result = await api<NotebookTree>('/planner/tree')
+      if (token === treeRequest) tree.value = result.items
+    }
+    catch {
+      if (token === treeRequest) toast.add({ color: 'error', title: 'Не удалось обновить дерево заметок',
+        actions: [{ label: 'Повторить', onClick: loadTree }] })
+    }
+  }
+
+  async function loadGroups() {
+    const token = ++settingsRequest
+    try {
+      const data = await api<SidebarGroup[]>('/sidebar')
+      if (token === settingsRequest) settings.value = data
+    }
+    catch {
+      if (token === settingsRequest) toast.add({ color: 'error', title: 'Не удалось загрузить названия групп',
+        actions: [{ label: 'Повторить', onClick: loadGroups }] })
+    }
+  }
+
+  async function saveGroup(id: Group, name: string) {
+    const group = settings.value.find(item => item.id === id)
+    if (!group) {
+      void loadGroups()
+      throw new Error('Пока нет связи. Повторите ещё раз.')
+    }
+    try {
+      const saved = await api<SidebarGroup>('/sidebar', {
+        method: 'PATCH', body: { id, name, clientId: newClientId(), expectedVersion: group.version },
+      })
+      settings.value = settings.value.map(item => item.id === id && item.version < saved.version ? saved : item)
+    }
+    catch (error) {
+      void loadGroups()
+      throw error
+    }
+  }
+
+  const byId = computed(() => new Map(tree.value.map(item => [item.id, item])))
+  function contains(parentId: string, id?: string) {
+    while (id) {
+      if (id === parentId) return true
+      id = byId.value.get(id)?.parentId ?? undefined
+    }
+    return false
+  }
+  async function beforeChange(id: string) {
+    const pending = drafts.value.filter(draft => contains(id, draft.id ?? draft.parentId ?? undefined))
+    for (const draft of pending) {
+      if (!draft.busy) await store.flush(draft)
+      if (entryDirty(draft)) {
+        toast.add({ title: 'Сначала сохраните правку заметки или разрешите конфликт.', color: 'error' })
+        return false
+      }
+    }
+    return true
+  }
+
+  return { layout, tree, groupNames, drafts, loadTree, loadGroups, saveGroup, resize, adjustWidth, beforeChange, contains }
+}

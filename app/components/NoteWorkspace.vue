@@ -9,32 +9,35 @@ import { calculationFields } from '#shared/record-labels'
 import type { UpcomingItem } from '#shared/upcoming'
 import type { Overview, WidgetCommand, WidgetSource, WidgetView } from '#shared/widgets'
 import type { ChatView } from '~/composables/useNoteChat'
-import type { EntryTarget } from '~/composables/usePlannerPages'
+import type { EntryArea } from '#shared/planner'
+import type { EntryDraft } from '~/composables/useEntryDrafts'
+import type { EntryTarget, MemoryPage } from '~/composables/usePlannerPages'
 
 const props = defineProps<{ session: Session }>()
 const api = useNoteApi()
 const chat = useTemplateRef('chat')
-const mobileTabs = useTemplateRef('mobileTabs')
+const sidebar = useTemplateRef('sidebar')
+const panelButton = useTemplateRef('panelButton')
+const chatButton = useTemplateRef('chatButton')
+const searchOpen = ref(false)
 const records = useTemplateRef('records')
 const addRecordButton = useTemplateRef('addRecordButton')
 const sectionBody = useTemplateRef('sectionBody')
 const sectionTabs = useTemplateRef('sectionTabs')
-const chatOpen = ref(false)
 const journalOpen = ref(false)
 const journalRevision = ref(0)
 const journalOpener = shallowRef<HTMLElement>()
 const selectedGoal = shallowRef<{ goal: GoalView, opener: HTMLElement }>()
-const mobileControls = useTemplateRef('mobileControls')
 const sectionControls = useTemplateRef('sectionControls')
-const profileButton = useTemplateRef('profileButton')
 const notesPane = useTemplateRef('notesPane')
 const notesRevision = ref(0)
 const goalRevision = ref(0)
 const entryUpdates = shallowRef<DataChange[]>([])
 const noteDrafts = useNoteDrafts()
 const entryDrafts = useEntryDrafts()
-const plannerPane = useTemplateRef('plannerPane')
-const notebookPane = useTemplateRef('notebookPane')
+const panel = useWorkspacePanel(entryDrafts)
+const { layout, tree, groupNames } = panel
+const quickTarget = useState<string | undefined>('open-quick-note')
 const plannerTab = ref('calendar')
 const plannerDay = ref(today(props.session.timeZone).toString())
 const historyOpen = ref(false)
@@ -46,27 +49,17 @@ const overviewError = ref(false)
 const overviewEditing = ref(false)
 const revision = ref(0)
 const failure = ref(false)
-const sectionId = ref<string | null>(null)
+const overviewTab = 'overview'
+const tabId = ref(overviewTab)
+const pages = usePlannerPages(tabId, plannerTab, plannerDay)
+const { sectionId, memory, entry: plannerPage, overlay } = pages
 const isHome = computed(() => sectionId.value === null)
 const isPlanner = computed(() => !!catalog.value?.planner && sectionId.value === catalog.value.planner.id)
 const isNotebook = computed(() => !!catalog.value?.notes && sectionId.value === catalog.value.notes.id)
-const compactChat = computed(() => isHome.value || isPlanner.value || isNotebook.value)
-function focusMenu() {
-  if (plannerPane.value && wide.value) plannerPane.value.focusMenu()
-  else if (notebookPane.value && wide.value) notebookPane.value.focusMenu()
-  else (sectionControls.value ?? mobileControls.value)?.focusMenu()
-}
-const pages = usePlannerPages(sectionId, focusMenu)
-const plannerPage = pages.page
-const navigationId = computed(() => {
-  const target = plannerPage.value?.target?.area
-  return target ? catalog.value?.[target]?.id : sectionId.value
-})
+const profileOpen = computed(() => memory.value?.view === 'profile')
 const plannerRevision = ref(0)
-const activeDrafts = computed(() => entryDrafts.drafts.value.filter(d => (d.area === 'notes') === isNotebook.value))
+const taskDrafts = computed(() => entryDrafts.drafts.value.filter(d => d.area === 'planner' && !d.expiresAt))
 const transitionName = ref<string>()
-const overviewTab = 'overview'
-const tabId = ref(overviewTab)
 const widgetSource = shallowRef<{ title: string, query: WidgetSource }>()
 const requestedRecordId = ref<string>()
 const sections = computed(() => {
@@ -74,11 +67,6 @@ const sections = computed(() => {
   if (!model) return []
   return [...(model.planner ? [model.planner] : []), ...(model.notes ? [model.notes] : []), ...model.sections]
 })
-const navigation = computed(() => sections.value.map(item => ({
-  ...item, name: !item.builtin && [catalog.value?.planner, catalog.value?.notes].some(
-    builtin => builtin?.name.toLocaleLowerCase() === item.name.toLocaleLowerCase())
-    ? item.name + ' · раздел' : item.name,
-})))
 const section = computed(() => sections.value.find(s => s.id === sectionId.value))
 const sectionName = computed(() => section.value?.name ?? transitionName.value)
 const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Добавь дело на завтра'
@@ -96,137 +84,111 @@ const fields = computed(() => {
   return catalog.value.fields.filter(field => field.collectionId === tabId.value && !hidden.has(field.id))
 })
 
-const desktop = window.matchMedia('(min-width: 1024px)')
-const homeDesktop = window.matchMedia('(min-width: 760px)')
-const sectionWide = ref(desktop.matches)
-const homeWide = ref(homeDesktop.matches)
-type MemoryPage = {
-  area: string | null
-  view: 'section' | 'profile'
-  entry?: { key: string, id?: string }
-  chat?: boolean
-  depth: number
-}
-const memory = shallowRef<MemoryPage>()
-const profileOpen = computed(() => memory.value?.view === 'profile')
-const showMobileNav = computed(() => profileOpen.value || (!plannerPage.value && (!compactChat.value || !chatOpen.value)))
-const wide = computed(() => compactChat.value || profileOpen.value ? homeWide.value : sectionWide.value)
+const desktop = window.matchMedia('(min-width: 821px)')
+const wide = ref(desktop.matches)
 const viewport = window.visualViewport
 const size = ref<{ height: string, top: string }>()
-const collapsed = computed(() => (compactChat.value || !wide.value) && !chatOpen.value)
-const homeChatHistoryKey = 'noteaiHomeChat'
-const memoryHistoryKey = 'noteaiMemory'
-let closingHomeHistory = false
+const hasPanel = computed(() => wide.value && !layout.hidden)
+const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value)
+const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes' : tableScreen.value ? 'tables' : 'other')
+const chatOpen = computed(() => wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat')
+const chatIcon = computed(() => !!memory.value || isNotebook.value)
+const sidebarProps = computed(() => ({
+  sections: catalog.value?.sections ?? [], schemaVersion: catalog.value?.schemaVersion,
+  planner: catalog.value?.planner, notes: catalog.value?.notes,
+  selected: sectionId.value, entryId: isNotebook.value ? plannerPage.value?.target.id : undefined,
+  profile: profileOpen.value, tree: tree.value, drafts: panel.drafts.value,
+  groupNames: groupNames.value, saveGroup: panel.saveGroup, beforeChange: panel.beforeChange,
+}))
 
-// В истории браузера только адрес экрана. Текст и несохранённые правки остаются в хранилище черновиков.
-function showMemory(page: Omit<MemoryPage, 'depth' | 'area'>, replace = false) {
-  const depth = (memory.value?.depth ?? 0) + (replace ? 0 : 1)
-  memory.value = { ...page, area: sectionId.value, depth }
-  const state = { ...window.history.state, [memoryHistoryKey]: memory.value }
-  if (replace) window.history.replaceState(state, '')
-  else window.history.pushState(state, '')
+function togglePanel() {
+  if (!wide.value) {
+    if (overlay.value === 'sidebar') pages.back()
+    else pages.showOverlay('sidebar')
+    return
+  }
+  layout.hidden = !layout.hidden
+  void nextTick(() => {
+    if (layout.hidden) panelButton.value?.$el.focus()
+    else sidebar.value?.focusCurrent()
+  })
 }
 
-function openMemory(view: MemoryPage['view']) {
-  if (memory.value?.view === view) return
-  chatOpen.value = false
-  showMemory({ view })
+function openMemory(view: MemoryPage['view'], id = sectionId.value) {
+  searchOpen.value = false
+  pages.go({ sectionId: view === 'profile' ? null : id, memory: { view } })
   void nextTick(() => notesPane.value?.focusHeading())
 }
 
 function noteOpened(entry: NonNullable<MemoryPage['entry']>) {
-  if (!memory.value) return
-  showMemory({ ...memory.value, entry }, !!memory.value.entry)
+  if (memory.value) pages.go({ sectionId: sectionId.value, memory: { ...memory.value, entry } }, !!memory.value.entry)
 }
 
-function backFromMemory() {
-  if (memory.value) window.history.back()
+function focusMenu() {
+  if (sectionControls.value) sectionControls.value.focusMenu()
+  else if (hasPanel.value) sidebar.value?.focusCurrent()
+  else panelButton.value?.$el.focus({ preventScroll: true })
 }
 
-function showHomeHistory() {
-  if (!compactChat.value || memory.value || wide.value || window.history.state?.[homeChatHistoryKey] || closingHomeHistory) return
-  window.history.pushState({ ...window.history.state, [homeChatHistoryKey]: true }, '')
-}
-
-function closeHomeHistory() {
-  if (!window.history.state?.[homeChatHistoryKey] || closingHomeHistory) return
-  closingHomeHistory = true
-  window.history.back()
-}
-
-function onPopState(event: PopStateEvent) {
-  closingHomeHistory = false
-  const page: MemoryPage | undefined = event.state?.[memoryHistoryKey]
-  if (page && page.area !== sectionId.value) return
-  const previous = memory.value
-  if (page || previous) {
-    memory.value = page
-    chatOpen.value = !!page?.chat
-    void nextTick(() => {
-      if (!page) {
-        if (previous?.view === 'profile' && profileButton.value) profileButton.value.$el.focus({ preventScroll: true })
-        else focusMenu()
-      }
-      else if (previous?.chat && !page.chat) chat.value?.focusOpen()
-      else if (page.view !== previous?.view && !page.entry) notesPane.value?.focusHeading()
-    })
-    return
-  }
-  if (pages.pop(event.state)) return
-  if (!compactChat.value || wide.value) return
-  const before = chatOpen.value
-  chatOpen.value = Boolean(event.state?.[homeChatHistoryKey])
-  if (before && !chatOpen.value) void nextTick(() => chat.value?.focusOpen())
-  else if (!before && chatOpen.value) void nextTick(() => chat.value?.focusHeading())
-}
-
-watch(wide, (value) => {
-  if (!value && compactChat.value && chatOpen.value) showHomeHistory()
+watch(memory, (next, previous) => {
+  if (previous && !next && !plannerPage.value) void nextTick(focusMenu)
+})
+watch(overlay, (next, previous) => {
+  if (next) return
+  void nextTick(() => {
+    if (previous === 'sidebar') panelButton.value?.$el.focus({ preventScroll: true })
+    if (previous === 'archive') focusMenu()
+    if (previous === 'chat') focusChatTrigger()
+  })
 })
 
 function resize() {
-  sectionWide.value = desktop.matches
-  homeWide.value = homeDesktop.matches
-  // В iOS при открытии клавиатуры меняются высота и смещение видимой части страницы.
+  wide.value = desktop.matches
+  if (wide.value && (overlay.value === 'sidebar' || overlay.value === 'chat')) pages.back()
   size.value = viewport && !wide.value && viewport.scale === 1
     ? { height: viewport.height + 'px', top: viewport.offsetTop + 'px' }
     : undefined
 }
-function focusNotebookSearch(event: KeyboardEvent) {
-  if (event.defaultPrevented || !isNotebook.value || plannerPage.value || chatOpen.value || memory.value
-    || document.querySelector('[role="dialog"]')) return
-  if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
+
+function openSearch() {
+  searchOpen.value = true
+}
+
+function shortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || searchOpen.value) return
+  if (event.key === 'Escape' && overlay.value === 'chat' && !document.querySelector('[role="dialog"]')) {
+    pages.back()
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK'
+    && (overlay.value === 'sidebar' || !document.querySelector('[role="dialog"]'))) {
     event.preventDefault()
-    notebookPane.value?.focusSearch()
+    openSearch()
   }
 }
 let initialLoad: ReturnType<typeof setTimeout> | undefined
 onMounted(() => {
-  if (window.history.state?.[homeChatHistoryKey] || window.history.state?.[memoryHistoryKey]) {
-    const { [homeChatHistoryKey]: _open, [memoryHistoryKey]: _memory, ...state } = window.history.state
-    window.history.replaceState(state, '')
-  }
   resize()
   desktop.addEventListener('change', resize)
-  homeDesktop.addEventListener('change', resize)
   viewport?.addEventListener('resize', resize)
   viewport?.addEventListener('scroll', resize)
-  window.addEventListener('popstate', onPopState)
-  window.addEventListener('keydown', focusNotebookSearch)
+  window.addEventListener('keydown', shortcut)
   // Сначала подписываемся, затем читаем снимок, чтобы не потерять правку на старте.
   // Если прокси блокирует SSE, сам экран всё равно доступен.
   initialLoad = setTimeout(() => {
-    if (!catalog.value && document.visibilityState === 'visible') void refresh()
+    if (!catalog.value && document.visibilityState === 'visible') {
+      void refresh()
+      void panel.loadTree()
+      void panel.loadGroups()
+    }
   }, 800)
 })
 onBeforeUnmount(() => {
   clearTimeout(initialLoad)
   desktop.removeEventListener('change', resize)
-  homeDesktop.removeEventListener('change', resize)
   viewport?.removeEventListener('resize', resize)
   viewport?.removeEventListener('scroll', resize)
-  window.removeEventListener('popstate', onPopState)
-  window.removeEventListener('keydown', focusNotebookSearch)
+  window.removeEventListener('keydown', shortcut)
   overviewRequest?.abort()
 })
 
@@ -308,6 +270,8 @@ const chatStore = useNoteChat((changes) => {
     entryUpdates.value = entries ?? []
     if (affects(isNotebook.value ? 'notes' : 'planner')) plannerRevision.value++
   }
+  if (affects('notes')) void panel.loadTree()
+  if (affects('sidebar')) void panel.loadGroups()
   const structure = affects('catalog')
   const rows = affects('records')
   if (selectedGoal.value && (structure || rows || affects('goals', selectedGoal.value.goal.sectionId))) goalRevision.value++
@@ -332,31 +296,63 @@ function plannerChanged() {
   plannerRevision.value++
   if (isHome.value) invalidateOverview()
 }
-watch(entryDrafts.revision, plannerChanged)
+function treeChanged() {
+  void panel.loadTree()
+  entryUpdates.value = []
+  plannerChanged()
+}
+watch(entryDrafts.revision, () => {
+  plannerChanged()
+  // Ответ на автосохранение может прийти уже после перехода в другой раздел.
+  if (isNotebook.value || tree.value.some(item => item.id === entryDrafts.lastSavedId.value)) void panel.loadTree()
+})
 
-// Список остаётся смонтирован для сохранения прокрутки, но за редактором его не видно.
+// Пока открыта запись, календарь и список за ней не перерисовываются.
 const visibleListRevision = computed<number>(previous =>
-  plannerPage.value?.target || memory.value ? previous ?? 0 : plannerRevision.value)
+  plannerPage.value || memory.value ? previous ?? 0 : plannerRevision.value)
 
-function openEntry(target: EntryTarget) {
-  const back = isHome.value ? 'Главная' : isNotebook.value ? 'Заметки' : plannerTab.value === 'calendar' ? 'Календарь' : 'Дела'
-  pages.show(back, { area: isNotebook.value ? 'notes' : 'planner', ...target })
-}
-
-function showEntryList(area: 'planner' | 'notes') {
-  if (area === 'planner') plannerTab.value = 'tasks'
+function openEntry(target: EntryTarget, origin?: string, replace?: boolean) {
+  const area = target.area ?? (isNotebook.value ? 'notes' : 'planner')
   const id = catalog.value?.[area]?.id
-  if (id === sectionId.value) pages.root()
-  else if (id) openArea(id)
+  if (!id) return
+  const back = origin || (isHome.value ? 'Главная' : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : 'Ежедневник')
+  pages.go({ sectionId: id, entry: { key: newUuid(), back, target: { ...target, area } } }, replace)
 }
 
-function openArchive() { pages.show('Ежедневник') }
+function openNote(id: string) {
+  searchOpen.value = false
+  if (plannerPage.value?.target.id === id) {
+    if (overlay.value) pages.back()
+    return
+  }
+  openEntry({ id, area: 'notes' })
+}
 
-watch([sectionId, () => section.value?.id, mobileTabs, showMobileNav, profileOpen], async () => {
-  if (!showMobileNav.value || profileOpen.value) return
-  // При переходе из чата v-show сначала должен вернуть вкладкам ширину.
-  await nextTick()
-  mobileTabs.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+function showEntryList(area: EntryArea) {
+  const id = plannerPage.value?.target.id
+  if (area === 'notes' && id && !tree.value.find(item => item.id === id)?.folder) {
+    openEntry({ id, area }, undefined, true)
+    return
+  }
+  plannerTab.value = 'tasks'
+  pages.go({ sectionId: area === 'planner' ? catalog.value?.planner?.id ?? null : null }, true)
+}
+
+function showQuick(id: string) {
+  quickTarget.value = id
+  showEntryList('planner')
+}
+
+watch(plannerPage, (next, previous) => {
+  if (!previous || next || memory.value) return
+  void nextTick(() => {
+    if (document.activeElement?.closest('.workspace-sidebar')) return
+    const id = previous.target.id
+    const row = id && document.querySelector<HTMLElement>(`.workspace-page [data-open-entry="${CSS.escape(id)}"]`)
+    if (row) row.focus({ preventScroll: true })
+    else if (previous.target.area === 'notes' && hasPanel.value) sidebar.value?.focusCurrent()
+    else focusMenu()
+  })
 })
 
 function selectTab(value: string | number) {
@@ -373,27 +369,24 @@ function configureOverview(editing: boolean) {
 }
 
 function openArea(id: string | null, name?: string) {
-  if (compactChat.value && chatOpen.value) closeHomeHistory()
-  if (memory.value || plannerPage.value) {
-    window.history.go(-((memory.value?.depth ?? 0) + pages.reset()))
-    memory.value = undefined
-    chatOpen.value = false
-    if (id === sectionId.value) return
-  }
+  searchOpen.value = false
   transitionName.value = name
-  sectionId.value = id
-  tabId.value = overviewTab
-  overviewEditing.value = false
-  widgetSource.value = undefined
-  requestedRecordId.value = undefined
-  chatOpen.value = false
+  if (id === sectionId.value && !memory.value && !plannerPage.value) {
+    if (overlay.value) pages.back()
+    selectTab(overviewTab)
+    return
+  }
+  pages.go({ sectionId: id })
 }
 
 watch(sectionId, () => {
   request++
+  overviewEditing.value = false
+  widgetSource.value = undefined
+  requestedRecordId.value = undefined
   scheduleOverview()
   void refreshOverview()
-})
+}, { flush: 'sync' })
 
 function selectedTab() {
   return sectionTabs.value?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
@@ -444,21 +437,23 @@ async function suggestOverview(text: string) {
 }
 
 async function reveal(focus = false) {
-  showHomeHistory()
-  if (memory.value && !wide.value && !memory.value.chat) showMemory({ ...memory.value, chat: true })
-  chatOpen.value = true
+  if (wide.value) layout.chats[chatGroup.value] = true
+  else if (!chatOpen.value) pages.showOverlay('chat')
   if (focus) {
     await nextTick()
     chat.value?.focusHeading()
   }
 }
 
-async function collapse() {
-  if (compactChat.value) closeHomeHistory()
-  if (memory.value?.chat) return backFromMemory()
-  chatOpen.value = false
-  await nextTick()
-  chat.value?.focusOpen()
+function focusChatTrigger() {
+  if (chatIcon.value) chatButton.value?.$el.focus({ preventScroll: true })
+  else chat.value?.focusOpen()
+}
+
+function collapse() {
+  if (!wide.value) return pages.back()
+  layout.chats[chatGroup.value] = false
+  void nextTick(focusChatTrigger)
 }
 
 function openChatTransition({ sectionId: id, name, draft: text, chatId }: ChatTransition & { name: string, chatId?: string }) {
@@ -470,7 +465,7 @@ function openChatTransition({ sectionId: id, name, draft: text, chatId }: ChatTr
 }
 
 function startSection(text = 'Создай раздел ') {
-  openArea(null)
+  if (!isHome.value || memory.value || plannerPage.value) openArea(null)
   if (!area.value.selected) chatStore.create(area.value)
   void reveal()
   void nextTick(() => chat.value?.suggest(text))
@@ -503,201 +498,168 @@ function selectDraft(state: ChatView) {
 }
 
 function reloadChats() { void chatStore.refreshArea(area.value) }
+
+function searchJournal() {
+  searchOpen.value = false
+  if (overlay.value === 'sidebar') pages.back()
+  openJournal()
+}
+
+const sidebarEvents = {
+  hide: togglePanel, search: openSearch, select: openArea, profile: () => openMemory('profile'),
+  createSection: () => startSection(), openNote,
+  openDraft: (entry: EntryDraft) => openEntry({ area: 'notes', id: entry.id, draftKey: entry.key }),
+  memory: (id: string) => openMemory('section', id),
+  configure: (id: string) => { openArea(id); configureOverview(true) },
+  entriesChanged: treeChanged, sectionsChanged: refresh,
+  deleted: (id: string) => {
+    if (panel.contains(id, plannerPage.value?.target.id)) pages.go({ sectionId: null }, true)
+  },
+}
 </script>
 
 <template>
   <div
-    class="workspace fixed inset-x-0 top-0 grid h-dvh bg-muted"
-    :class="{ 'workspace-main': compactChat || profileOpen, 'workspace-wide': wide, 'home-chat-open': compactChat && chatOpen && !profileOpen }" :style="size"
+    class="workspace workspace-main fixed inset-x-0 top-0 grid h-dvh bg-default"
+    :style="{ ...size, '--panel': hasPanel ? layout.width + 'px' : '0px' }"
+    :class="{ 'chat-open': chatOpen }"
   >
-    <template v-if="wide">
-      <aside class="flex min-h-0 flex-col border-e border-default bg-default">
-        <div class="flex h-[76px] shrink-0 items-center justify-between gap-1 px-4 xl:px-5">
-          <UButton
-            type="button" color="neutral" variant="ghost" class="-ms-2 min-h-11 px-2 text-base"
-            @click="openArea(null)"
-          >
-            <NoteBrand />
-          </UButton>
-          <SessionControls @create="startSection()" @journal="openJournal" />
-        </div>
-        <nav aria-label="Разделы" class="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-3">
-          <UButton
-            type="button" :color="navigationId === null && !profileOpen ? 'primary' : 'neutral'" :variant="navigationId === null && !profileOpen ? 'soft' : 'ghost'"
-            :aria-current="navigationId === null && !profileOpen ? 'page' : undefined"
-            class="w-full justify-start rounded-lg px-3 py-2 text-start text-[15px] font-medium" @click="openArea(null)"
-          >Главная</UButton>
-          <UButton
-            v-for="item in navigation" :key="item.id" :class="{ 'planner-link': item.builtin === 'notes' }"
-            :color="!profileOpen && navigationId === item.id ? 'primary' : 'neutral'"
-            :variant="!profileOpen && navigationId === item.id ? 'soft' : 'ghost'"
-            :aria-current="!profileOpen && navigationId === item.id ? 'page' : undefined"
-            class="w-full justify-start rounded-lg px-3 py-2 text-start text-[15px] font-medium"
-            @click="openArea(item.id)"
-          >
-            <span class="min-w-0 wrap-anywhere">{{ item.name }}</span>
-          </UButton>
+    <aside v-if="wide" v-show="hasPanel" class="relative col-start-1 row-start-1 row-end-3 min-h-0 min-w-0">
+      <WorkspaceSidebar ref="sidebar" v-bind="sidebarProps" v-on="sidebarEvents" />
+      <div
+        role="separator" aria-label="Ширина панели" aria-orientation="vertical" aria-valuemin="200" aria-valuemax="480"
+        :aria-valuenow="layout.width" tabindex="0" class="panel-grip"
+        @pointerdown.prevent="panel.resize" @keydown.left.prevent="panel.adjustWidth(-10)" @keydown.right.prevent="panel.adjustWidth(10)"
+      />
+    </aside>
+    <USlideover
+      v-else side="left" :open="overlay === 'sidebar'" title="Разделы" :close="false"
+      :ui="{ overlay: 'bg-black/35', content: 'w-[calc(100vw-52px)] max-w-[350px] bg-muted pt-[env(safe-area-inset-top)] ring-0', header: 'sr-only', body: 'p-0! min-h-0 flex-1' }"
+      @update:open="!$event && overlay === 'sidebar' && pages.back()"
+    >
+      <template #body><WorkspaceSidebar v-bind="sidebarProps" v-on="sidebarEvents" /></template>
+    </USlideover>
+
+    <div class="workspace-page" :data-testid="plannerPage ? 'planner-editor' : undefined" :inert="!wide && chatOpen">
+      <header class="workspace-bar text-muted">
+        <UButton
+          v-if="!hasPanel" ref="panelButton" variant="ghost" color="neutral" icon="i-lucide-panel-left"
+          aria-label="Показать панель" title="Показать панель" @click="togglePanel"
+        />
+        <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1" />
+        <SessionControls
+          v-if="section && !memory && !plannerPage" ref="sectionControls"
+          :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
+          :sort-fields="!wide ? fields : undefined" :overview-editing="overviewEditing"
+          @sort="(key, direction) => records?.changeSort(key, direction)"
+          @changed="refresh" @memory="openMemory('section')" @quick-archive="pages.showOverlay('archive')"
+          @configure-overview="configureOverview"
+        />
+        <UButton
+          v-if="!chatOpen && chatIcon" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
+          title="Чат" aria-label="Чат" @click="reveal(true)"
+        />
+      </header>
+      <main
+        v-if="tableScreen" v-show="!memory" ref="sectionBody"
+        class="section-data min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" data-testid="section-data"
+      >
+        <div data-testid="section-content" class="mx-auto max-w-[1060px] pb-8">
+          <header v-if="section" data-testid="section-header" class="mb-2 flex items-center">
+            <h1 class="min-w-0 flex-1 truncate font-semibold tracking-tight text-highlighted">{{ section.name }}</h1>
+          </header>
           <UAlert
-            v-if="failure" title="Не удалось загрузить разделы" color="error" variant="soft"
+            v-if="failure" title="Не удалось обновить раздел" color="error" variant="soft" class="mb-4"
             :actions="[{ label: 'Повторить', onClick: refresh }]"
           />
-        </nav>
-        <div class="px-3 pb-3">
-          <UButton
-            ref="profileButton" type="button" :color="profileOpen ? 'primary' : 'neutral'" :variant="profileOpen ? 'soft' : 'ghost'"
-            :aria-current="profileOpen ? 'page' : undefined"
-            class="w-full justify-start rounded-lg px-3 text-start text-[15px] font-medium" @click="openMemory('profile')"
-          >Профиль</UButton>
+          <div v-if="catalog && section" :key="section.id" ref="sectionTabs" class="relative">
+            <UTabs
+              :model-value="tabId" :items="tabs" :unmount-on-hide="false" variant="link" size="lg"
+              :ui="{
+                list: collection ? 'self-start max-w-[calc(100%_-_5.75rem)] overflow-x-auto gap-4 p-0 border-none'
+                  : 'overflow-x-auto gap-4 p-0 border-none',
+                trigger: 'min-h-11 flex-none px-1 first-of-type:justify-start first-of-type:ps-0',
+                indicator: 'bottom-0 h-0.5', label: 'max-w-60 truncate',
+              }"
+              @update:model-value="selectTab"
+            >
+              <template #content="{ item }">
+                <SectionOverview
+                  v-if="item.value === overviewTab"
+                  :items="overview?.items" :goals="overview?.goals" :error="overviewError" :catalog="catalog!" :time-zone="session.timeZone"
+                  :section-name="section!.name" :has-collections="collections.length > 0" :editing="overviewEditing" :save="saveWidget"
+                  @retry="refreshOverview" @open="showSource" @open-goal="showGoal" @suggest="suggestOverview"
+                />
+                <LazyCollectionRecords
+                  v-else-if="collection && collection.id === item.value" ref="records"
+                  :collection="collection" :catalog="catalog!" :fields="fields" :revision="revision"
+                  :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
+                  :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="invalidateOverview"
+                />
+              </template>
+            </UTabs>
+            <div v-if="collection" class="absolute end-0 top-0 flex">
+              <UButton
+                type="button" aria-label="Поиск и период" title="Поиск и период" icon="i-lucide-search"
+                :aria-expanded="records?.filterOpen ?? false" :aria-controls="records?.filterOpen ? records.filterId : undefined"
+                color="neutral" :variant="records?.filterOpen || records?.filterActive ? 'soft' : 'ghost'"
+                class="size-11 justify-center" :disabled="!records" @click="records?.toggleFilter($event)"
+              />
+              <UButton
+                ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"
+                color="neutral" variant="ghost" class="size-11 justify-center" :disabled="!records" @click="records?.openAdd($event)"
+              />
+            </div>
+          </div>
         </div>
-      </aside>
-    </template>
-    <div v-else v-show="showMobileNav" class="mobile-navigation min-w-0 border-b border-default bg-default ps-3 pe-2">
-      <div class="flex min-w-0 items-center">
-        <nav ref="mobileTabs" aria-label="Разделы" class="flex min-w-0 flex-1 gap-1 overflow-x-auto overscroll-x-contain">
-          <UButton
-            type="button" color="neutral" variant="ghost" icon="i-lucide-house" aria-label="Главная" title="Главная"
-            class="size-11 shrink-0 justify-center rounded-none" :class="isHome && !profileOpen ? 'text-highlighted' : 'text-muted'"
-            :aria-current="isHome && !profileOpen ? 'page' : undefined" @click="openArea(null)"
-          />
-          <UButton
-            v-for="item in navigation" :key="item.id" :aria-current="!profileOpen && sectionId === item.id ? 'page' : undefined"
-            color="neutral" variant="ghost" class="min-h-11 min-w-11 max-w-52 shrink-0 rounded-none px-2 text-[15px]"
-            :class="[!profileOpen && sectionId === item.id ? 'font-semibold text-highlighted' : 'font-normal text-muted', { 'planner-link': item.builtin === 'notes' }]"
-            @click="openArea(item.id)"
-          >
-            <span class="truncate">{{ item.name }}</span>
-          </UButton>
-        </nav>
-        <SessionControls
-          ref="mobileControls" show-profile :section="memory ? undefined : section" :collection="memory ? undefined : collection"
-          :schema-version="catalog?.schemaVersion"
-          :sort-fields="fields" :overview-editing="overviewEditing"
-          @sort="(key, direction) => records?.changeSort(key, direction)"
-          @create="startSection()" @changed="refresh" @journal="openJournal" @profile="openMemory('profile')"
-          @memory="openMemory('section')" @quick-archive="openArchive" @configure-overview="configureOverview"
+      </main>
+      <PlannerPane
+        v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage"
+        v-model:tab="plannerTab" v-model:day="plannerDay" class="flex-1"
+        :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
+        :store="entryDrafts" :drafts="taskDrafts" :revision="visibleListRevision" @changed="treeChanged" @open="openEntry"
+      />
+      <main
+        v-if="memory" class="min-h-0 min-w-0 flex-1"
+        :aria-label="profileOpen ? 'Профиль' : 'Память'"
+      >
+        <NotesPane
+          :key="memory.view + sectionId" ref="notesPane" :profile="profileOpen" :entry="memory.entry"
+          :section-id="profileOpen ? null : sectionId" :section-name="sectionName"
+          :revision="notesRevision" :store="noteDrafts"
+          @opened="noteOpened" @back="pages.back" @journal="openJournal"
         />
-      </div>
-      <UAlert
-        v-if="failure && sectionId === null" title="Не удалось загрузить разделы" color="error" variant="soft"
-        class="my-2" :actions="[{ label: 'Повторить', onClick: refresh }]"
+      </main>
+      <HomePage
+        v-else-if="isHome" class="flex-1" :store="entryDrafts"
+        :snapshot="home" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
+        @open-entry="openEntry({ id: $event })" @changed="treeChanged" @open-goal="showGoal"
+        @retry="refreshOverview" @open-section="openArea" @open-record="openUpcoming" @open-source="showSource" @suggest="suggestOverview"
+      />
+      <PlannerEditor
+        v-else-if="plannerPage && catalog" :key="plannerPage.key" class="flex-1" :target="plannerPage.target" :back="plannerPage.back"
+        :sections="catalog.sections" :store="entryDrafts" :updates="entryUpdates" :time-zone="session.timeZone"
+        @identify="pages.identify" @back="pages.back" @changed="treeChanged" @list="showEntryList"
+        @open="openEntry" @quick="showQuick" @memory="openMemory('section')" @archive="pages.showOverlay('archive')"
       />
     </div>
 
-    <main
-      v-if="!compactChat" v-show="!memory" ref="sectionBody"
-      class="section-data min-h-0 min-w-0 overflow-y-auto overscroll-contain px-4 scroll-pt-16 lg:px-6 lg:scroll-pt-[76px] xl:px-8"
-      data-testid="section-data" :inert="!wide && chatOpen"
-    >
-      <div data-testid="section-content" class="mx-auto max-w-[1360px] pb-8">
-        <header
-          v-if="section" data-testid="section-header"
-          class="sticky top-0 z-10 flex h-16 items-center gap-2 bg-muted lg:h-[76px]"
-        >
-          <h1 class="min-w-0 flex-1 truncate text-xl font-semibold tracking-tight text-highlighted lg:text-2xl">
-            {{ section.name }}
-          </h1>
-          <SessionControls
-            v-if="wide" ref="sectionControls" section-only :section="section" :collection="collection"
-            :schema-version="catalog?.schemaVersion" :overview-editing="overviewEditing"
-            @changed="refresh" @memory="openMemory('section')" @configure-overview="configureOverview"
-          />
-        </header>
-        <UAlert
-          v-if="failure" title="Не удалось обновить раздел" color="error" variant="soft" class="mb-4"
-          :actions="[{ label: 'Повторить', onClick: refresh }]"
-        />
-        <div v-if="catalog && section" :key="section.id" ref="sectionTabs" class="relative">
-          <UTabs
-            :model-value="tabId" :items="tabs" :unmount-on-hide="false" variant="link" size="lg"
-            :ui="{
-              list: collection ? 'self-start max-w-[calc(100%_-_5.75rem)] overflow-x-auto gap-4 p-0 border-none'
-                : 'overflow-x-auto gap-4 p-0 border-none',
-              trigger: 'min-h-11 flex-none px-1 first-of-type:justify-start first-of-type:ps-0',
-              indicator: 'bottom-0 h-0.5', label: 'max-w-60 truncate',
-            }"
-            @update:model-value="selectTab"
-          >
-            <template #content="{ item }">
-              <SectionOverview
-                v-if="item.value === overviewTab"
-                :items="overview?.items" :goals="overview?.goals" :error="overviewError" :catalog="catalog!" :time-zone="session.timeZone"
-                :section-name="section!.name" :has-collections="collections.length > 0" :editing="overviewEditing" :save="saveWidget"
-                @retry="refreshOverview" @open="showSource" @open-goal="showGoal" @suggest="suggestOverview"
-              />
-              <LazyCollectionRecords
-                v-else-if="collection && collection.id === item.value" ref="records"
-                :collection="collection" :catalog="catalog!" :fields="fields" :revision="revision"
-                :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
-                :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="invalidateOverview"
-              />
-            </template>
-          </UTabs>
-          <div v-if="collection" class="absolute end-0 top-0 flex">
-            <UButton
-              type="button" aria-label="Поиск и период" title="Поиск и период" icon="i-lucide-search"
-              :aria-expanded="records?.filterOpen ?? false" :aria-controls="records?.filterOpen ? records.filterId : undefined"
-              color="neutral" :variant="records?.filterOpen || records?.filterActive ? 'soft' : 'ghost'"
-              class="size-11 justify-center" :disabled="!records" @click="records?.toggleFilter($event)"
-            />
-            <UButton
-              ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"
-              color="neutral" variant="ghost" class="size-11 justify-center" :disabled="!records" @click="records?.openAdd($event)"
-            />
-          </div>
-        </div>
-      </div>
-    </main>
-    <PlannerPane
-      v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage" ref="plannerPane"
-      v-model:tab="plannerTab" v-model:day="plannerDay" class="home-data" :inert="!wide && chatOpen"
-      :planner="catalog.planner" :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
-      :drafts="activeDrafts" :revision="visibleListRevision" @changed="plannerChanged" @open="openEntry"
-      @memory="openMemory('section')" @archive="openArchive"
-    />
-    <NotebookPane
-      v-if="isNotebook && catalog?.notes" v-show="!memory && !plannerPage" ref="notebookPane"
-      class="home-data" :inert="!wide && chatOpen" :section="catalog.notes" :sections="catalog.sections"
-      :desktop="wide" :time-zone="session.timeZone" :drafts="activeDrafts" :revision="visibleListRevision"
-      @open="openEntry" @changed="plannerChanged" @memory="openMemory('section')"
-    />
-    <main
-      v-if="memory" class="min-h-0 min-w-0" :class="profileOpen ? 'home-data' : 'section-data'"
-      :aria-label="profileOpen ? 'Профиль' : 'Память'" :inert="!wide && chatOpen"
-    >
-      <NotesPane
-        :key="memory.view" ref="notesPane" :profile="profileOpen" :entry="memory.entry"
-        :section-id="profileOpen ? null : sectionId" :section-name="sectionName"
-        :revision="notesRevision" :store="noteDrafts"
-        @opened="noteOpened" @back="backFromMemory"
-      />
-    </main>
-    <HomePage
-      v-else-if="isHome" v-show="!plannerPage" class="home-data" :inert="!wide && chatOpen"
-      :snapshot="home" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
-      @open-entry="openEntry({ id: $event })" @changed="plannerChanged" @open-goal="showGoal"
-      @retry="refreshOverview" @open-section="openArea" @open-record="openUpcoming" @open-source="showSource" @suggest="suggestOverview"
-    />
-    <template v-if="plannerPage && !memory && catalog">
-      <PlannerEditor
-        v-if="plannerPage.target" :key="plannerPage.key" class="home-data" :target="plannerPage.target" :back="plannerPage.back"
-        :sections="catalog.sections" :store="entryDrafts" :updates="entryUpdates" :time-zone="session.timeZone"
-        @identify="pages.identify" @back="pages.back" @changed="plannerChanged" @list="showEntryList"
-        @open="(target, name) => pages.show(name, target)"
-      />
-      <PlannerArchive
-        v-else class="home-data" :revision="plannerRevision" @back="pages.back" @changed="plannerChanged"
-        @open="pages.show('Архив', { id: $event })"
-      />
-    </template>
     <ChatPane
-      v-show="!profileOpen && (!plannerPage || chatOpen)" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex" :class="{ 'chat-collapsed': collapsed }"
-      :state="area.selected" :connected="connected" :collapsed="collapsed" :can-collapse="!wide && !compactChat" :home="compactChat" :planner="isPlanner" :notebook="isNotebook"
-      :section-name="sectionName" :sections="sections" :example="example"
+      v-show="chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
+      :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory"
+      :memory="!!memory" :home="isHome" :planner="isPlanner" :notebook="isNotebook"
+      :section-name="sectionName" :sections="sections" :example="memory ? undefined : example"
       :area-error="area.error" :refresh-area="reloadChats"
       :refresh="chatStore.refresh" :load-more="chatStore.loadMore" :send="chatStore.send"
       :confirm-proposal="chatStore.confirmProposal" :acknowledge="chatStore.acknowledge"
       :decide-rule="chatStore.decideRule" :rule-decisions="chatStore.ruleDecisions"
       @reveal="reveal" @collapse="collapse" @history="openHistory" @create="createChat" @open-transition="openChatTransition"
+    />
+    <PlannerArchive v-if="overlay === 'archive'" :revision="plannerRevision" @back="pages.back" @changed="plannerChanged" />
+    <NotebookSearch
+      v-if="searchOpen" :planner="catalog?.planner" :sections="catalog?.sections ?? []" :tree="tree" :tables-title="groupNames.tables"
+      @close="searchOpen = false" @open="openNote" @profile="openMemory('profile')" @journal="searchJournal"
+      @select="openArea" @changed="treeChanged"
     />
     <ChatHistory
       v-model:open="historyOpen" :fullscreen="!wide" :time-zone="session.timeZone" :area="area"
@@ -717,68 +679,59 @@ function reloadChats() { void chatStore.refreshArea(area.value) }
 
 <style scoped>
 .workspace {
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  grid-template-columns: minmax(0, 1fr);
+  --right: 0px;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: min(var(--panel), max(200px, 100% - var(--right) - 380px)) minmax(0, 1fr) var(--right);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
-.mobile-navigation {
-  grid-area: 1 / 1;
+.workspace-page {
+  display: flex;
+  flex-direction: column;
+  grid-area: 1 / 2;
+  min-width: 0;
+  min-height: 0;
 }
-.planner-link:not(:last-of-type) { position: relative; }
-aside .planner-link:not(:last-of-type) { margin-bottom: 1rem; }
-.planner-link:not(:last-of-type)::after {
+.workspace-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  min-height: 48px;
+  padding-inline: 10px;
+}
+.workspace-bar :deep(button[aria-label]) {
+  justify-content: center;
+  padding: 0;
+  color: var(--ui-text-muted);
+  flex-shrink: 0;
+}
+.workspace-bar :deep(button[aria-label] > span) { width: 17px; height: 17px; }
+.panel-grip {
+  position: absolute;
+  inset: 0 -4px 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 3;
+  touch-action: none;
+}
+.panel-grip:is(:focus-visible, :hover, :active)::after {
   content: '';
   position: absolute;
-  inset: auto .75rem -.5rem;
-  height: 1px;
-  background: var(--ui-border);
+  inset: 0 3px;
+  background: var(--ui-primary);
 }
-.mobile-navigation .planner-link:not(:last-of-type)::after {
-  inset: .875rem -.125rem .875rem auto;
-  height: auto;
-  width: 1px;
+.section-data { padding: 8px 18px max(16px, env(safe-area-inset-bottom)); }
+.section-data h1 { font-size: 23px; line-height: 1.25; }
+.section-data :deep([role='tablist']) { border-bottom: 1px solid var(--ui-border); }
+.chat-workspace { grid-area: 2 / 2; }
+.chat-open .chat-workspace { grid-area: 1 / 1 / -1 / -1; }
+@media (min-width: 821px) {
+  .section-data { padding: 14px 32px 32px; }
+  .section-data h1 { font-size: 27px; }
+  .chat-open { --right: clamp(288px, 30vw, 350px); }
+  .chat-open .chat-workspace { grid-area: 1 / 3 / -1; border-inline-start: 1px solid var(--ui-border); }
 }
-.section-data, .home-data {
-  grid-area: 2 / 1;
-}
-.chat-workspace {
-  grid-area: 2 / 1 / span 2;
-}
-.chat-collapsed {
-  grid-row: 3;
-  border-top: 1px solid var(--ui-border);
-}
-.workspace-main:not(.workspace-wide) .chat-workspace:not(.chat-collapsed) {
-  grid-area: 1 / 1 / -1 / -1;
-}
-.workspace-wide:not(.workspace-main) {
-  grid-template-columns: clamp(172px, 15vw, 232px) minmax(0, 1fr) clamp(340px, 30vw, 465px);
-  grid-template-rows: minmax(0, 1fr);
-}
-.workspace-wide .section-data {
-  grid-area: 1 / 2;
-}
-.workspace-wide .chat-workspace {
-  grid-area: 1 / 3;
-  border-inline-start: 1px solid var(--ui-border);
-}
-.workspace-main.workspace-wide {
-  grid-template-columns: clamp(132px, 15vw, 232px) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-.workspace-main.workspace-wide > aside {
-  grid-area: 1 / 1 / -1 / 2;
-}
-.workspace-main.workspace-wide .home-data {
-  grid-area: 1 / 2;
-}
-.workspace-main.workspace-wide .chat-collapsed {
-  grid-area: 2 / 2;
-  border: none;
-  background: transparent;
-}
-.workspace-main.workspace-wide.home-chat-open {
-  grid-template-columns: clamp(132px, 15vw, 232px) minmax(0, 1fr) clamp(280px, 30vw, 465px);
-  grid-template-rows: minmax(0, 1fr);
+@media (min-width: 821px) and (pointer: fine) {
+  .workspace-bar :deep(button[aria-label]) { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 }
 </style>

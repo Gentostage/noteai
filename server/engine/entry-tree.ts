@@ -107,7 +107,8 @@ export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string
   }
   if (!roots.size) return
   const rows = await tx.select({
-    id: entries.id, area: entries.area, parentId: entries.parentId, version: entries.version, labelSectionId: entries.labelSectionId,
+    id: entries.id, area: entries.area, folder: entries.folder, parentId: entries.parentId,
+    version: entries.version, labelSectionId: entries.labelSectionId,
     startDate: entries.startDate, endDate: entries.endDate, startAt: entries.startAt, endAt: entries.endAt,
     expiresAt: entries.expiresAt, title: sql<string>`coalesce(nullif(${entries.title}, ''), left(${entries.body}, 80))`,
   }).from(entries).where(and(eq(entries.archived, false), sql`${entries.id} in (
@@ -132,7 +133,11 @@ export async function checkEntryTree(tx: Tx, changes: Change[], timeZone: string
       if (parent && parent.area !== row.area) {
         throw new EngineError('DEPENDENCY', 'Подзаписи должны быть в одном разделе с родителем. Сначала верните родителя в прежний раздел.')
       }
-      if (!parent || depth >= 5 || parent.expiresAt || parent.labelSectionId !== row.labelSectionId) {
+      if (row.area === 'notes' && parent && !parent.folder) {
+        throw new EngineError('DEPENDENCY', 'В «Заметках» родителем может быть только папка.')
+      }
+      const maxParents = row.area === 'notes' && !row.folder ? 5 : 4
+      if (!parent || depth > maxParents || parent.expiresAt || parent.labelSectionId !== row.labelSectionId) {
         throw new EngineError('DEPENDENCY', 'Проверьте подзаписи. Нужен доступный родитель с той же меткой, без циклов и не более пяти уровней.')
       }
       if (check && (parent.startAt || parent.startDate)) {

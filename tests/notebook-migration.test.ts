@@ -12,7 +12,7 @@ import { temporaryDatabase } from './temp-db'
 const config = { migrationsFolder: './drizzle' }
 const notebookMigrationIndex = 17
 
-it('переезд 0016 → 0018 разделяет ветки, индексирует ссылки и сохраняет данные, память и переписку', async () => {
+it('переезд 0016 → 0019 разделяет ветки, индексирует ссылки и сохраняет данные, память и переписку', async () => {
   const instance = temporaryDatabase()
   const { pool } = instance
   try {
@@ -73,7 +73,7 @@ it('переезд 0016 → 0018 разделяет ветки, индексир
         ('', null, null, null, null, null, '2032-04-01 00:00+00')
     `)
 
-    const { area, ...legacyColumns } = getTableColumns(entries)
+    const { area, folder, ...legacyColumns } = getTableColumns(entries)
     const originalRows = await database.select(legacyColumns).from(entries).orderBy(entries.position)
     const editedNote = originalRows.find(row => row.id === noteRootId)!
     const deletedEntry = originalRows.find(row => row.id === archivedChildId)!
@@ -116,8 +116,12 @@ it('переезд 0016 → 0018 разделяет ветки, индексир
     ]))
     expect(await readRelatedData()).toEqual(originalData)
     const movedIds = new Set<string>([noteRootId, noteChildId, noteLeafId])
-    expect(await database.select({ ...legacyColumns, area }).from(entries).orderBy(entries.position))
-      .toEqual(originalRows.map(row => ({ ...row, area: movedIds.has(row.id) ? 'notes' : 'planner' })))
+    const path = (await readEntry(noteLeafId, { pool })).path
+    expect(path.map(item => item.title)).toEqual(['Альбом', 'Наброски'])
+    expect(await database.select({ ...legacyColumns, area }).from(entries).where(eq(folder, false)).orderBy(entries.position))
+      .toEqual(originalRows.map(row => movedIds.has(row.id)
+        ? { ...row, area: 'notes', parentId: path[row.id === noteRootId ? 0 : 1]!.id }
+        : { ...row, area: 'planner' }))
 
     await expect(undoGroup(deletion!.id, { pool, clientId: 'undo-legacy-session', source: 'Сеанс' }))
       .rejects.toMatchObject({ code: 'DEPENDENCY', message: expect.stringContaining('Сначала верните родителя') })

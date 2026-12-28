@@ -14,9 +14,28 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   back: []
+  journal: [opener: HTMLElement]
   opened: [entry: { key: string, id?: string }]
 }>()
 const screenName = computed(() => props.profile ? 'Профиль' : 'Память')
+const session = useSession()
+const mode = useColorMode()
+const loggingOut = ref(false)
+
+async function logout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await api('/auth/logout', { method: 'POST' })
+    forgetPending()
+    session.value = null
+  }
+  catch {
+    if (session.value) toast.add({ title: 'Не удалось выйти. Проверьте подключение.', color: 'error' })
+  }
+  finally { loggingOut.value = false }
+}
+
 const searchThreshold = 10
 const hintId = useId()
 const api = useNoteApi()
@@ -317,30 +336,27 @@ async function undoEdit() {
 </script>
 
 <template>
-  <div class="notes-pane flex h-full min-w-0 flex-col" :class="draft ? 'bg-default' : 'bg-muted'" data-testid="notes-pane">
+  <div class="notes-pane flex h-full min-w-0 flex-col bg-default" data-testid="notes-pane">
     <template v-if="!draft">
-      <header class="shrink-0 px-4 lg:px-6 xl:px-8" :class="profile ? 'pt-3' : 'border-b border-default bg-default'">
-        <div class="mx-auto flex min-h-13 max-w-[1360px] items-center justify-between gap-3 lg:min-h-16">
-          <h1 v-if="profile" ref="heading" tabindex="-1" class="memory-heading">Профиль</h1>
+      <div ref="noteList" class="memory-list min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div class="mx-auto max-w-[780px]">
           <UButton
-            v-else type="button" class="-ms-2 min-w-0 gap-1 px-2" icon="i-lucide-chevron-left" variant="link"
+            v-if="!profile" type="button" class="-ms-2 min-w-0 gap-1 px-2" icon="i-lucide-chevron-left" variant="link"
             @click="emit('back')"
           ><span class="truncate">{{ sectionName }}</span></UButton>
-          <UButton
-            ref="addButton" type="button" variant="link" class="-me-2 shrink-0 px-2"
-            aria-label="Добавить запись в память" label="Добавить" @click="openNote()"
-          />
-        </div>
-      </header>
-      <div ref="noteList" class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 lg:px-6 xl:px-8">
-        <div class="mx-auto max-w-[1360px]">
-          <div
-            v-if="!profile || areaTotal > searchThreshold"
-            class="flex flex-wrap items-center justify-between gap-3" :class="profile ? 'pt-1' : 'pt-4 lg:pt-5'"
-          >
-            <h1 v-if="!profile" ref="heading" tabindex="-1" class="memory-heading">Память</h1>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h1 ref="heading" tabindex="-1" class="memory-heading">{{ screenName }}</h1>
+          </div>
+          <div class="flex items-center justify-between gap-3" :class="profile ? 'mt-7' : 'mt-1'">
+            <h2 v-if="profile" class="font-semibold text-highlighted">Память обо мне</h2>
+            <UButton
+              ref="addButton" type="button" variant="link" class="-me-2 ms-auto shrink-0 px-2"
+              aria-label="Добавить запись в память" label="Добавить" @click="openNote()"
+            />
+          </div>
+          <div v-if="areaTotal > searchThreshold" class="mb-2">
             <UInput
-              v-if="areaTotal > searchThreshold" v-model="query" type="search" icon="i-lucide-search"
+              v-model="query" type="search" icon="i-lucide-search"
               placeholder="Поиск в памяти" aria-label="Поиск в памяти" class="w-full sm:w-64" :maxlength="200"
             />
           </div>
@@ -356,26 +372,43 @@ async function undoEdit() {
           <p v-else-if="!rows.length && !loading" class="py-3 text-sm text-muted">
             {{ query.trim() ? 'Ничего не найдено.' : 'Например, «Что подготовить к встрече».' }}
           </p>
-          <ul v-if="rows.length" class="mt-2 divide-y divide-default border-b border-default">
+          <ul v-if="rows.length" class="mt-2">
             <li v-for="row in rows" :key="row.key" data-testid="note-row">
               <button
                 type="button" class="block min-h-11 w-full min-w-0 rounded-sm py-2 text-start hover:bg-elevated"
                 :aria-label="row.title" :aria-description="row.enabled ? undefined : 'Правило выключено'"
                 :data-note-key="row.key" @click="openNote(row.item?.id, row.draft)"
               >
-                <span class="block text-[15px] font-semibold wrap-anywhere" :class="row.enabled ? 'text-highlighted' : 'text-muted'">{{ row.title }}</span>
-                <span v-if="row.preview" class="mt-0.5 line-clamp-2 text-sm leading-relaxed wrap-anywhere text-muted">{{ row.preview }}</span>
+                <span class="block text-[15px] wrap-anywhere" :class="row.enabled ? 'text-default' : 'text-muted'">{{ row.title }}</span>
+                <span v-if="row.preview" class="mt-0.5 line-clamp-1 text-[13px] leading-relaxed wrap-anywhere text-muted">{{ row.preview }}</span>
                 <span v-if="row.draft" class="text-[13px] text-muted">Черновик</span>
               </button>
             </li>
           </ul>
           <UButton v-if="items.length < total" type="button" variant="link" :loading="loading" @click="load(true)">Показать ещё</UButton>
+          <section v-if="profile" class="mt-7">
+            <h2 class="mb-3 font-semibold text-highlighted">Приложение</h2>
+            <UButton
+              variant="ghost" color="neutral" aria-label="Журнал" class="setting"
+              @click="emit('journal', $event.currentTarget as HTMLElement)"
+            >Журнал изменений</UButton>
+            <UButton
+              variant="ghost" color="neutral" class="setting justify-between"
+              :aria-pressed="mode.value === 'dark'" @click="mode.preference = mode.value === 'dark' ? 'light' : 'dark'"
+            >
+              Тёмная тема
+              <UIcon :name="mode.value === 'dark' ? 'i-lucide-square-check' : 'i-lucide-square'" class="size-5 text-muted" />
+            </UButton>
+            <UButton v-if="!session?.localAccess" variant="ghost" color="neutral" class="setting" :loading="loggingOut" @click="logout">
+              Выйти
+            </UButton>
+          </section>
         </div>
       </div>
     </template>
     <template v-else>
       <header class="shrink-0 border-b border-default px-4 lg:px-6 xl:px-8">
-        <div class="mx-auto flex min-h-13 max-w-[1360px] items-center gap-x-1 sm:gap-x-2 lg:min-h-16">
+        <div class="mx-auto flex min-h-13 max-w-[780px] items-center gap-x-1 sm:gap-x-2 lg:min-h-16">
           <UButton
             ref="backButton" type="button" icon="i-lucide-chevron-left" variant="link" class="-ms-2 shrink-0 gap-1 px-2"
             :disabled="acting" @click="emit('back')"
@@ -390,7 +423,7 @@ async function undoEdit() {
         </div>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 lg:px-6 xl:px-8">
-        <div class="mx-auto max-w-[1360px]">
+        <div class="mx-auto max-w-[780px]">
           <DocumentConflict
             v-if="draft.conflict" ref="conflictPanel" tabindex="-1" data-testid="note-conflict"
             :local="draft.values" :remote="draft.conflict.remote" :busy="draft.busy" :error="draft.error"
@@ -419,7 +452,7 @@ async function undoEdit() {
         <USwitch
           :model-value="draft.values.enabled" label="Всегда учитывать" size="lg" :aria-describedby="hintId"
           :ui="{
-            root: 'mx-auto min-h-11 max-w-[1360px] items-center justify-between gap-3',
+            root: 'mx-auto min-h-11 max-w-[780px] items-center justify-between gap-3',
             container: 'order-2 h-11',
             wrapper: 'order-1 ms-0',
             label: 'font-medium text-highlighted',
@@ -436,10 +469,13 @@ async function undoEdit() {
 </template>
 
 <style scoped>
+.memory-list { padding: 8px 18px max(24px, env(safe-area-inset-bottom)); }
+.setting { display: flex; padding-inline: 0; width: 100%; font-size: 15px; font-weight: 400; }
+
 .memory-heading {
   max-width: 100%;
   color: var(--ui-text-highlighted);
-  font-size: 1.25rem;
+  font-size: 23px;
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.02em;
@@ -449,8 +485,9 @@ async function undoEdit() {
   outline-offset: 3px;
   border-radius: 3px;
 }
-@media (min-width: 1024px) {
-  .memory-heading { font-size: 1.5rem; }
+@media (min-width: 821px) {
+  .memory-list { padding: 14px 32px 32px; }
+  .memory-heading { font-size: 27px; }
 }
 .notes-pane footer {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));

@@ -1,34 +1,39 @@
 <script setup lang="ts">
-import { entryTitle, type EntryPreview } from '#shared/planner'
+import type { EntryPreview } from '#shared/planner'
+import { notePreviewText } from '~/utils/noteMarkdown'
+
 const props = defineProps<{ revision: number }>()
-const emit = defineEmits<{ open: [id: string], changed: [], back: [] }>()
-const backButton = useTemplateRef('backButton')
+const emit = defineEmits<{ changed: [], back: [] }>()
+const listTitle = useTemplateRef('listTitle')
 const { items, failed, loading, more, fetchPage } = useEntryList(() => ({ list: 'archive' }), () => props.revision)
 const { send, pending } = useEntryAction(() => emit('changed'))
+
 async function restore(entry: EntryPreview) {
   const result = await send({ op: 'restore', id: entry.id, expectedVersion: entry.version })
-  if (result) backButton.value?.$el.focus()
+  if (result) listTitle.value?.focus({ preventScroll: true })
 }
-onMounted(() => { backButton.value?.$el.focus() })
+
+function preview(entry: EntryPreview) {
+  return [entry.title, ...entry.preview.split(/\r\n?|\n/).map(line => notePreviewText(line, entry.title))].filter(Boolean).join(', ') || 'Без названия'
+}
 </script>
 
 <template>
-  <main class="min-h-0 min-w-0 overflow-y-auto overscroll-contain bg-default px-4 pb-8" aria-label="Архив быстрых заметок">
-    <div class="mx-auto max-w-[880px]">
-      <UButton ref="backButton" icon="i-lucide-chevron-left" variant="link" class="-ms-2 min-h-11 px-2" @click="emit('back')">
-        Ежедневник
-      </UButton>
-      <h1 class="my-3 text-xl font-semibold text-highlighted">Архив быстрых заметок</h1>
-      <p v-if="!items.length && !failed && !loading" class="text-sm text-muted">Архив пуст</p>
-      <div v-for="entry in items" :key="entry.id" class="flex items-center justify-between gap-2 border-b border-default">
-        <UButton class="min-w-0 flex-1 justify-start px-0" variant="link" color="neutral" @click="emit('open', entry.id)">
-          <span class="truncate">{{ entryTitle(entry) }}</span>
-        </UButton>
-        <UButton variant="link" class="shrink-0 pe-0" :disabled="pending" @click="restore(entry)">Вернуть</UButton>
-      </div>
-      <UButton v-if="failed || more" variant="link" :loading="loading" @click="fetchPage(!failed)">
+  <UModal open title="Архив быстрых заметок" :ui="{ content: 'max-w-lg' }" @update:open="!$event && emit('back')">
+    <template #title>
+      <span ref="listTitle" tabindex="-1">Архив быстрых заметок</span>
+    </template>
+    <template #body>
+      <p v-if="!items.length && !failed" class="text-sm text-muted" role="status">{{ loading ? 'Загрузка…' : 'Архив пуст' }}</p>
+      <ul v-if="items.length">
+        <li v-for="entry in items" :key="entry.id" class="flex items-center justify-between gap-2 border-b border-default last:border-0">
+          <PhoneText :text="preview(entry)" class="min-w-0 truncate" />
+          <UButton type="button" variant="link" class="min-h-11 shrink-0 pe-0" :disabled="pending" @click="restore(entry)">Вернуть</UButton>
+        </li>
+      </ul>
+      <UButton v-if="failed || more" type="button" variant="link" :loading="loading" @click="fetchPage(!failed)">
         {{ failed ? 'Не удалось загрузить. Повторить' : 'Показать ещё' }}
       </UButton>
-    </div>
-  </main>
+    </template>
+  </UModal>
 </template>

@@ -11,7 +11,6 @@ import type { FollowLink } from '~/utils/editor-links'
 import { entryDirty, entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
 import { calendarPeriod, calendarTime } from '~/utils/plannerCalendar'
-import { quickNoteDaysLeft } from '~/utils/quickNote'
 
 const props = defineProps<{
   target: EntryTarget
@@ -27,6 +26,9 @@ const emit = defineEmits<{
   list: [area: EntryArea]
   back: []
   changed: []
+  quick: [id: string]
+  memory: []
+  archive: []
 }>()
 const api = useNoteApi()
 const draft = shallowRef<EntryDraft>()
@@ -39,8 +41,6 @@ const notebook = computed(() => (draft.value?.area ?? props.target.area) === 'no
 const links = shallowRef<EntryLink[]>([])
 const choices = shallowRef<{ token: FollowLink, items: EntrySuggestion[] }>()
 const opening = ref(false)
-const search = ref(false)
-const searchButton = useTemplateRef('searchButton')
 const editor = useTemplateRef('editor')
 const backButton = useTemplateRef('backButton')
 const dateButton = useTemplateRef('dateButton')
@@ -62,8 +62,8 @@ const dirty = computed(() => !!draft.value && entryDirty(draft.value))
 const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
 const manageable = computed(() => !!draft.value?.id && !draft.value.busy && !pending.value && !dirty.value)
 const values = computed(() => draft.value?.values)
-const richText = computed(() => !values.value?.checkedLines && !draft.value?.expiresAt)
-const showStatus = computed(() => !notebook.value || dirty.value || validation.value || draft.value?.error || draft.value?.busy)
+const richText = computed(() => !values.value?.checkedLines)
+const showStatus = computed(() => dirty.value || validation.value || draft.value?.error || draft.value?.busy)
 const label = computed(() => props.sections.find(section => section.id === draft.value?.labelSectionId)?.name)
 const clock = computed(() => calendarTime(props.timeZone))
 const period = computed(() => values.value && calendarPeriod(values.value, clock.value))
@@ -81,23 +81,11 @@ watch(() => values.value?.title, async (title) => {
 })
 const lines = computed(() => values.value?.checkedLines ? entryLines(values.value.body) : [])
 const checked = computed(() => new Set(values.value?.checkedLines))
-const now = useQuickNoteClock(() => [draft.value?.expiresAt ?? null], props.timeZone)
-const days = computed(() => quickNoteDaysLeft(draft.value?.expiresAt ?? null, props.timeZone, now.value))
-const expired = computed(() => !!draft.value?.expiresAt && days.value === 0)
-const expiresText = computed(() => {
-  const count = days.value
-  const word = new Intl.PluralRules('ru').select(count)
-  return `Исчезнет через ${count} ${word === 'one' ? 'день' : word === 'few' ? 'дня' : 'дней'}`
-})
 let request: AbortController | undefined
-watch(expired, (value) => { if (value) void load() })
 
-function findNote(event: KeyboardEvent) {
-  if (!notebook.value || event.defaultPrevented || event.isComposing || modal.value || search.value) return
-  if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK') {
-    event.preventDefault()
-    search.value = true
-  }
+function focusEditor() {
+  if (backButton.value) backButton.value.$el.focus({ preventScroll: true })
+  else editor.value?.focus({ preventScroll: true })
 }
 
 function enterText(event: KeyboardEvent) {
@@ -105,12 +93,6 @@ function enterText(event: KeyboardEvent) {
   event.preventDefault()
   if (richText.value) markdown.value?.startEditing()
   else void textBox.value?.startEditing()
-}
-
-function openNote(id?: string) {
-  search.value = false
-  if (id && id !== draft.value?.id) emit('open', { id, area: 'notes' }, name.value)
-  else void nextTick(() => searchButton.value?.$el.focus())
 }
 
 function openRelated(id: string, area: EntryArea) {
@@ -152,7 +134,7 @@ async function follow(token: FollowLink) {
 }
 
 function addChild() {
-  if (!draft.value?.id || !values.value) return
+  if (!draft.value?.id || !values.value || notebook.value) return
   emit('open', {
     parentId: draft.value.id, area: draft.value.area,
     path: [...entryPath.value, { id: draft.value.id, title: values.value.title }],
@@ -161,7 +143,7 @@ function addChild() {
 }
 
 function edit(patch: Partial<EntryFields>) {
-  if (!draft.value || pending.value || expired.value) return
+  if (!draft.value || pending.value) return
   props.store.update(draft.value, patch)
 }
 
@@ -197,6 +179,8 @@ async function load(initial = false) {
   try {
     const data = await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }), { signal: controller.signal })
     if (controller.signal.aborted || (draft.value?.version ?? 0) > data.entry.version) return
+    if (data.entry.folder) return emit('back')
+    if (data.entry.expiresAt && !dirty.value) return emit('quick', id)
     if (!draft.value) draft.value = props.store.begin(data.entry.parentId, data.entry)
     else props.store.reconcile(draft.value, data.entry)
     if (draft.value.values.body === data.entry.body && !dirty.value) links.value = data.links
@@ -206,7 +190,7 @@ async function load(initial = false) {
       const childId = props.target.focusChildId
       const child = childId && editor.value?.querySelector<HTMLElement>(`[data-open-entry="${CSS.escape(childId)}"]`)
       if (child) child.focus()
-      else backButton.value?.$el.focus({ preventScroll: true })
+      else focusEditor()
     }
   }
   catch (error) {
@@ -220,12 +204,12 @@ async function load(initial = false) {
 }
 
 onMounted(async () => {
-  window.addEventListener('keydown', findNote)
   const { id, parentId, day, startAt, endAt, draftKey } = props.target
   const local = props.store.drafts.value.find(item => draftKey === item.key || (id && item.id === id))
   if (local) {
+    if (local.expiresAt && local.id) return emit('quick', local.id)
     draft.value = local
-    backButton.value?.$el.focus()
+    focusEditor()
     await load()
     void props.store.flush(local)
   }
@@ -243,7 +227,6 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', findNote)
   request?.abort()
   const item = draft.value
   if (!item) return
@@ -314,7 +297,7 @@ async function resolve(local: boolean) {
   if (!local && !draft.value.id) emit('back')
   else {
     await load()
-    backButton.value?.$el.focus()
+    focusEditor()
   }
 }
 
@@ -380,7 +363,7 @@ async function perform(command: EntryCommand, extending = false) {
   if (!result && problem.value) return
   modal.value = undefined
   if (result && command.op === 'move' && command.area) emit('list', command.area)
-  else if (result && (command.op === 'delete' || command.op === 'restore')) emit('back')
+  else if (result && command.op === 'delete') emit('back')
   else await load()
 }
 function extend() {
@@ -390,76 +373,71 @@ function extend() {
   if (proposedDate) void saveDate(proposedDate, true)
   else if (proposedMove) void perform(proposedMove, true)
 }
-function act(op: 'keep' | 'delete' | 'restore') {
+function act(op: 'delete') {
   const current = draft.value
   if (current?.id) void perform({ op, id: current.id, expectedVersion: current.version })
 }
 
 const menu = computed<DropdownMenuItem[][]>(() => {
   const current = draft.value!
-  const actions: DropdownMenuItem[] = notebook.value ? [] : [
+  const actions: DropdownMenuItem[] = notebook.value ? [
+    { label: 'Переименовать', onSelect: () => requestAnimationFrame(() => titleBox.value?.textareaRef?.select()) },
+  ] : [
     { label: 'Дата и время', onSelect: () => openDates() },
     { label: current.values.done === null ? 'Сделать делом' : 'Убрать галочку дела',
       onSelect: () => edit({ done: current.values.done === null ? false : null }) },
   ]
   if (current.values.checkedLines) actions.push({ label: 'Изменить список', onSelect: () => { void textBox.value?.startEditing() } })
   if (!current.id) return [actions]
-  if (notebook.value && entryPath.value.length < 4) {
-    actions.push({ label: 'Добавить подзапись', disabled: !manageable.value, onSelect: addChild })
-  }
   const placement: DropdownMenuItem[] = [
     { label: 'Переместить', disabled: !manageable.value, onSelect: () => { modal.value = 'parent' } },
     { label: notebook.value ? 'Перенести в ежедневник' : 'Перенести в заметки', disabled: !manageable.value, onSelect: () => {
       void perform({ op: 'move', id: current.id!, expectedVersion: current.version, parentId: null, area: notebook.value ? 'planner' : 'notes' })
     } },
   ]
-  if (!current.expiresAt) placement.push({ label: 'Изменить порядок', disabled: !manageable.value, onSelect: () => { modal.value = 'order' } })
+  if (!notebook.value) placement.push({ label: 'Изменить порядок', disabled: !manageable.value, onSelect: () => { modal.value = 'order' } })
   if (!current.parentId && (props.sections.length || current.labelSectionId)) {
     placement.push({ label: 'Метка раздела', disabled: !manageable.value, onSelect: () => { modal.value = 'label' } })
   }
-  return [...(actions.length ? [actions] : []), placement, [
+  const planner = notebook.value ? [] : [[
+    { label: 'Память', onSelect: () => emit('memory') },
+    { label: 'Архив быстрых заметок', onSelect: () => emit('archive') },
+  ]]
+  return [actions, placement, ...planner, [
     { label: 'Удалить', color: 'error', disabled: !manageable.value, onSelect: () => { modal.value = 'delete' } },
   ]]
 })
 </script>
 
 <template>
-  <main ref="editor" class="flex min-h-0 min-w-0 flex-col bg-default pb-[env(safe-area-inset-bottom)]" :aria-label="notebook ? 'Заметка' : 'Запись ежедневника'" data-testid="planner-editor">
-    <header class="shrink-0 border-b border-default px-4 sm:px-6 xl:px-8">
-      <div class="mx-auto flex min-h-11 max-w-[1360px] items-center gap-1 sm:min-h-14 sm:gap-2">
-        <UButton
-          ref="backButton" icon="i-lucide-chevron-left" variant="link" class="-ms-2 min-h-11 max-w-[45%] gap-0.5 px-2"
-          @click="notebook ? emit('list', 'notes') : emit('back')"
-        >
-          <span class="truncate">{{ notebook ? 'Заметки' : back }}</span>
-        </UButton>
-        <nav
-          v-if="notebook && entryPath.length" aria-label="Путь к заметке" class="min-w-0 items-center overflow-x-auto"
-          :class="showStatus ? 'hidden sm:flex sm:max-w-1/2' : 'flex'"
-        >
-          <template v-for="parent of entryPath" :key="parent.id">
-            <span class="text-muted" aria-hidden="true">/</span>
-            <UButton color="neutral" variant="link" class="min-h-11 max-w-48 px-2 text-muted" @click="openNote(parent.id)">
-              <span class="truncate">{{ parent.title || 'Без названия' }}</span>
-            </UButton>
-          </template>
-        </nav>
-        <DocumentStatus
-          v-if="draft && !expired" :draft="draft" :dirty="dirty" :validation="validation" :online="store.online.value"
-          :class="showStatus ? 'ms-auto flex-1' : 'sr-only'" status-test-id="entry-save-status" @retry="retry"
-        />
-        <UButton
-          v-if="notebook" ref="searchButton" aria-label="Найти заметку" title="Найти заметку (Ctrl+K)"
-          icon="i-lucide-search" color="neutral" variant="ghost" class="ms-auto size-11 shrink-0 justify-center text-muted" @click="search = true"
-        />
-        <UDropdownMenu v-if="draft && !expired && !draft.conflict && (!notebook || draft.id)" :items="menu" :content="{ align: 'end' }">
-          <UButton aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="-me-2 size-11 shrink-0 justify-center" />
-        </UDropdownMenu>
-      </div>
-    </header>
-    <NotebookSearch v-if="search" @close="openNote()" @open="openNote" />
-    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-6 xl:px-8">
-      <div class="mx-auto max-w-[1360px] pt-3">
+  <main
+    ref="editor" class="flex min-h-0 min-w-0 flex-col bg-default pb-[env(safe-area-inset-bottom)] outline-none"
+    :aria-label="notebook ? 'Заметка' : 'Запись ежедневника'" tabindex="-1"
+  >
+    <Teleport to="#page-actions">
+      <UButton
+        v-if="!notebook" ref="backButton" icon="i-lucide-chevron-left" variant="link" class="min-h-11 min-w-0 gap-0.5 px-2"
+        @click="emit('back')"
+      >
+        <span class="truncate">{{ back }}</span>
+      </UButton>
+      <nav
+        v-else-if="entryPath.length" aria-label="Путь к заметке"
+        class="min-w-0 truncate ps-2 text-[13.5px] text-muted" :class="{ 'max-w-[35%]': showStatus }"
+      >
+        {{ entryPath.map(parent => parent.title).join(' / ') }}
+      </nav>
+      <div class="ms-auto" />
+      <DocumentStatus
+        v-if="draft" :draft="draft" :dirty="dirty" :validation="validation" :online="store.online.value"
+        :class="showStatus ? 'flex-1' : 'sr-only'" status-test-id="entry-save-status" @retry="retry"
+      />
+      <UDropdownMenu v-if="draft && !draft.conflict && (!notebook || draft.id)" :items="menu" :content="{ align: 'end' }">
+        <UButton aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center" />
+      </UDropdownMenu>
+    </Teleport>
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-8 pt-3.5 pb-12 max-[820px]:px-[18px] max-[820px]:pt-2">
+      <div class="mx-auto max-w-[780px]">
         <UAlert
           v-if="failed" :title="failed" color="error" variant="soft"
           :actions="[{ label: 'Повторить', onClick: () => load(true) }]"
@@ -470,17 +448,17 @@ const menu = computed<DropdownMenuItem[][]>(() => {
             :local="snapshot(values)" :remote="draft.conflict.remote && snapshot(draft.conflict.remote)"
             :busy="draft.busy" :error="draft.error" @resolve="resolve"
           />
-          <div :inert="!!draft.conflict || pending || expired">
+          <div :inert="!!draft.conflict || pending">
             <div class="flex items-start">
-              <UCheckbox
+              <TaskCheck
                 v-if="values.done !== null" :model-value="values.done" aria-label="Дело выполнено"
-                class="-ms-3" :ui="plannerCheck"
-                @update:model-value="edit({ done: $event === true })"
+                class="-ms-3 -mt-1" @update:model-value="edit({ done: $event })"
               />
               <UTextarea
                 ref="titleBox" :model-value="values.title" placeholder="Заголовок" aria-label="Заголовок"
                 :rows="1" autoresize :maxlength="300" variant="none" class="min-w-0 flex-1"
-                :ui="{ base: 'min-h-11 resize-none px-0 py-2 text-xl! font-semibold tracking-tight text-highlighted focus-visible:ring-2 focus-visible:ring-primary' }"
+                :ui="{ base: 'resize-none p-0 pb-3.5 text-[27px]! max-[820px]:text-[23px]! leading-tight font-semibold tracking-tight text-highlighted focus-visible:ring-2 focus-visible:ring-primary' }"
+                :class="{ 'line-through text-muted': values.done }"
                 @update:model-value="edit({ title: String($event) })"
                 @keydown.enter="enterText"
               />
@@ -518,7 +496,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 <UButton v-else variant="link" class="px-0" @click="addLine">Добавить</UButton>
               </template>
             </DocumentText>
-            <template v-if="!draft.expiresAt && draft.id">
+            <template v-if="!notebook && draft.id">
               <h2 v-if="detail?.children.length" class="mt-2 mb-1 text-[13px] text-muted">
                 Подзаписи<span v-if="detail.entry.taskCount">, {{ detail.entry.doneCount }} из {{ detail.entry.taskCount }}</span>
               </h2>
@@ -526,9 +504,9 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 v-for="child in detail?.children" :key="child.id" :entry="child" :sections="sections" :time-zone="timeZone"
                 @open="emit('open', { id: $event, area: child.area }, name)" @changed="childChanged"
               />
-              <UButton v-if="!notebook && entryPath.length < 4" variant="link" class="px-0" @click="addChild">Добавить подзапись</UButton>
+              <UButton v-if="entryPath.length < 4" variant="link" class="px-0" @click="addChild">Добавить подзапись</UButton>
             </template>
-            <section v-if="detail?.backlinks.length" aria-label="Ссылаются сюда" class="mt-4 border-t border-default pt-4">
+            <section v-if="detail?.backlinks.length" aria-label="Ссылаются сюда" class="mt-11 border-t border-default pt-4">
               <h2 class="mb-1 text-[13px] font-medium text-muted">Ссылаются сюда</h2>
               <UButton
                 v-for="source in detail.backlinks" :key="source.id" :data-open-entry="source.id"
@@ -536,7 +514,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 @click="openRelated(source.id, source.area)"
               >
                 <span class="max-w-full truncate">{{ source.title || 'Без названия' }}</span>
-                <span class="w-full truncate text-[13px] font-normal text-muted">{{ source.excerpt }}</span>
+                <span v-if="source.excerpt" class="w-full truncate text-[13px] font-normal text-muted">{{ source.excerpt }}</span>
               </UButton>
             </section>
           </div>
@@ -544,15 +522,6 @@ const menu = computed<DropdownMenuItem[][]>(() => {
       </div>
     </div>
     <div id="entry-toolbar" class="shrink-0" />
-    <footer v-if="draft?.expiresAt" class="shrink-0 border-t border-default px-4 sm:px-6 xl:px-8">
-      <div class="mx-auto flex min-h-12 max-w-[1360px] items-center justify-between gap-2">
-        <UButton v-if="expired" variant="link" class="px-0" :disabled="!manageable" @click="act('restore')">Вернуть</UButton>
-        <template v-else>
-          <UButton variant="link" class="px-0" :disabled="!manageable" @click="act('keep')">Оставить</UButton>
-          <span class="text-[13px] text-muted">{{ expiresText }}</span>
-        </template>
-      </div>
-    </footer>
     <UModal v-if="choices" open title="Куда ведёт ссылка?" @update:open="!$event && (choices = undefined)">
       <template #body>
         <UButton

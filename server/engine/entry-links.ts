@@ -2,7 +2,7 @@ import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
-import { entryTokens, type EntryToken } from '../../shared/entry-links'
+import { entryLinkExcerpt, entryTokens, type EntryToken } from '../../shared/entry-links'
 import type { EntryBacklink, EntryBinding, EntryLink, EntrySuggestion, EntrySuggestions } from '../../shared/planner'
 import { withTransaction, type Tx } from '../db'
 import { entries, entryLinks, type PlannerEntry } from '../db/schema'
@@ -16,9 +16,13 @@ const titleQuery = z.strictObject({
 
 // Между встроенными разделами разрешены только заголовки и путь.
 // В чате пользовательского раздела по-прежнему действует его метка.
-function targets(now: string, access?: ChatAccess) {
+function visibleEntries(now: string, access?: ChatAccess) {
   return and(eq(entries.archived, false), or(isNull(entries.expiresAt), gt(entries.expiresAt, now)),
     access?.entrySection ? eq(entries.labelSectionId, access.entrySection) : undefined)
+}
+
+function targets(now: string, access?: ChatAccess) {
+  return and(visibleEntries(now, access), eq(entries.folder, false))
 }
 
 export async function linkTitle(tx: Tx, id: string, now: string, access?: ChatAccess) {
@@ -39,11 +43,11 @@ export async function findEntryLinks(input: unknown, { pool, scope, now = new Da
   const { query, offset } = parse(titleQuery, input)
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
-    const visible = targets(now.toISOString(), access)
+    const visible = visibleEntries(now.toISOString(), access)
     const { rows } = await tx.execute<EntrySuggestion>(sql`
       with recursive hits as (
         select id, title, area, parent_id, position, lower(title) = lower(${query}) as exact
-        from ${entries} where ${visible} and title <> '' and strpos(lower(title), lower(${query})) > 0
+        from ${entries} where ${visible} and not folder and title <> '' and strpos(lower(title), lower(${query})) > 0
         order by exact desc, position, id limit 21 offset ${offset}
       ), branch as (
         select id, parent_id, array[]::text[] as path from hits
@@ -129,7 +133,10 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   }
   const names = new Set<string>()
   const ids = new Set<string>()
-  if (!restoring) {
+  if (restoring) {
+    for (const id of requested.values()) ids.add(id)
+  }
+  else {
     for (const token of tokens) {
       const id = requested.get(token.at)
       if (id && id !== keep.get(token.at)) ids.add(id)
@@ -139,7 +146,8 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   const unique = new Map<string, string | null>()
   const titles = new Map<string, string>()
   if (names.size || ids.size) {
-    const matches = await tx.select({ id: entries.id, title: entries.title }).from(entries).where(and(targets(at, access),
+    const eligible = restoring ? eq(entries.folder, false) : targets(at, access)
+    const matches = await tx.select({ id: entries.id, title: entries.title }).from(entries).where(and(eligible,
       or(sql`lower(${entries.title}) = any(${sql.param([...names])}::text[])`, sql`${entries.id} = any(${sql.param([...ids])}::uuid[])`)))
     for (const { title, id } of matches) {
       const key = title.toLowerCase()
@@ -149,7 +157,8 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   }
   const rows = tokens.map(({ at: pos, title }) => {
     const id = requested.get(pos)
-    if (id && id !== keep.get(pos) && !restoring) {
+    if (restoring) return { at: pos, targetId: id && titles.has(id) ? id : null }
+    if (id && id !== keep.get(pos)) {
       if (!titles.has(id) && access?.sectionId) scopeViolation()
       if (titles.get(id) !== title.toLowerCase()) {
         throw new EngineError('VALIDATION', 'Цель не найдена или переименована. Выберите название заново.')
@@ -181,17 +190,14 @@ export function savedEntryLinks(pool: Pool, sourceId: string, version: number) {
 
 export async function entryRelations(tx: Tx, id: string, at: string) {
   const links = await linkTargets(tx, id, at)
-  const sources = await tx.selectDistinctOn([entries.id], {
-    id: entries.id, title: entries.title, area: entries.area, body: entries.body, at: entryLinks.at,
+  const sources = await tx.select({
+    id: entries.id, title: entries.title, area: entries.area, body: entries.body,
+    positions: sql<number[]>`array_agg(${entryLinks.at} order by ${entryLinks.at})`,
   }).from(entryLinks).innerJoin(entries, eq(entryLinks.sourceId, entries.id))
-    .where(and(eq(entryLinks.targetId, id), targets(at))).orderBy(entries.id, entryLinks.at)
-  const backlinks: EntryBacklink[] = sources.map(({ body, at, ...source }) => {
-    const text = body.replace(/\r\n?/g, '\n')
-    const excerpt = text.slice(Math.max(0, at - 55), at + 95)
-      .replace(/\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g, (_, name, alias) => alias || name)
-      .replace(/\s+/g, ' ').trim()
-    return { ...source, excerpt }
-  })
+    .where(and(eq(entryLinks.targetId, id), targets(at))).groupBy(entries.id).orderBy(entries.id)
+  const backlinks: EntryBacklink[] = sources.map(({ body, positions, ...source }) => ({
+    ...source, excerpt: entryLinkExcerpt(body, positions),
+  }))
   return { links, backlinks }
 }
 

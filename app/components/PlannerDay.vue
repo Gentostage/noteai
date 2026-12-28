@@ -22,9 +22,14 @@ const slots = computed(() => plannerDaySlots(props.bounds, props.timeZone))
 const nowMinute = computed(() => now.value >= props.bounds.start && now.value < props.bounds.end
   ? plannerMinutes(now.value - props.bounds.start) : null)
 const allDay = computed(() => props.layout.allDay.flatMap(item => [
-  { entry: item.entry, context: item.contextLabel, nested: false },
-  ...(props.layout.allDayChildren.get(item.entry.id) ?? []).map(({ entry }) => ({ entry, context: null, nested: true })),
-  ...(props.children.get(item.entry.id) ?? []).map(entry => ({ entry, context: null, nested: true })),
+  {
+    entry: item.entry, context: item.contextLabel, nested: false,
+    when: calendarPeriod(item.entry, props.time, props.day) || (nowMinute.value === null ? '' : 'Сегодня'),
+  },
+  ...(props.layout.allDayChildren.get(item.entry.id) ?? []).map(({ entry }) => ({
+    entry, context: null, nested: true, when: calendarPeriod(entry, props.time, props.day),
+  })),
+  ...(props.children.get(item.entry.id) ?? []).map(entry => ({ entry, context: null, nested: true, when: '' })),
 ]))
 const undated = computed(() => props.layout.events.flatMap(({ item, level }) => level === 1
   ? (props.children.get(item.entry.id) ?? []).map(entry => ({ entry, context: entryTitle(item.entry) })) : []))
@@ -74,13 +79,12 @@ onBeforeUnmount(() => {
 <template>
   <section
     v-if="allDay.length" aria-label="Весь день" data-testid="planner-day-all-day"
-    class="day-all-day mb-2 grid min-w-0 shrink-0 items-start pt-1"
+    class="day-all-day min-w-0 shrink-0"
   >
-    <span class="pt-3 text-xs text-muted" aria-hidden="true">День</span>
-    <ul class="min-w-0 space-y-1">
+    <ul class="min-w-0 divide-y divide-default">
       <PlannerDayRow
         v-for="row in allDay" :key="row.entry.id" :entry="row.entry" :context="row.context" :nested="row.nested"
-        :when="calendarPeriod(row.entry, time, day)" :pending="pending.has(row.entry.id)" :locked="locked" accent
+        :when="row.when" :pending="pending.has(row.entry.id)" :locked="locked"
         @open="emit('open', $event)" @mark="emit('mark', $event)"
       />
     </ul>
@@ -123,11 +127,17 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.day-all-day, .day-slot {
-  grid-template-columns: 3.125rem minmax(0, 1fr);
+.day-all-day :deep(li > :first-child) {
+  margin-inline-start: -13px;
+}
+
+.day-all-day :deep([data-open-entry]) {
+  padding-inline-end: 0;
+  font-size: 16px;
 }
 
 .day-slot {
+  grid-template-columns: 3.125rem minmax(0, 1fr);
   min-block-size: 0;
   border-top: 1px solid var(--ui-border);
 }

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { createChat } from '../server/assistant/chat'
 import { messagePage } from '../server/assistant/feed'
-import type { ModelReply, ToolCall } from '../server/assistant/provider'
+import type { ModelInput, ModelReply, ToolCall } from '../server/assistant/provider'
 import { callTool } from '../server/assistant/tools'
-import { changeEntries, describeCatalog, readEntry } from '../server/engine'
+import { applyPlan, changeEntries, describeCatalog, readEntry } from '../server/engine'
 import type { EntryPage, EntryResult, EntrySuggestions } from '../shared/planner'
 import { useTestDatabase } from './database'
 
@@ -23,8 +23,10 @@ type Batch = ToolCall[] | ((outputs: unknown[]) => ToolCall[])
 async function send(sectionId: string | null, text: string, batches: Batch[],
   answer: ModelReply = { kind: 'saved', text: 'Готово.' }, chatId: string | null = null) {
   const outputs: unknown[] = []
+  const inputs: ModelInput[] = []
   const chat = createChat({ pool, timeZone, now, provider: {
-    start() {
+    start(input) {
+      inputs.push(input)
       let next = 0
       return { async step({ results }) {
         outputs.push(...results.map(result => JSON.parse(result.output)))
@@ -37,7 +39,7 @@ async function send(sectionId: string | null, text: string, batches: Batch[],
     const request = await chat.send({ sectionId, chatId, text, clientId: randomUUID() })
     await chat.idle()
     const page = await messagePage(pool, { chatId: request.chatId, limit: 1 }, timeZone)
-    return { request, outputs, reply: page.items.find(row => row.replyTo === request.id)! }
+    return { request, outputs, inputs, reply: page.items.find(row => row.replyTo === request.id)! }
   }
   finally { await chat.close() }
 }
@@ -171,4 +173,99 @@ it('Главная пишет в оба раздела сразу и отмен�
   ], undefined, request.chatId)
   expect(undone.reply).toMatchObject({ status: 'done', outcome: { label: 'Отменено' } })
   for (const id of [noteId, taskId]) await expect(readEntry(id, context())).rejects.toMatchObject({ code: 'NOT_FOUND' })
+})
+
+it('через чат заметок отличает папку от одноимённой заметки, создаёт папку с переносом и отменяет их вместе', async () => {
+  const sectionId = (await describeCatalog({ pool })).notes!.id
+  const { refs } = await changeEntries([
+    { op: 'create', area: 'notes', ref: 'folder', folder: true, title: 'Выкройки' },
+    { op: 'create', area: 'notes', ref: 'note', title: 'Выкройки', body: 'Сверить размер.' },
+  ], context())
+  const { request, outputs, inputs, reply } = await send(sectionId, 'Создай в Выкройках папку Черновики и перенеси туда заметку Выкройки', [
+    [
+      call('findEntries', { query: 'Выкройки' }),
+      call('findEntries', { query: 'Выкройки', folder: true }),
+      call('findEntries', { query: 'Выкройки', folder: false }),
+      call('findEntries', { query: 'Выкройки', list: 'titles' }),
+    ],
+    (results) => {
+      const parent = (results[1] as EntryPage).items[0]!
+      const { id, version } = (results[2] as EntryPage).items[0]!
+      return [change(
+        { op: 'create', area: 'notes', title: 'Черновики', folder: true, ref: 'newFolder', parentId: parent.id },
+        { op: 'move', id, expectedVersion: version, parentId: '$newFolder' },
+      )]
+    },
+  ])
+  expect(inputs[0]?.tools.find(tool => tool.name === 'findEntries')?.parameters).toMatchObject({ properties: { folder: { type: 'boolean' } } })
+  const { items } = outputs[0] as EntryPage
+  expect(items.map(({ id, folder }) => ({ id, folder }))).toEqual(expect.arrayContaining([
+    { id: refs.folder, folder: true }, { id: refs.note, folder: false },
+  ]))
+  expect(items).toHaveLength(2)
+  expect(outputs.slice(1, 4)).toMatchObject([
+    { items: [{ id: refs.folder, folder: true }] }, { items: [{ id: refs.note, folder: false }] }, { items: [{ id: refs.note }] },
+  ])
+  const created = (outputs[4] as EntryResult).refs.newFolder!
+  expect(reply).toMatchObject({
+    status: 'done', undo: 'available',
+    steps: [
+      { ok: true, label: 'Проверил заметки и папки' }, { ok: true, label: 'Проверил папки' },
+      { ok: true, label: 'Проверил заметки' }, { ok: true },
+      { ok: true, label: 'Добавлена 1 папка · Перемещена 1 заметка' },
+    ],
+    outcome: { label: 'Добавлена 1 папка · Перемещена 1 заметка' },
+  })
+  expect(await readEntry(created, context())).toMatchObject({
+    entry: { title: 'Черновики', area: 'notes', folder: true, body: '', parentId: refs.folder },
+    children: [{ id: refs.note, parentId: created, folder: false }],
+  })
+  const undone = await send(sectionId, 'Отмени создание с переносом', [[call('undo', { messageId: request.id })]], undefined, request.chatId)
+  expect(undone.reply).toMatchObject({ status: 'done', outcome: { label: 'Отменено' } })
+  await expect(readEntry(created, context())).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  expect((await readEntry(refs.note!, context())).entry).toMatchObject({ parentId: null, body: 'Сверить размер.' })
+})
+
+it('чат пользовательского раздела работает с папками своей метки и удаляет папку вместе с содержимым', async () => {
+  const { refs: labels } = await applyPlan([
+    { op: 'createSection', name: 'Раскладки', ref: 'own' },
+    { op: 'createSection', name: 'Материалы', ref: 'foreign' },
+  ], context())
+  const { refs } = await changeEntries([
+    { op: 'create', area: 'notes', ref: 'own', folder: true, title: 'Подборка', labelSectionId: labels.own },
+    { op: 'create', area: 'notes', ref: 'note', title: 'Сетка', parentId: '$own' },
+    { op: 'create', area: 'notes', ref: 'destination', folder: true, title: 'Рабочая', labelSectionId: labels.own },
+    { op: 'create', area: 'notes', ref: 'foreign', folder: true, title: 'Подборка', labelSectionId: labels.foreign },
+  ], context())
+  const { request, reply, outputs } = await send(labels.own!, 'Найди папку Подборка и попробуй поместить её в папку другого раздела', [
+    [call('findEntries', { area: 'notes', folder: true, query: 'Подборка' }), call('readEntry', { id: refs.own })],
+    [call('readEntry', { id: refs.foreign }), change({ op: 'move', id: refs.own, expectedVersion: 1, parentId: refs.foreign })],
+  ], clarification('В какую доступную папку перенести подборку?'))
+  expect(reply).toMatchObject({ status: 'done', steps: [
+    { ok: true, label: 'Проверил папки' }, { ok: true, label: 'Открыл папку' }, { ok: false }, { ok: false },
+  ] })
+  expect(outputs).toMatchObject([
+    { items: [{ id: refs.own, labelSectionId: labels.own }] },
+    { entry: { id: refs.own, folder: true }, children: [{ id: refs.note, labelSectionId: labels.own }] }, denied, denied,
+  ])
+
+  const moved = await send(labels.own!, 'Переименуй Подборку в Макеты и перенеси в Рабочую', [[change(
+    { op: 'update', id: refs.own, expectedVersion: 1, title: 'Макеты' },
+    { op: 'move', id: refs.own, expectedVersion: 2, parentId: refs.destination },
+  )]], undefined, request.chatId)
+  expect(moved.reply).toMatchObject({ status: 'done', outcome: { label: 'Изменена 1 папка · Перемещена 1 папка' } })
+  expect(await readEntry(refs.own!, context())).toMatchObject({
+    entry: { title: 'Макеты', parentId: refs.destination, version: 3 },
+    children: [{ id: refs.note, labelSectionId: labels.own }],
+  })
+
+  const question = clarification('Подтвердите удаление папки «Макеты» вместе с содержимым.')
+  const asked = await send(labels.own!, 'Удали папку Макеты', [], question, request.chatId)
+  expect(asked.reply).toMatchObject({ status: 'done', text: question.text, steps: [] })
+  const deleted = await send(labels.own!, 'Подтверждаю удаление папки Макеты', [[change(
+    { op: 'delete', id: refs.own, expectedVersion: 3 },
+  )]], undefined, request.chatId)
+  expect(deleted.reply).toMatchObject({ status: 'done', undo: 'available', outcome: { label: 'Удалены 1 папка, 1 заметка' } })
+  for (const id of [refs.own!, refs.note!]) await expect(readEntry(id, context())).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  expect((await readEntry(refs.foreign!, context())).entry).toMatchObject({ title: 'Подборка', folder: true, version: 1 })
 })

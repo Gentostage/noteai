@@ -19,6 +19,7 @@ const { items, loading, failed, more, fetchPage } = useEntryList(() => {
   if (props.mode === 'label') return
   const filter: Record<string, string> = { list: 'tree', area: props.area }
   if (props.mode === 'order') filter.parentId = props.parentId ?? 'root'
+  if (props.mode === 'parent' && props.area === 'notes') filter.folder = 'true'
   if (query.value) filter.query = query.value
   return filter
 })

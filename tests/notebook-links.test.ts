@@ -64,7 +64,7 @@ it('связывает ссылки с подписью и в кавычках, 
     { at: body.lastIndexOf(withAlias), targetId: refs.target, title, area: 'planner' },
   ])
   expect((await readEntry(refs.target!, context())).backlinks).toEqual([
-    { id: refs.source, title: 'Описание стенда', excerpt: expect.any(String), area: 'notes' },
+    { id: refs.source, title: 'Описание стенда', excerpt: `Кавычки: "${title}".`, area: 'notes' },
   ])
 })
 
@@ -80,8 +80,8 @@ it('выбирает одноимённую запись по ID и различ
   const normalized = lines.join('\n')
   const at = normalized.indexOf('[[Медный образец|')
   const { refs } = await changeEntries([
-    { op: 'create', ref: 'album', area: 'notes', title: 'Альбом материалов' },
-    { op: 'create', ref: 'metal', parentId: '$album', title: 'Металлы' },
+    { op: 'create', ref: 'album', area: 'notes', title: 'Альбом материалов', folder: true },
+    { op: 'create', ref: 'metal', parentId: '$album', title: 'Металлы', folder: true },
     { op: 'create', ref: 'other', parentId: '$metal', title: 'Медный образец' },
     { op: 'create', ref: 'bench', area: 'planner', title: 'Проверка фактуры' },
     { op: 'create', ref: 'selected', parentId: '$bench', title: 'Медный образец' },
@@ -111,6 +111,61 @@ it('выбирает одноимённую запись по ID и различ
     at, targetId: refs.other, title: 'Медный образец', area: 'notes',
   })
   expect((await readEntry(refs.selected!, context())).backlinks).toEqual([])
+})
+
+it('использует папки в пути к заметке и пропускает их при поиске и привязке ссылок', async () => {
+  const title = 'Подборка рисунков'
+  const folderOnly = 'Папка для эскизов'
+  const body = `[[${title}]]\n[[${folderOnly}]]`
+  const { refs } = await changeEntries([
+    { op: 'create', ref: 'root', area: 'notes', title: folderOnly, folder: true, labelSectionId: workshop.sectionId },
+    { op: 'create', ref: 'folder', parentId: '$root', title, folder: true },
+    { op: 'create', ref: 'target', parentId: '$folder', title },
+    { op: 'create', ref: 'source', parentId: '$root', title: 'Сверка рисунков', body },
+  ], context())
+  const sourceId = refs.source!
+  const before = await readEntry(sourceId, context())
+  expect(before.links).toEqual([
+    { at: 0, targetId: refs.target, title, area: 'notes' },
+    { at: body.lastIndexOf('[['), targetId: null, title: null, area: null },
+  ])
+  for (const scope of [undefined, notes, planner, workshop]) {
+    expect(await findEntryLinks({ query: title }, context(scope))).toEqual({
+      items: [{ id: refs.target, title, area: 'notes', path: [folderOnly, title] }], more: false,
+    })
+    expect(await findEntryLinks({ query: folderOnly }, context(scope))).toEqual({ items: [], more: false })
+  }
+  const rebind = { op: 'update', id: sourceId, links: [{ at: 0, targetId: refs.folder }] }
+  await expect(changeEntries([rebind], context())).rejects.toMatchObject({ code: 'VALIDATION' })
+  await expect(changeEntries([rebind], context(workshop))).rejects.toMatchObject(denied)
+  await expect(changeEntries([{ op: 'update', id: sourceId, linkTo: refs.folder }], context()))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' })
+  await expect(changeEntries([{ op: 'update', id: refs.folder, linkTo: refs.target }], context()))
+    .rejects.toMatchObject({ code: 'VALIDATION' })
+  expect(await readEntry(sourceId, context())).toEqual(before)
+  expect(await readEntry(refs.folder!, context())).toMatchObject({ entry: { body: '' }, links: [], backlinks: [] })
+})
+
+it('показывает в обратной ссылке строку с контекстом без Markdown и пропускает строки из одних ссылок', async () => {
+  const title = 'Оттиск для стенда'
+  const link = `[[${title}]]`
+  const body = [
+    '🧭 Вводный текст', '```md', `Внутри кода ${link}`, '```',
+    `> - [x] **${link}** [[Образцы]]`,
+    `> - [x] **Проверить** [[${title}|оттиск]] и \`[[литерал]]\`, [свериться](https://example.test) <em>утром</em>.`,
+    'Последняя строка',
+  ].join('\r\n')
+  const { refs } = await changeEntries([
+    { op: 'create', ref: 'target', area: 'notes', title },
+    { op: 'create', ref: 'mixed', area: 'notes', title: 'Сверка оттисков', body },
+    { op: 'create', ref: 'only', area: 'notes', title: 'Указатель', body: `# *${link}* [[Образцы]]` },
+  ], context())
+  const { backlinks } = await readEntry(refs.target!, context())
+  expect(backlinks).toHaveLength(2)
+  expect(backlinks).toEqual(expect.arrayContaining([
+    { id: refs.mixed, title: 'Сверка оттисков', excerpt: 'Проверить оттиск и [[литерал]], свериться утром.', area: 'notes' },
+    { id: refs.only, title: 'Указатель', excerpt: '', area: 'notes' },
+  ]))
 })
 
 it('сохраняет ID при переименовании и восстанавливает прежние ссылки при отмене правки текста', async () => {

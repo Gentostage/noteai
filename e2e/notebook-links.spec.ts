@@ -32,7 +32,7 @@ async function readEntry(page: Page, origin: string, id: string) {
 }
 
 async function noteIds(page: Page, origin: string, title: string) {
-  const response = await page.request.get(origin + entriesPath, { headers, params: { area: 'notes', query: title } })
+  const response = await page.request.get(origin + entriesPath, { headers, params: { area: 'notes', folder: 'false', query: title } })
   await expect(response).toBeOK()
   const { items } = await response.json() as EntryPage
   return items.filter(note => note.title === title).map(note => note.id)
@@ -70,11 +70,14 @@ test('Ссылки с псевдонимами и обратные ссылки 
   await expect(link(noteText(page), 'сверить размеры')).toBeVisible()
 })
 
-test('Ссылка из дела на отсутствующую запись создаёт одну заметку и затем открывает её', async ({ app, page }) => {
+test('Ссылка из дела создаёт и открывает заметку при наличии одноимённой папки', async ({ app, page }) => {
   const taskTitle = 'Разложить цветные нити'
   const missingTitle = 'Памятка по нитям'
   const body = `Материалы: [[${missingTitle}]].`
-  const { task } = await seed(page, app, [{ op: 'create', area: 'planner', ref: 'task', title: taskTitle, done: false, body }])
+  const { task } = await seed(page, app, [
+    { op: 'create', area: 'planner', ref: 'task', title: taskTitle, done: false, body },
+    { op: 'create', area: 'notes', title: missingTitle, folder: true },
+  ])
 
   const planner = page.getByTestId('planner')
   await navigation(page).getByRole('button', { name: 'Ежедневник', exact: true }).click()
@@ -102,8 +105,9 @@ test('После [[ подсказка различает одноимённые
   const noteParent = 'Альбом эскизов'
   const taskParent = 'Подготовить образцы'
   const refs = await seed(page, app, [
-    { op: 'create', area: 'notes', ref: 'album', title: noteParent },
+    { op: 'create', area: 'notes', ref: 'album', title: noteParent, folder: true },
     { op: 'create', parentId: '$album', title: targetTitle },
+    { op: 'create', area: 'notes', title: targetTitle, folder: true },
     { op: 'create', area: 'planner', ref: 'samples', title: taskParent },
     { op: 'create', parentId: '$samples', ref: 'target', title: targetTitle, done: false },
     { op: 'create', area: 'notes', ref: 'source', title: 'Подписи к образцам' },

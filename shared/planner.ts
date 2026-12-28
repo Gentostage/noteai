@@ -14,6 +14,7 @@ export type EntryPeriod = {
 export type EntryPreview = EntryPeriod & {
   id: string
   area: EntryArea
+  folder: boolean
   updatedAt: string
   title: string
   preview: string
@@ -48,6 +49,7 @@ export type EntryDetail = {
   backlinks: EntryBacklink[]
 }
 export type EntryPage = { items: EntryPreview[], more: boolean }
+export type NotebookTree = { items: Pick<EntryPreview, 'id' | 'title' | 'folder' | 'parentId' | 'version'>[] }
 export type EntryReceipt = { id: string, version: number }
 export type EntryResult = { groupId: string, refs: Record<string, string>, entries: EntryReceipt[] }
 
@@ -78,7 +80,7 @@ const content = {
 export const entryCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({
     op: z.literal('create'), area, ref: ref.optional(), parentId: entryId.nullable().optional(),
-    quick: z.boolean().optional(), ...content,
+    quick: z.boolean().optional(), folder: z.boolean().optional(), ...content,
   }),
   z.strictObject({
     op: z.literal('update'), ...target, ...content, append: z.string().min(1).optional(),
@@ -94,7 +96,8 @@ export const entryCommandSchema = z.discriminatedUnion('op', [
   }),
   z.strictObject({ op: z.literal('mark'), ...target, done: z.boolean() }),
   z.strictObject({ op: z.literal('delete'), ...target }),
-  z.strictObject({ op: z.literal('keep'), ...target }),
+  z.strictObject({ op: z.literal('keep'), ...target, area }),
+  z.strictObject({ op: z.literal('archiveQuick'), ...target }),
   z.strictObject({ op: z.literal('restore'), ...target }),
 ])
 export const entryCommandsSchema = z.array(entryCommandSchema).min(1).max(100)
@@ -107,6 +110,7 @@ export type EntryExtension = {
 
 export const findEntriesSchema = z.strictObject({
   area,
+  folder: z.boolean().optional(),
   query: z.string().trim().max(300).optional(),
   from: day.optional(), to: day.optional(),
   labelSectionId: uuid.nullable().optional(),

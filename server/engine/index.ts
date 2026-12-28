@@ -29,7 +29,7 @@ import { chatAccess, scopeViolation, setupRuleOwners, type ChatAccess } from './
 import { setupOverview, writeWidgets } from './widgets'
 
 export { listNotes, listRules, readNote } from './rules'
-export { findEntries, readEntry } from './entry-read'
+export { findEntries, readEntry, readNotebookTree } from './entry-read'
 export { findEntryLinks, savedEntryLinks } from './entry-links'
 export { clearExpiredEntries } from './entry-life'
 export { plannerCalendar } from './planner-calendar'

@@ -72,11 +72,13 @@ function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, act
   history: History, timeZone: string): ChangeDetail[] {
   const area = entryArea(after)
   const note = area === 'notes'
+  const folder = after.folder
   const cleared = Boolean(after.clearedAt || before?.clearedAt)
   const title = cleared ? '' : after.title || before?.title
   const name = title ? ` «${noteExcerpt(title)}»` : ''
-  const caption = (note ? 'заметку' : 'запись в ежедневнике') + name
-  const subject = (note ? 'заметки' : 'записи в ежедневнике') + name
+  const caption = (folder ? 'папку' : note ? 'заметку' : 'запись в ежедневнике') + name
+  const noun = folder ? 'папки' : note ? 'заметки' : 'записи в ежедневнике'
+  const subject = noun + name
   const label = action === 'keep' ? `Оставил ${caption} без срока хранения` : `${verbs[action]} ${caption}`
   if (cleared) return [{ label, value: 'Текст быстрой заметки очищен' }]
 
@@ -84,16 +86,25 @@ function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, act
   const date = (day: string | null, instant: string | null) => day
     ? formatCell(day, { type: 'date', unit: null }, timeZone)
     : formatCell(instant, { type: 'datetime', unit: null }, timeZone)
-  const parent = (id: string | null) => id
-    ? history.name(id) ?? (note ? 'Заметка без названия' : 'Запись без названия')
-    : note ? 'В корне заметок' : 'В корне ежедневника'
+  function parentLocation(id: string | null, detailed = false) {
+    if (!id) return note ? 'В корне заметок' : 'В корне ежедневника'
+    const parentName = history.name(id)
+    if (parentName && !detailed) return parentName
+    const snapshot = history.lookup(id)?.after
+    // У папок из миграции может ещё не быть снимка в журнале.
+    const parentFolder = snapshot && 'expiresAt' in snapshot ? snapshot.folder : note && 'folder' in after
+    if (parentFolder && !parentName) return 'В папке'
+    const placement = parentFolder ? 'В папке' : note ? 'В заметке' : 'В записи'
+    const title = parentName ?? (note ? 'Заметка без названия' : 'Запись без названия')
+    return detailed ? `${placement} «${title}»` : title
+  }
   const section = (id: string | null) => id ? history.name(id) ?? 'Раздел без названия' : 'Без метки'
   const start = date(after.startDate, after.startAt)
   const end = date(after.endDate, after.endAt)
-  if (!before || action === 'delete' || action === 'restore') {
+  if (!before || action === 'delete' || action === 'restore' || action === 'archive') {
     const value = [
       after.body && noteExcerpt(after.body), after.done !== null && status(after.done),
-      after.parentId && `${note ? 'В заметке' : 'В записи'} «${parent(after.parentId)}»`,
+      after.parentId && parentLocation(after.parentId, true),
       after.labelSectionId && `Метка «${section(after.labelSectionId)}»`,
       start !== '—' && `Начало ${start}`, end !== '—' && `Конец ${end}`,
     ].filter(Boolean).join(' · ')
@@ -102,7 +113,7 @@ function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, act
 
   const details: ChangeDetail[] = []
   if (before.title !== after.title) {
-    details.push({ label: note ? 'Название заметки' : 'Название записи в ежедневнике', value: noteTransition(before.title || '—', after.title || '—') })
+    details.push({ label: `Название ${noun}`, value: noteTransition(before.title || '—', after.title || '—') })
   }
   if (before.body !== after.body) {
     details.push({ label: `Текст ${subject}`, value: noteTransition(before.body || '—', after.body || '—') })
@@ -124,7 +135,7 @@ function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, act
     if (from !== area) {
       details.push({ label: `Переместил запись${name}`, value: transition(entrySectionNames[from], entrySectionNames[area]) })
     } else {
-      const value = before.parentId !== after.parentId ? transition(parent(before.parentId), parent(after.parentId)) : undefined
+      const value = before.parentId !== after.parentId ? transition(parentLocation(before.parentId), parentLocation(after.parentId)) : undefined
       details.push({ label, value })
     }
   }

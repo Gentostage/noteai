@@ -27,6 +27,13 @@ export const catalogState = app.table('catalog_state', {
   version: integer().notNull().default(0),
 }, t => [check('singleton', sql`${t.id} = 1`)])
 
+export const sidebarGroups = app.table('sidebar_groups', {
+  id: text({ enum: ['tables', 'notes'] }).primaryKey(),
+  name: text().notNull(),
+  version: integer().notNull().default(1),
+  clientId: text('client_id'),
+})
+
 function namedObject() {
   return {
     id: uuid().primaryKey().defaultRandom(),
@@ -50,6 +57,7 @@ const instant = (name: string) => timestamp(name, { withTimezone: true, mode: 's
 export const entries = app.table('entries', {
   id: uuid().primaryKey().defaultRandom(),
   area: text({ enum: entryAreas }).notNull().default('planner').references(() => sections.builtin),
+  folder: boolean().notNull().default(false),
   parentId: uuid('parent_id').references((): AnyPgColumn => entries.id),
   position: integer().generatedByDefaultAsIdentity(),
   title: text().notNull().default(''),
@@ -76,6 +84,7 @@ export const entries = app.table('entries', {
   check('entry_done', sql`(${t.done} is true) = (${t.doneAt} is not null)`),
   check('entry_length', sql`char_length(${t.body}) <= 100000 and char_length(${t.title}) <= 300`),
   check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
+  check('entry_folder', sql`not ${t.folder} or (${t.area} = 'notes' and btrim(${t.title}) <> '' and ${t.body} = '')`),
   check('entry_area', sql`${t.area} = 'planner' or (${t.area} = 'notes'
     and ${t.startDate} is null and ${t.startAt} is null and ${t.endDate} is null and ${t.endAt} is null
     and ${t.done} is null and ${t.doneAt} is null and ${t.checkedLines} is null
@@ -87,6 +96,12 @@ export const entries = app.table('entries', {
   index('entry_expiry').on(t.expiresAt).where(sql`${t.expiresAt} is not null and ${t.clearedAt} is null`),
   index('entry_search').using('gin', sql`to_tsvector('russian'::regconfig, ${t.title} || ' ' || ${t.body})`).where(sql`not ${t.archived}`),
 ])
+
+// Только для перевода parentId из снимков до 0019. Не участвует в связях [[…]].
+export const legacyNoteFolders = app.table('legacy_note_folders', {
+  noteId: uuid('note_id').primaryKey().references(() => entries.id),
+  folderId: uuid('folder_id').notNull().unique().references(() => entries.id),
+})
 
 export const entryLinks = app.table('entry_links', {
   sourceId: uuid('source_id').notNull().references(() => entries.id),

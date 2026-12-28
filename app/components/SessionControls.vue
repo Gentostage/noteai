@@ -4,28 +4,20 @@ import type { CollectionMeta, FieldMeta, SectionMeta } from '#shared/model'
 import type { Command } from '#shared/commands'
 
 const props = defineProps<{
-  section?: SectionMeta
+  section: SectionMeta
   collection?: CollectionMeta
   schemaVersion?: number
-  sectionOnly?: boolean
-  showProfile?: boolean
   sortFields?: FieldMeta[]
   overviewEditing?: boolean
 }>()
 const emit = defineEmits<{
-  create: []
   changed: []
   sort: [key: string, direction: 'asc' | 'desc']
-  journal: [opener: HTMLElement | undefined]
   memory: []
   quickArchive: []
-  profile: []
   configureOverview: [editing: boolean]
 }>()
-const session = useSession()
 const api = useNoteApi()
-const mode = useColorMode()
-const toast = useToast()
 const menuTrigger = useTemplateRef('menuTrigger')
 const overviewDone = useTemplateRef('overviewDone')
 const busy = ref(false)
@@ -33,7 +25,7 @@ const name = ref('')
 const error = ref('')
 let retry: { command: string, clientId: string } | undefined
 let focusOverviewDone = false
-let openingScreen: 'memory' | 'profile' | 'archive' | undefined
+let openingScreen: 'memory' | 'archive' | undefined
 const selection = shallowRef<{
   target: SectionMeta | CollectionMeta
   archive: boolean
@@ -58,8 +50,7 @@ function restoreMenuFocus(event: Event) {
     // Пока меню открыто, оно удерживает фокус внутри себя.
     event.preventDefault()
     if (openingScreen === 'memory') emit('memory')
-    else if (openingScreen === 'archive') emit('quickArchive')
-    else emit('profile')
+    else emit('quickArchive')
     openingScreen = undefined
     return
   }
@@ -82,7 +73,7 @@ async function finishOverviewEditing() {
 
 const items = computed(() => {
   const groups: DropdownMenuItem[][] = []
-  const { section, collection, sectionOnly, sortFields } = props
+  const { section, collection, sortFields } = props
   if (section) {
     groups.push([
       { label: 'Память', onSelect: () => { openingScreen = 'memory' } },
@@ -116,34 +107,8 @@ const items = computed(() => {
       { label: 'Таблицу в архив', onSelect: () => choose(collection, 'Отправить таблицу в архив?', true) },
     ])
   }
-  if (!sectionOnly) {
-    const dark = mode.value === 'dark'
-    groups.push([
-      { label: 'Журнал', onSelect: () => emit('journal', menuTrigger.value?.$el) },
-      { label: 'Создать раздел', onSelect: () => emit('create') },
-      { label: dark ? 'Светлая тема' : 'Тёмная тема', onSelect: () => { mode.preference = dark ? 'light' : 'dark' } },
-      ...(session.value?.localAccess ? [] : [{ label: 'Выйти', onSelect: logout }]),
-    ])
-    if (props.showProfile) groups.push([{
-      label: 'Профиль',
-      onSelect: () => { openingScreen = 'profile' },
-    }])
-  }
   return groups
 })
-
-async function logout() {
-  busy.value = true
-  try {
-    await api('/auth/logout', { method: 'POST' })
-    forgetPending()
-    session.value = null
-  }
-  catch {
-    if (session.value) toast.add({ title: 'Не удалось выйти. Проверьте подключение.', color: 'error' })
-  }
-  finally { busy.value = false }
-}
 
 function close() {
   if (!busy.value) selection.value = undefined
@@ -189,11 +154,9 @@ async function submit() {
   <UDropdownMenu :items="items" :content="{ align: 'end', sideOffset: 4, onCloseAutoFocus: restoreMenuFocus }">
     <UButton
       ref="menuTrigger" :data-testid="section ? 'section-menu' : undefined"
-      :aria-label="sectionOnly ? 'Меню раздела' : 'Настройки'" variant="ghost" color="neutral"
+      aria-label="Меню раздела" icon="i-lucide-ellipsis" variant="ghost" color="neutral"
       class="size-11 justify-center p-0 text-xl" :loading="busy && !selection"
-    >
-      <span aria-hidden="true">…</span>
-    </UButton>
+    />
   </UDropdownMenu>
   <UModal
     :open="!!selection" :title="selection?.title" :close="false" :dismissible="!busy"

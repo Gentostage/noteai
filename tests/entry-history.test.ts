@@ -59,6 +59,7 @@ it('чужая вкладка, другая запись, чат, перенос
   const { refs } = await changeEntries([
     { op: 'create', area: 'notes', ref: 'a', title: 'Сцена' },
     { op: 'create', area: 'notes', ref: 'b', title: 'Площадка' },
+    { op: 'create', folder: true, ref: 'folder', title: 'Подготовка' },
   ], context())
   const id = refs.a!
   const windowId = randomUUID()
@@ -81,7 +82,7 @@ it('чужая вкладка, другая запись, чат, перенос
   await changeEntries([{ op: 'update', id, append: 'Строка из чата' }], { ...context(), scope })
   const afterChat = await write(6)
   expect(await snapshots(afterChat)).toMatchObject([{ before: { body: '4\nСтрока из чата' } }])
-  await changeEntries([{ op: 'move', id, parentId: refs.b }], context())
+  await changeEntries([{ op: 'move', id, parentId: refs.folder }], context())
   await write(8)
   const removed = await changeEntries([{ op: 'delete', id }], context())
   await undoGroup(removed.groupId, context())

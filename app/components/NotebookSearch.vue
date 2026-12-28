@@ -1,70 +1,115 @@
 <script setup lang="ts">
+import type { SectionMeta } from '#shared/model'
+import type { NotebookTree } from '#shared/planner'
 import { entryTitle } from '#shared/planner'
-import { notePreviewText } from '~/utils/noteMarkdown'
 
-const emit = defineEmits<{ close: [], open: [id: string] }>()
+const props = defineProps<{
+  planner?: SectionMeta
+  sections: SectionMeta[]
+  tree: NotebookTree['items']
+  tablesTitle: string
+}>()
+const emit = defineEmits<{
+  close: []
+  select: [id: string | null]
+  profile: []
+  journal: []
+  changed: []
+  open: [id: string]
+}>()
 const { text, query } = usePlannerSearch()
-const { items, loading, failed, more, fetchPage } = useEntryList(() => ({ area: 'notes', query: query.value }))
-const index = ref(0)
-const list = useTemplateRef('list')
+const { items, loading, failed, more, fetchPage } = useEntryList(() =>
+  query.value ? { area: 'notes', folder: 'false', query: query.value } : undefined)
+const { send, pending } = useEntryAction(() => emit('changed'))
 const field = useTemplateRef('field')
-const busy = computed(() => loading.value || text.value.trim() !== query.value)
-const selectAfterSearch = ref(false)
-
-function step(by: number) {
-  if (!items.value.length || busy.value) return
-  index.value = (index.value + by + items.value.length) % items.value.length
-  list.value?.children[index.value]?.scrollIntoView({ block: 'nearest' })
-}
-function choose() {
-  if (busy.value) {
-    selectAfterSearch.value = true
-    return
+const list = useTemplateRef('list')
+const index = ref(0)
+const term = computed(() => text.value.trim().toLocaleLowerCase('ru'))
+const title = 'Найти или создать заметку'
+const byId = computed(() => new Map(props.tree.map(entry => [entry.id, entry])))
+function path(id: string | null) {
+  const names: string[] = []
+  while (id) {
+    const parent = byId.value.get(id)
+    if (!parent) break
+    names.unshift(parent.title)
+    id = parent.parentId
   }
-  const row = items.value[index.value]
-  if (row && !failed.value) emit('open', row.id)
+  return names.join(' / ')
 }
+
+async function create() {
+  const result = await send({ op: 'create', title: text.value.trim(), area: 'notes' })
+  if (result?.entries[0]) emit('open', result.entries[0].id)
+}
+
+const results = computed(() => {
+  const q = term.value
+  const rows = [
+    { key: 'home', title: 'Главная', hint: '', select: () => emit('select', null) },
+    ...(props.planner ? [{ key: 'planner', title: props.planner.name, hint: '', select: () => emit('select', props.planner!.id) }] : []),
+    { key: 'profile', title: 'Профиль', hint: '', select: () => emit('profile') },
+    { key: 'journal', title: 'Журнал изменений', hint: '', select: () => emit('journal') },
+    ...props.sections.map(s => ({ key: s.id, title: s.name, hint: props.tablesTitle, select: () => emit('select', s.id) })),
+    ...props.tree.filter(row => !row.folder).map(row => ({
+      key: row.id, title: row.title || 'Без названия', hint: path(row.parentId), select: () => emit('open', row.id),
+    })),
+  ].filter(row => row.title.toLocaleLowerCase('ru').includes(q))
+  if (!q) return rows
+  const exact = rows.findIndex(row => row.title.toLocaleLowerCase('ru') === q)
+  if (exact >= 0) rows.unshift(...rows.splice(exact, 1))
+  const found = new Set(rows.map(row => row.key))
+  if (text.value.trim() === query.value) {
+    for (const row of items.value) {
+      if (!found.has(row.id)) rows.push({ key: row.id, title: entryTitle(row), hint: path(row.parentId), select: () => emit('open', row.id) })
+    }
+  }
+  if (exact < 0) rows.push({ key: 'create', title: `Создать «${text.value.trim()}»`, hint: '', select: create })
+  return rows
+})
+
 function navigate(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Enter') choose()
-  else if (event.key === 'ArrowUp') step(-1)
-  else if (event.key === 'ArrowDown') step(1)
+  if (event.isComposing || event.keyCode === 229 || !results.value.length || pending.value) return
+  const count = results.value.length
+  if (event.key === 'Enter' && !event.repeat) results.value[index.value]?.select()
+  else if (event.key === 'ArrowUp') index.value = (index.value + count - 1) % count
+  else if (event.key === 'ArrowDown') index.value = (index.value + 1) % count
   else return
   event.preventDefault()
+  list.value?.children[index.value]?.scrollIntoView({ block: 'nearest' })
 }
 watch(text, () => {
   index.value = 0
-  selectAfterSearch.value = false
   list.value?.scrollTo(0, 0)
-})
-watch(busy, (waiting) => {
-  if (!waiting && selectAfterSearch.value) choose()
 })
 </script>
 
 <template>
-  <UModal open title="Найти заметку" :ui="{ content: 'max-w-xl', body: 'min-h-0 flex flex-col gap-2' }" @update:open="!$event && emit('close')" @after:enter="field?.inputRef?.focus()">
+  <UModal
+    open :title="title" :dismissible="!pending" :close="false"
+    :ui="{ content: 'top-[12dvh] max-w-[580px] translate-y-0', header: 'sr-only', body: 'min-h-0 p-0! flex flex-col' }"
+    @update:open="!$event && emit('close')" @after:enter="field?.inputRef?.focus()"
+  >
     <template #body>
       <UInput
-        ref="field" v-model="text" autofocus aria-label="Поиск по заметкам" placeholder="Поиск по заметкам"
-        :maxlength="300" role="combobox" aria-controls="jump-list" aria-expanded="true"
-        :aria-activedescendant="items[index] && !busy ? 'jump-' + index : undefined"
-        @keydown="navigate"
+        ref="field" v-model="text" autofocus type="search" :aria-label="title" :placeholder="title" variant="none"
+        :maxlength="300" aria-controls="jump-list" :disabled="pending" :loading="pending || loading"
+        :aria-activedescendant="results[index] && 'jump-' + index" class="shrink-0 border-b border-default"
+        :ui="{ base: 'px-5 py-4 text-base' }" @keydown="navigate"
       />
-      <div id="jump-list" ref="list" role="listbox" aria-label="Заметки" class="max-h-[45dvh] overflow-y-auto overscroll-contain">
+      <div id="jump-list" ref="list" role="listbox" aria-label="Результаты" class="max-h-[50dvh] overflow-y-auto overscroll-contain p-2">
         <UButton
-          v-for="(row, i) of items" :id="'jump-' + i" :key="row.id" color="neutral" :variant="i === index ? 'soft' : 'ghost'"
-          class="flex min-h-11 w-full flex-col items-start justify-center gap-0 text-start"
-          role="option" :aria-selected="i === index" tabindex="-1" @click="emit('open', row.id)"
+          v-for="(row, i) of results" :id="'jump-' + i" :key="row.key" color="neutral" :variant="i === index ? 'soft' : 'ghost'"
+          class="flex min-h-9 w-full gap-3 px-3 py-2 text-start font-normal [@media(pointer:coarse)]:min-h-11"
+          role="option" :aria-selected="i === index" tabindex="-1" :disabled="pending" @click="row.select"
         >
-          <span class="max-w-full truncate">{{ entryTitle(row) }}</span>
-          <span v-if="row.title && row.preview" class="max-w-full truncate text-xs text-muted">{{ notePreviewText(row.preview, row.title) }}</span>
+          <span class="min-w-0 flex-1 truncate">{{ row.title }}</span>
+          <span v-if="row.hint" class="max-w-[48%] truncate text-[13px] text-muted">{{ row.hint }}</span>
+        </UButton>
+        <UButton v-if="query && (failed || more)" variant="link" :loading="loading" @click="fetchPage(!failed)">
+          {{ failed ? 'Не удалось загрузить. Повторить' : 'Показать ещё' }}
         </UButton>
       </div>
-      <p v-if="!items.length && !busy && !failed" role="status" class="text-sm text-muted">Ничего не найдено</p>
-      <UButton v-if="failed || more" variant="link" :loading="loading" @click="fetchPage(!failed)">
-        {{ failed ? 'Не удалось загрузить. Повторить' : 'Показать ещё' }}
-      </UButton>
     </template>
   </UModal>
 </template>

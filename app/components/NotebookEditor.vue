@@ -78,7 +78,7 @@ function state() {
         open: link => emit('follow', link),
         find: (query, signal) => api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query }), { signal }),
       }, props.chosen?.length ? chosenLinks() : props.links),
-      markdownDisplay, EditorView.lineWrapping, placeholder('Добавить текст'),
+      markdownDisplay, EditorView.lineWrapping, placeholder('Пишите здесь…'),
       EditorView.contentAttributes.of({ 'aria-label': props.label, lang: 'ru', spellcheck: 'true' }),
       keymap.of([
         { key: 'Mod-Shift-z', run: redo, preventDefault: true },
@@ -157,7 +157,7 @@ onBeforeUnmount(() => view?.destroy())
 
 <style>
 .md-body .cm-editor {
-  color: var(--ui-text-highlighted);
+  color: var(--ui-text);
   font-size: 15px;
 }
 .md-body .cm-focused { outline: none; }
@@ -221,9 +221,11 @@ onBeforeUnmount(() => view?.destroy())
 .md-body .md-bullet::before { content: '•'; font-size: 1rem; }
 .md-body code, .md-body .cm-line.md-raw { background: var(--ui-bg-elevated); font: .9em/1.6 var(--font-mono); }
 .md-body code { padding: .08rem .25rem; border-radius: .25rem; }
+.md-body .cm-content { min-width: 0; }
 .md-body .cm-line.md-raw { padding-inline: .5rem; }
-.md-body .md-table { max-width: 100%; overflow-x: auto; cursor: text; }
-.md-body .md-table :is(td, th) { padding: .25rem .75rem; border: 1px solid var(--ui-border); text-align: start; }
+.md-body .md-table { max-width: 100%; min-width: 0; overflow-x: auto; cursor: text; }
+.md-body .md-table table { width: max-content; white-space: nowrap; }
+.md-body .md-table :is(td, th) { padding: .375rem .6875rem; border: 1px solid var(--ui-border); text-align: start; }
 @media (width < 760px) {
   .md-body .cm-editor { font-size: 16px; }
 }

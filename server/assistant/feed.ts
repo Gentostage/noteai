@@ -134,13 +134,16 @@ export async function summarizeStep(pool: Pool, messageId: string, step: ChatSte
   }
   if (name === 'findEntries') {
     const items = (result as EntryPage | undefined)?.items
-    if (items?.length && items.every(entry => entry.area === 'notes')) return { ok, label: 'Проверил заметки' }
+    if (items?.length && items.every(entry => entry.area === 'notes')) {
+      if (items.every(entry => entry.folder)) return { ok, label: 'Проверил папки' }
+      return { ok, label: items.some(entry => entry.folder) ? 'Проверил заметки и папки' : 'Проверил заметки' }
+    }
     if (items?.length && items.every(entry => entry.area === 'planner')) return { ok, label: 'Проверил ежедневник' }
   }
   if (name === 'readEntry') {
-    const area = (result as EntryDetail | undefined)?.entry?.area
-    if (area === 'notes') return { ok, label: 'Прочитал заметку' }
-    if (area === 'planner') return { ok, label: 'Прочитал запись в ежедневнике' }
+    const entry = (result as EntryDetail | undefined)?.entry
+    if (entry?.area === 'notes') return { ok, label: entry.folder ? 'Открыл папку' : 'Прочитал заметку' }
+    if (entry?.area === 'planner') return { ok, label: 'Прочитал запись в ежедневнике' }
   }
   const report = name === 'periodSummary' ? periodReport(result as PeriodSummary, timeZone) : undefined
   return { ok, label: labels[name] ?? 'Готово', ...(report?.length && { report }) }

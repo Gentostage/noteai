@@ -36,3 +36,62 @@ export function entryTokens(body: string) {
   })
   return tokens
 }
+
+const lineMarkup = new Set([
+  'HeaderMark', 'QuoteMark', 'ListMark', 'TaskMarker', 'EmphasisMark', 'StrikethroughMark',
+  'CodeMark', 'LinkTitle', 'LinkLabel', 'HTMLTag', 'HardBreak',
+])
+
+// Одна обратная ссылка на источник. Берём первую строку с контекстом
+// по сохранённым позициям, даже если раньше в тексте есть строка из одних ссылок.
+export function entryLinkExcerpt(body: string, positions: number[]) {
+  const text = body.replace(/\r\n?/g, '\n')
+  const tree = entryMarkdown.parse(text)
+  let end = -1
+  for (const at of positions) {
+    if (at < end) continue
+    const start = text.lastIndexOf('\n', at - 1) + 1
+    const newline = text.indexOf('\n', at)
+    end = newline < 0 ? text.length : newline
+    let cursor = start
+    let excerpt = ''
+    let hasContext = false
+    function appendPlain(until: number) {
+      const plain = text.slice(cursor, until)
+      excerpt += plain
+      if (plain.trim()) hasContext = true
+    }
+    tree.iterate({
+      from: start, to: end,
+      enter({ name, from, to, node }) {
+        if (from >= end || to <= start) return false
+        let replacement = ''
+        if (name === 'EntryLink') {
+          const token = entryToken(text.slice(from, to), from)
+          replacement = token.alias || token.title
+        }
+        else if (name === 'Escape') {
+          replacement = text.slice(from + 1, to)
+          hasContext = true
+        }
+        else if (name === 'TableDelimiter') replacement = ' '
+        else if (name === 'LinkMark') {
+          // Квадратные скобки без адреса или ссылки на определение могут быть обычным текстом.
+          const parent = node.parent
+          if (parent?.name !== 'Autolink' && !parent?.getChild('URL') && !parent?.getChild('LinkLabel')) return
+        }
+        else if (name === 'URL') {
+          if (node.parent?.name !== 'Link' && node.parent?.name !== 'Image') return
+        }
+        else if (!lineMarkup.has(name)) return
+        appendPlain(Math.max(from, start))
+        excerpt += replacement
+        cursor = Math.min(to, end)
+        return false
+      },
+    })
+    appendPlain(end)
+    if (hasContext) return excerpt.replace(/\s+/g, ' ').trim()
+  }
+  return ''
+}
