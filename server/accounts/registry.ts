@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../http/errors'
+import { logFailure } from '../log'
 import {
   accountConnection, checkNewDatabaseName, databaseLocations, ensureRegistryDatabase, migrateDatabase,
   newDatabaseCredentials, openPool, provisionDatabase, removeAccountFiles, removeDatabase,
@@ -104,7 +105,8 @@ export async function openRegistry(config: RegistryConfig, { recoverFiles = true
       finally { await target.end() }
       return 'ready'
     }
-    catch {
+    catch (error) {
+      logFailure('миграция базы аккаунта', error)
       return 'failed'
     }
   }

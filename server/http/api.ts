@@ -24,6 +24,7 @@ import { noteWriteSchema } from '../../shared/notes'
 import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import type { DataChange } from '../../shared/live'
 import { readJson } from './body'
+import { logFailure } from '../log'
 import { HttpError } from './errors'
 import { eventStreams } from './events'
 import { exportRoutes } from './export'
@@ -83,6 +84,7 @@ export function failure(event: H3Event, error: unknown) {
     setResponseStatus(event, errorStatus[error.code] ?? 400)
     return { error: { code: error.code, message: error.message, details: error.details } }
   }
+  logFailure(route(event).replace(/[\da-f]{8}-[\da-f-]{27}/gi, ':id'), error)
   setResponseStatus(event, 500)
   return { error: { code: 'INTERNAL', message: 'Не удалось обработать запрос.' } }
 }

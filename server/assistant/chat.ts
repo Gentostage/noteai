@@ -5,6 +5,7 @@ import type { z } from 'zod'
 import { filesFor } from '../files/storage'
 import { db } from '../db'
 import { beginRequest } from '../db/maintenance'
+import { logFailure } from '../log'
 import { chats, messageFiles, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { EngineError, parse } from '../engine/errors'
 import { ContextLimitError, ModelError, type ModelProvider, type ModelReply } from './provider'
@@ -162,6 +163,7 @@ export function createChat({
     catch (error) {
       // При остановке следующий процесс восстановит состояние из зафиксированных групп.
       if (shutdown.signal.aborted) return
+      if (!signal.aborted && !(error instanceof ModelError)) logFailure('ход чата', error)
       const reason = signal.aborted ? 'Истекло время обработки сообщения.'
         : error instanceof ModelError ? error.message : 'Не удалось обработать сообщение.'
       await finish(messageId, 'error', reason, undefined, new Date(), error instanceof ContextLimitError)
@@ -195,7 +197,7 @@ export function createChat({
     draining++
     queue = queue.then(drain, drain).finally(() => { draining-- })
     // Ошибки модели уже записаны в ленту. Здесь возможна недоступность самой БД.
-    void queue.catch(() => console.error('NoteAI: ошибка очереди сообщений. Проверьте подключение к БД.'))
+    void queue.catch(error => logFailure('очередь сообщений', error))
   }
 
   async function initialize() {

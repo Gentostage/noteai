@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { localAccess } from '../auth/local-access'
 import { hashPassword, passwordSchema, verifyPassword } from '../auth/password'
-import { browserCheck, type Peer } from '../auth/peer'
+import { browserCheck, clientNetwork, type Peer } from '../auth/peer'
 import { HttpError } from '../http/errors'
 import { accountName, type Account } from './model'
 
@@ -67,8 +67,9 @@ async function passwordAttempt(pool: Pool, event: H3Event, peer: Peer, name: str
   // Строгий предел действует для пары «имя и адрес». Иначе посторонний мог бы
   // держать вход закрытым, зная только имя. Общий предел имени сдерживает перебор с многих адресов.
   const byName = 'name:' + digest(name.toLowerCase())
-  const byPair = 'pair:' + digest(JSON.stringify([name.toLowerCase(), peer.address]))
-  const byAddress = 'ip:' + digest(peer.address)
+  const network = clientNetwork(peer.address)
+  const byPair = 'pair:' + digest(JSON.stringify([name.toLowerCase(), network]))
+  const byAddress = 'ip:' + digest(network)
   await countAttempt(pool, event, byAddress, 20)
   await countAttempt(pool, event, byPair, 5)
   await countAttempt(pool, event, byName, 100)

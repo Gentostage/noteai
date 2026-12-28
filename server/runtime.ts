@@ -5,6 +5,7 @@ import { openRegistry } from './accounts/registry'
 import { assertLocalAccessHost } from './auth/local-access'
 import { usersApi } from './http/accounts'
 import { route } from './http/api'
+import { logFailure } from './log'
 
 function createRuntime() {
   assertLocalAccessHost()
@@ -77,9 +78,10 @@ function createRuntime() {
         await connect()
         return
       }
-      catch {
+      catch (error) {
         if (shutdown.signal.aborted) return
         if (!logged) {
+          logFailure('запуск', error)
           console.error('NoteAI: проверьте реестр, права PostgreSQL, миграции и блокировку сервера. Повторяем запуск.')
           logged = true
         }

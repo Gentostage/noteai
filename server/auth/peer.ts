@@ -10,6 +10,18 @@ function normalize(address: string) {
   return isIP(clean) === 6 ? new URL('http://[' + clean + ']').hostname.slice(1, -1) : clean
 }
 
+// В IPv6 одно подключение обычно получает сеть /64 и может менять адрес на каждый запрос.
+export function clientNetwork(address: string) {
+  if (isIP(address) !== 6) return address
+  const [head = '', tail] = address.split('::')
+  const groups = head.split(':').filter(Boolean)
+  if (tail !== undefined) {
+    const rest = tail.split(':').filter(Boolean)
+    groups.push(...Array<string>(Math.max(0, 8 - groups.length - rest.length)).fill('0'), ...rest)
+  }
+  return groups.slice(0, 4).join(':') + '::/64'
+}
+
 // В Docker адрес Caddy может измениться при перезапуске. Разрешаем только
 // точный адрес узла, заданного оператором, ни один заголовок его не определяет.
 export function peerResolver(proxy?: string) {

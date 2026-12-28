@@ -8,6 +8,7 @@ import { clearExpiredEntries } from '../engine/entry-life'
 import { indexLegacyLinks } from '../engine/entry-links'
 import { createApi } from '../http/api'
 import { HttpError } from '../http/errors'
+import { logFailure } from '../log'
 import { availableBackups } from '../restore/backups'
 import { openPool } from './databases'
 import { accountFiles, type Account } from './model'
@@ -76,7 +77,10 @@ function openInstance(registry: Registry, user: Account, options: ServerOptions,
   const { id, time_zone: timeZone } = user
   const access = requestAccess(registry.pool, id, options)
   const common = { requestAccess: access, proxyUrl: options.proxyUrl }
-  const provider = options.provider?.(id) ?? openAIProvider({ ...common, model: options.model, effort: options.effort })
+  const provider = options.provider?.(id) ?? openAIProvider({
+    ...common, model: options.model, effort: options.effort,
+    onHttpError: status => console.warn('NoteAI', { place: 'ответ модели', status }),
+  })
   const transcriber = options.transcriber?.(id) ?? openAITranscriber({ ...common, model: options.transcriptionModel })
   const pool = boundPool(registry, user, poolSize)
   const chat = createChat({ pool, provider, timeZone, currency: options.currency, runTurnSlot })
@@ -168,7 +172,8 @@ export function userInstances(registry: Registry, options: ServerOptions) {
       servers.set(user.id, server)
     }
     try { await server.ready }
-    catch {
+    catch (error) {
+      if (!ending) logFailure('открытие базы аккаунта', error)
       if (!ending && !server.closing()) retry.add(user.id)
       await retire(server, false)
       throw busy()
@@ -218,9 +223,9 @@ export function userInstances(registry: Registry, options: ServerOptions) {
     for (const user of rows) {
       if (ending) return
       try { await checkUser(user, initial) }
-      catch {
+      catch (error) {
         if (initial) retry.add(user.id)
-        console.error('NoteAI: проверку пользовательской базы повторим позже.')
+        if (!ending) logFailure('проверка базы аккаунта', error)
       }
     }
     await registry.pool.query(`delete from sessions where expires_at <= now();
