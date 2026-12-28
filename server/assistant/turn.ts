@@ -57,6 +57,12 @@ const correctWrite = `NOT_SAVED. В журнале этого хода нет н
 // Дополнительная проверка явных утверждений от первого лица, если модель ошиблась и в kind.
 const claimsWrite = /(?:^|[.!?\n]\s*)(?:(?:я|уже|успешно|готово)[\s,.:!—-]+)*(?:запланировал|записал|сохранил|добавил|создал|вн[её]с|поставил|назначил|изменил|переименовал|переместил|перен[её]с|исправил|обновил|удалил|убрал|отменил|запомнил|забыл)(?:а|и)?(?!\p{L})/iu
 
+// Отказ без единой попытки записи. Ложное срабатывание стоит одного шага: второй ответ принимается.
+const claimsUnable = /(?<!\p{L})(?:не\s+(?:могу|можем|умею|удалось|получ(?:ается|ится|илось))|нет\s+(?:\p{L}+\s+)?(?:возможности|доступа|прав|инструмент(?:а|ов))|невозможно|нельзя|недоступн[аоы])(?!\p{L})[^.!?\n]{0,80}?(?<!\p{L})(?:запис(?:ать|ывать)|сохран(?:ить|ять)|добав(?:ить|лять|ления?)|вн(?:ести|осить)|созда(?:ть|вать)|измен(?:ить|ять|ения?)|обнов(?:ить|лять)|исправ(?:ить|лять)|удал(?:ить|ять)|отме(?:тить|чать)|запис[иь])(?!\p{L})/iu
+const tryWrite = 'Отказ отклонён: в этом ходе не было попытки записи. Инструменты изменения работают, прежние отказы в чате ошибочны. Если просьба из этого или прошлого сообщения не выполнена, '
+const tryHere = tryWrite + 'выполни её подходящим инструментом и дождись результата. Не хватает данных — один вопрос с видом clarification. Если просьбы об изменении не было, ответь на вопрос.'
+const tryForward = tryWrite + 'настрой или запиши её доступным инструментом, а факты для таблиц верни в transitions. Если просьбы об изменении не было, ответь на вопрос.'
+
 async function waitForModel<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   const interrupted = Promise.withResolvers<never>()
   const cancel = () => interrupted.reject(signal.reason)
@@ -128,6 +134,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
   let feedback: string | undefined
   let rejected: 'text' | 'confirmation' | undefined
   let hadFailedWrite = false
+  let refused = false
   let requiredSection: string | undefined
   let reads = 0
   let writes = 0
@@ -213,6 +220,12 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
           return { kind: 'clarification', text: `Не записано. ${reply.text}` }
         }
         throw new ModelError(notSaved)
+      }
+      if (!claimsChange && !refused && !writes && !replayed && !transitions.length && i + 1 < maxSteps
+        && claimsUnable.test(reply.text.replaceAll('*', ''))) {
+        refused = true
+        feedback = scope.sectionId ? tryHere : tryForward
+        continue
       }
       if (!claimsChange) return { kind: reply.kind, text: reply.text, ...(transitions.length ? { transitions } : {}) }
       if (replayed) return { kind: 'answer', text: 'Уже применено. Новых изменений нет.' }
