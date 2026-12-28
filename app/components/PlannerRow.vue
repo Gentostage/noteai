@@ -12,6 +12,7 @@ const props = defineProps<{
   tree?: boolean
 }>()
 const emit = defineEmits<{ open: [id: string], changed: [], toggle: [] }>()
+const { vChatRow, vChatNumber } = useChatHighlights()
 const { send, pending } = useEntryAction(() => emit('changed'))
 const marked = shallowRef<{ version: number, done: boolean }>()
 const done = computed(() => marked.value && marked.value.version >= props.entry.version ? marked.value.done : props.entry.done)
@@ -33,7 +34,7 @@ const period = computed(() => calendarPeriod(props.entry, calendarTime(props.tim
 </script>
 
 <template>
-  <div class="flex min-h-11 items-center gap-1 border-b border-default" data-testid="planner-row">
+  <div v-chat-row="entry" class="flex min-h-11 items-center gap-1 border-b border-default" data-testid="planner-row">
     <TaskCheck
       v-if="done !== null" :model-value="done" :locked="pending"
       :aria-label="'Выполнено, ' + title" class="-ms-3"
@@ -49,7 +50,11 @@ const period = computed(() => calendarPeriod(props.entry, calendarTime(props.tim
       </span>
       <span v-if="period || entry.taskCount" class="max-w-[40%] shrink-0 text-end text-[13px] text-muted tabular-nums">
         <span v-if="period">{{ period }}</span>
-        <span v-if="entry.taskCount" class="block">{{ entry.doneCount }} из {{ entry.taskCount }}</span>
+        <span
+          v-if="entry.taskCount"
+          v-chat-number="{ snapshot: entry, value: `${entry.doneCount}/${entry.taskCount}`, target: 'planner' }"
+          class="block"
+        >{{ entry.doneCount }} из {{ entry.taskCount }}</span>
       </span>
     </button>
     <UButton

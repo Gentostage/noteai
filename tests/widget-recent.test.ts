@@ -57,7 +57,7 @@ it('показывает факты без отметок в автоматич�
   expect(automatic.automatic).toBe(true)
   expect(automatic.sources.data).toMatchObject({ timeline: 'current', excludeMarkers: true })
   expect(automatic.data.data?.rows.map(row => row.id)).toEqual([r.today, r.middle, r.hidden, r.older])
-  expect((await home())?.latest).toEqual({ date: '2030-04-05', text: 'Замер у ворот' })
+  expect((await home())?.latest).toEqual({ id: r.today, version: 1, date: '2030-04-05', text: 'Замер у ворот' })
 
   const savedQuery = querySchema.parse({
     ...query, filters: [{ field: { fieldId: r.visible }, op: 'eq', value: true }], excludeMarked: false,

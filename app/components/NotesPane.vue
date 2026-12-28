@@ -27,6 +27,14 @@ const emit = defineEmits<{
 }>()
 const screenName = computed(() => props.profile ? 'Профиль' : 'Память')
 const mode = useColorMode()
+const profileSwitchUi = {
+  root: 'min-h-11 items-center justify-between gap-3 py-1',
+  container: 'order-2 h-11',
+  wrapper: 'order-1 ms-0',
+  label: 'text-[15px] font-normal text-default',
+  description: 'text-[13px] leading-5 text-muted',
+  base: 'relative isolate size-11 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
+}
 const exportUrl = useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/export/'
 const resourceUrl = useAccountResourceUrl()
 const preparing = ref(false)
@@ -404,27 +412,17 @@ async function undoEdit() {
             <USwitch
               label="Уведомления на компьютере" size="lg" :description="notifications.description"
               :model-value="notifications.enabled" :disabled="!notifications.available || notifications.requesting"
-              :ui="{
-                root: 'min-h-11 items-center justify-between gap-3 py-1',
-                container: 'order-2 h-11',
-                wrapper: 'order-1 ms-0',
-                label: 'text-[15px] font-normal text-default',
-                description: 'text-[13px] leading-5 text-muted',
-                base: 'relative isolate size-11 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
-              }"
+              :ui="profileSwitchUi"
               @update:model-value="notifications.toggle($event === true)"
             />
             <UButton
               variant="ghost" color="neutral" aria-label="Журнал" class="setting"
               @click="emit('journal', $event.currentTarget as HTMLElement)"
             >Журнал изменений</UButton>
-            <UButton
-              variant="ghost" color="neutral" class="setting justify-between"
-              :aria-pressed="mode.value === 'dark'" @click="mode.preference = mode.value === 'dark' ? 'light' : 'dark'"
-            >
-              Тёмная тема
-              <UIcon :name="mode.value === 'dark' ? 'i-lucide-square-check' : 'i-lucide-square'" class="size-5 text-muted" />
-            </UButton>
+            <USwitch
+              label="Тёмная тема" size="lg" :model-value="mode.value === 'dark'" :ui="profileSwitchUi"
+              @update:model-value="mode.preference = $event ? 'dark' : 'light'"
+            />
             <RestoreArchive :revision="revision" :exporting="preparing">
               <UButton
                 type="button" variant="link" class="shrink-0 px-2"

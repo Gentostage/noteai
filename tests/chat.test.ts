@@ -156,7 +156,10 @@ it('при перезапуске отмечает только прерванн
 it('отсутствие ключа отражается в сообщении, сервис продолжает работать', async () => {
   const chat = connect(openAIProvider({ apiKey: '' }))
   const message = await send(chat, 'привет')
-  expect(await reply(chat, message.id)).toMatchObject({ status: 'error', text: expect.stringContaining('OPENAI_API_KEY') })
+  const failed = await reply(chat, message.id)
+  expect(failed).toMatchObject({ status: 'error', text: expect.stringContaining('OPENAI_API_KEY') })
+  expect(failed.text).not.toContain('Изменений нет.')
+  expect((await chat.list()).items.find(m => m.id === failed.id)?.outcome?.label).toBe('Ничего не изменено')
 })
 
 it('останавливает неотвечающего провайдера и ограничивает повторные ошибки команд', async () => {

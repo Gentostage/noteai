@@ -11,6 +11,7 @@ const props = defineProps<{
   locked: boolean
 }>()
 const emit = defineEmits<{ open: [id: string], mark: [entry: EntryPreview] }>()
+const { vChatRow, vChatNumber } = useChatHighlights()
 const title = computed(() => entryTitle(props.entry))
 
 function open(event: MouseEvent) {
@@ -20,7 +21,7 @@ function open(event: MouseEvent) {
 </script>
 
 <template>
-  <li class="flex min-w-0 items-start" :class="{ 'ms-6': nested, 'w-fit rounded-lg bg-primary/10': accent }">
+  <li v-chat-row="entry" class="flex min-w-0 items-start" :class="{ 'ms-6': nested, 'w-fit rounded-lg bg-primary/10': accent }">
     <UCheckbox
       v-if="entry.done !== null" :aria-label="title" :model-value="entry.done"
       :aria-disabled="pending || locked" :aria-busy="pending"
@@ -41,7 +42,11 @@ function open(event: MouseEvent) {
       </span>
       <span v-if="when || entry.taskCount" class="max-w-[46%] flex-none text-end text-xs text-muted tabular-nums">
         <span v-if="when" class="block">{{ when }}</span>
-        <span v-if="entry.taskCount" class="block"><span class="sr-only">Выполнено подзаписей </span>{{ entry.doneCount }} из {{ entry.taskCount }}</span>
+        <span
+          v-if="entry.taskCount"
+          v-chat-number="{ snapshot: entry, value: `${entry.doneCount}/${entry.taskCount}`, target: 'planner' }"
+          class="block"
+        ><span class="sr-only">Выполнено подзаписей </span>{{ entry.doneCount }} из {{ entry.taskCount }}</span>
       </span>
     </button>
   </li>

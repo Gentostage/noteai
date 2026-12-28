@@ -284,7 +284,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           const input = await readJson(event)
           await checkWriteQuota(pool)
           if (!chat.isReady()) throw new HttpError(503, 'BUSY', 'Очередь сообщений временно недоступна.')
-          const message = await chat.send(input)
+          const message = await chat.send(input, windowId)
           setResponseStatus(event, message.status === 'processing' ? 202 : 200)
           return message
         }

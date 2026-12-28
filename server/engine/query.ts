@@ -14,7 +14,7 @@ import { eventCatalog } from './obligation-query'
 import { calculateColumns, planSelection, validateFormula } from './query/arithmetic'
 import { computedQuery, queryFieldIds, type RowQuery } from './query/computed'
 import { compileFilter, filtersBySign, groupField, queryCalendar } from './query/filters'
-import { afterBaseline, movementJoin, refreshBoundary, timeSelection, type QueryCalendar } from './query/events'
+import { afterBaseline, atSeriesEnds, movementJoin, refreshBoundary, timeSelection, type QueryCalendar } from './query/events'
 import { formatDate, referenceLabel } from './query/labels'
 import { compileSinceLast } from './query/since-last'
 import { baseAlias, loadComputedSources, QuerySource, type ComputedSources, type SourceField } from './query/source'
@@ -355,7 +355,7 @@ async function prepareRows(
   tableFilter?: TableFilter, catalog?: CatalogLookup,
 ) {
   const grouped = validateShape(query)
-  const metadata = computed ?? calendar.page?.tables
+  const metadata = computed ?? calendar.page?.tables ?? calendar.series?.tables
   const collection = catalog?.collection(query.collectionId) ?? metadata?.get(query.collectionId)?.meta ?? await getCollection(tx, query.collectionId)
   const activePeriod = collection.event?.dateFieldId && (tableFilter?.from || tableFilter?.to)
   const activeTableFilter = tableFilter?.text || activePeriod ? tableFilter : undefined
@@ -405,7 +405,7 @@ async function prepareRows(
     }
   }
   const period = query.sinceLast
-    ? await compileSinceLast(tx, source, collection.id, query.sinceLast, !!computed, timing?.markerFilter, unit, catalog?.historical)
+    ? await compileSinceLast(tx, source, collection.id, query.sinceLast, !!computed, timing, unit, catalog?.historical)
     : undefined
   const filters = [sql`${baseAlias}.deleted = FALSE`]
   if (timing?.filter) filters.push(timing.filter)
@@ -424,7 +424,7 @@ async function prepareRows(
     filters.push(sql`${aggregates[0]!.value} IS NOT NULL`)
   }
   if (query.recordIds) filters.push(sql`${baseAlias}.id = ANY(${sql.param(query.recordIds)}::uuid[])`)
-  if (period) filters.push(period.predicate)
+  if (period && !timing?.samples) filters.push(period.predicate())
   let signedAmounts = false
   for (const condition of query.filters) {
     const field = await source.resolve(condition.field)
@@ -451,6 +451,11 @@ async function prepareRows(
     sql`${baseAlias}.id AS record_id`, ...recordColumns, ...[...dimensions, ...aggregates].flatMap(project),
     ...(totals?.columns ?? []),
   ]
+  const samples = timing?.samples?.map(({ row }, i) => {
+    const key = sql.identifier('sample_' + i)
+    sourceColumns.push(sql`(${row}${period ? sql` AND ${period.predicate(i)}` : sql``}) AS ${key}`)
+    return key
+  })
   const compareUnits = grouped && movement.measures
   if (compareUnits) sourceColumns.push(sql`sides.unit AS measure_unit`)
   const groupKeys = dimensions.flatMap(projectionNames)
@@ -488,7 +493,15 @@ async function prepareRows(
     resultTable = 'aggregate_rows'
   }
   else if (grouped) {
-    const aggregatedValues = [...groupKeys, ...aggregates.map(aggregateValue).flatMap(project)]
+    const metrics = aggregates.map(aggregateValue)
+    if (samples) {
+      // В своде одна мера. FILTER оставляет способ её расчёта тем же, что у текущего числа.
+      const metric = metrics[0]!
+      const values = samples.map(key => sql`${metric.value!} FILTER (WHERE ${key})`)
+      metric.value = sql`unnest(ARRAY[${sql.join(values, sql`, `)}])`
+    }
+    const aggregatedValues = [...groupKeys, ...metrics.flatMap(project)]
+    if (samples) aggregatedValues.push(sql`generate_series(1, ${samples.length}::int) AS point`)
     statements.push(sql`aggregate_rows AS (
       SELECT ${sql.join(aggregatedValues, sql`, `)}
       FROM source_rows
@@ -567,32 +580,37 @@ export async function validateComputedField(
 }
 
 async function computedValues(tx: Tx, calendar: Calendar, query: RowQuery, sources: ComputedSources) {
-  const { statements, resultTable, dimensions, aggregates, unitGuard } = await prepareRows(tx, query, calendar, sources)
+  const { statements, resultTable, dimensions, aggregates, unitGuard, timing } = await prepareRows(tx, query, calendar, sources)
   const owner = sql.identifier(valueName(dimensions[0]!.index))
   const metric = aggregates[0]!
   const key = valueName(metric.index)
   const order = metric.currency ? sql`ORDER BY result.${sql.identifier(currencyName(metric.index))}` : sql``
   // Страница уже ограничена списком владельцев. LIMIT здесь мог бы потерять часть валют.
-  const { rows } = await tx.execute<{ owner: string } & Record<string, CellValue>>(sql`
+  const statement = sql`
     WITH ${sql.join(statements, sql`, `)}
-    SELECT result.${owner} AS owner, ${formatValue(metric)} ${unitGuard ? sql`, ${unitGuard} AS incompatible` : sql``}
+    SELECT ${timing?.samples ? sql`result.point,` : sql``} result.${owner} AS owner, ${formatValue(metric)} ${unitGuard ? sql`, ${unitGuard} AS incompatible` : sql``}
     FROM ${sql.identifier(resultTable)} AS result ${order}
-  `)
-  if (rows[0]?.incompatible) incompatibleUnits()
+  `
+  const { rows } = await tx.execute<{ owner: string, point?: number } & Record<string, CellValue>>(
+    timing?.samples ? statement : atSeriesEnds(statement, calendar))
+  if (rows.some(row => row.incompatible)) incompatibleUnits()
   const values = new Map<string, CellValue>()
   for (const row of rows) {
+    const ownerKey = row.point ? row.owner + '/' + row.point : row.owner
     const value = row[key]
     if (value == null) {
-      if (!values.has(row.owner)) values.set(row.owner, null)
+      // У отфильтрованных строк ещё не было события. Для отметки это нулевое изменение.
+      if (timing?.samples && query.baseline) continue
+      if (!values.has(ownerKey)) values.set(ownerKey, null)
       continue
     }
-    const previous = values.get(row.owner)
+    const previous = values.get(ownerKey)
     if (previous && metric.currency) {
       const amounts = Array.isArray(previous) ? previous : [previous as Money]
       amounts.push(value as Money)
-      values.set(row.owner, amounts)
+      values.set(ownerKey, amounts)
     }
-    else values.set(row.owner, value)
+    else values.set(ownerKey, value)
   }
   return values
 }
@@ -629,14 +647,14 @@ async function fillRollups(tx: Tx, calendar: Calendar, projections: Projection[]
     queries.push({ query, keys, empty: definition.aggregate === 'count' ? '0' : null })
   }
   if (!queries.length) return
-  const sources = calendar.page?.tables ?? await loadComputedSources(tx, fieldIds)
+  const sources = calendar.page?.tables ?? calendar.series?.tables ?? await loadComputedSources(tx, fieldIds)
   for (const { query, keys, empty } of queries) {
     const values = await computedValues(tx, calendar, query, sources)
-    for (const row of page) {
+    for (const [i, row] of page.entries()) {
       for (const key of keys) {
         const owner = row[key]
         if (typeof owner !== 'string') continue
-        const value = values.get(owner)
+        const value = values.get(calendar.series ? owner + '/' + (i % calendar.series.ends.length + 1) : owner)
         const zeroInput = zeroInputs.get(key)
         row[key] = value === undefined && zeroInput !== undefined ? zeroLike(row[zeroInput]) : value ?? empty
       }
@@ -699,21 +717,35 @@ export async function prepareQuery(
   const pageSource = sql`FROM ${sql.identifier(resultTable)} AS result ${orderBy}
     LIMIT ${query.limit} OFFSET ${query.offset ?? 0}`
   // Проверка валют и итог доступны, даже если на выбранной странице нет строк.
-  const statement = guard
+  const selectPage = guard
     ? sql`${select} FROM ${guard.cte} AS guard
         LEFT JOIN LATERAL (SELECT TRUE AS present, result.* ${pageSource}) AS result ON ${guard.on} ${orderBy}`
     : sql`${select} ${pageSource}`
 
   async function finish(rows: ResultRow[]): Promise<QueryResult> {
-    if (rows[0]?.incompatible) incompatibleUnits()
-    if (rows[0]?.mixed) {
+    if (rows.some(row => row.incompatible)) incompatibleUnits()
+    if (rows.some(row => row.mixed)) {
       throw new EngineError('MIXED_CURRENCIES', 'В агрегате или отношении смешаны разные валюты')
     }
-    const page = rows.filter(row => row.present)
+    const selectedRows = rows.filter(row => row.present)
+    // Для формулы повторяем только выбранных владельцев в памяти. Сами
+    // своды запрашиваются одним пакетом по всем владельцам и границам.
+    const series = !grouped && calendar.series
+    const page = series ? selectedRows.flatMap(row => series.ends.map(() => row)) : selectedRows
     const values = page.map(row => projections.map(({ index, ambiguous }): CellValue =>
       ambiguous && row['multiple_' + index] ? { error: 'MULTIPLE_RECORDS' } : row[valueName(index)] ?? null))
     await fillRollups(tx, calendar, projections, values, prepared.zeroInputs)
     await calculateColumns(tx, prepared.steps, values)
+    if (series) {
+      for (const { at } of prepared.steps) {
+        if (at === undefined) continue
+        // На объекте хранится только последняя отметка. Раньше неё
+        // неизвестен весь результат, даже если у формулы есть firstOf.
+        for (const [i, row] of values.entries()) {
+          if (Date.parse(String(row[at])) > Date.parse(series.ends[i % series.ends.length]!)) row.fill(null)
+        }
+      }
+    }
     return {
       ...(!grouped && prepared.timing ? { plannedIds: page.filter(row => row.record_planned).map(row => row.record_id!) } : {}),
       ...(rows[0]?.totals ? { totals: rows[0].totals } : {}),
@@ -724,7 +756,7 @@ export async function prepareQuery(
       }),
     }
   }
-  return { statement, finish }
+  return { statement: grouped ? atSeriesEnds(selectPage, calendar) : selectPage, finish }
 }
 
 export async function validateQueryColumns(tx: Tx, query: Query, calendar: Calendar, catalog: CatalogLookup, labelOnly?: Set<string>) {

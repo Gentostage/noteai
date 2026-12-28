@@ -87,5 +87,5 @@ export type ChatEvent =
   | { type: 'text', chatId: string, messageId: string, offset: number, delta: string }
   | { type: 'step', chatId: string, messageId: string, index: number, step: StepSummary }
   | { type: 'done', chatId: string, messageId: string, status: 'done' | 'error', text: string }
-  | { type: 'data_changed', chatId?: string, messageId?: string, windowId?: string, change: DataChange }
+  | { type: 'data_changed', chatId?: string, messageId?: string, clientId?: string, windowId?: string, change: DataChange }
   | { type: 'accepted', chatId: string, messageId: string }

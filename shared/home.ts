@@ -7,7 +7,7 @@ import type { WidgetView } from './widgets'
 export type HomeSection = {
   id: string
   goals?: GoalView[]
-  latest?: { date: string, text: string }
+  latest?: { id: string, version: number, date: string, text: string }
   items: WidgetView[]
 }
 

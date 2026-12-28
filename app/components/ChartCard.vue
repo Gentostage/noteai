@@ -20,10 +20,12 @@ const props = defineProps<{
   measureKey?: string
 }>()
 const colorMode = useColorMode()
+const { vChatNumber } = useChatHighlights()
 use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 const tableOverride = ref<boolean>()
 const plotElement = useTemplateRef<HTMLDivElement>('plot')
+const mobileWidth = ref<number>()
 const rows = computed(() => props.result?.rows ?? [])
 const columns = computed(() => chartColumns(props.query, props.catalog, props.result?.columns ?? []))
 const tableColumns = computed<TableColumn<QueryResult['rows'][number]>[]>(() => {
@@ -47,6 +49,7 @@ const options = computed(() => {
     timeZone: props.timeZone,
     dark: colorMode.value === 'dark',
     sparkColor: props.sparkColor, measureKey: props.measureKey,
+    mobileWidth: props.sparkColor ? undefined : mobileWidth.value,
   })
 })
 const canShowGraph = computed(() => options.value !== undefined || numberText.value !== undefined)
@@ -58,13 +61,21 @@ defineExpose({ toggleLabel, toggleTable })
 watch(plotElement, (element, _, onCleanup) => {
   if (!element) return
   const plot = init(element)
-  const observer = new ResizeObserver(() => plot.resize())
+  const mobile = window.matchMedia('(max-width: 820px)')
+  const updateWidth = () => { mobileWidth.value = mobile.matches ? element.clientWidth : undefined }
+  updateWidth()
+  mobile.addEventListener('change', updateWidth)
+  const observer = new ResizeObserver(() => {
+    updateWidth()
+    plot.resize()
+  })
   observer.observe(element)
   const stop = watch(options, (value) => {
     if (value) plot.setOption(value, { notMerge: true })
   }, { immediate: true, flush: 'post' })
   onCleanup(() => {
     stop()
+    mobile.removeEventListener('change', updateWidth)
     observer.disconnect()
     plot.dispose()
   })
@@ -83,7 +94,11 @@ watch(plotElement, (element, _, onCleanup) => {
       :ui="{ td: 'text-default' }"
       class="pointer-events-auto max-h-80 w-full overflow-auto"
     />
-    <div v-else-if="numberText !== undefined" class="flex flex-wrap gap-x-3 gap-y-1 pt-2 pb-3 text-3xl font-medium tabular-nums">
+    <div
+      v-else-if="numberText !== undefined"
+      v-chat-number="result && { snapshot: result, value: numberText, target: 'widgets' }"
+      class="flex flex-wrap gap-x-3 gap-y-1 pt-2 pb-3 text-3xl font-medium tabular-nums"
+    >
       <FormattedValue v-for="value in numberText.split(' · ')" :key="value" :value="value" fit />
     </div>
     <p v-else-if="showTable" class="widget-muted py-2 text-sm">Нет данных для графика</p>

@@ -1,19 +1,7 @@
 import { formatCell } from '#shared/format'
-import type { CellValue, QueryColumn } from '#shared/model'
-import type { WidgetBlock, WidgetCommand, WidgetView } from '#shared/widgets'
+import { widgetCell, type WidgetBlock, type WidgetCell, type WidgetCommand, type WidgetView } from '#shared/widgets'
 
 export type ManualWidgetCommand = Extract<WidgetCommand, { op: 'pin' | 'resize' | 'move' | 'remove' }>
-
-type WidgetCell = { value: CellValue | undefined, column: QueryColumn }
-
-export function widgetCell(widget: WidgetView, slot: string): WidgetCell | undefined {
-  const binding = widget.bindings[slot]
-  const result = widget.data[slot]
-  const column = binding?.kind === 'query' && binding.key
-    ? result?.columns.find(column => column.key === binding.key)
-    : result?.columns[0]
-  if (column) return { value: result?.rows[0]?.[column.key], column }
-}
 
 export function widgetValueParts(cell: WidgetCell | undefined, timeZone: string) {
   if (!cell) return ['—']

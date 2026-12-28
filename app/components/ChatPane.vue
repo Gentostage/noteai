@@ -9,6 +9,8 @@ const props = defineProps<{
   connected: boolean
   collapsed: boolean
   canCollapse: boolean
+  mobile: boolean
+  animateSlide: boolean
   blockedReason?: string
   home?: boolean
   memory?: boolean
@@ -33,8 +35,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   reveal: [focus?: boolean], collapse: [], history: [opener: HTMLElement], create: [],
   openTransition: [target: ChatTransition & { name: string, chatId?: string }],
+  slideFinished: [],
 }>()
 const draft = defineModel<string>('draft', { required: true })
+const pane = useTemplateRef('pane')
 const composer = useTemplateRef('composer')
 const composerBox = useTemplateRef('composerBox')
 const list = useTemplateRef('list')
@@ -112,7 +116,7 @@ const context = computed(() => {
 function readScroll(event: Event) {
   const box = list.value
   const state = props.state
-  if (state && box && event.currentTarget === box && box.clientHeight && !state.loadingMore) {
+  if (state && box && event.currentTarget === box && box.clientHeight && !state.loadingMore && !props.collapsed) {
     state.scrollTop = box.scrollTop
     state.follow = box.scrollHeight - box.clientHeight - box.scrollTop < 65
   }
@@ -133,7 +137,7 @@ watch(list, (box, _previous, onCleanup) => {
   if (!box) return
   const observer = new ResizeObserver(() => {
     const state = props.state
-    if (state?.follow && !state.loadingMore && !anchors.has(state.key)) toBottom()
+    if (state?.follow && !state.loadingMore && !anchors.has(state.key) && !props.collapsed) toBottom()
   })
   observer.observe(box)
   onCleanup(() => observer.disconnect())
@@ -147,7 +151,7 @@ function messageOffset(box: HTMLElement, id: string) {
 function restoreScroll() {
   const state = props.state
   const box = list.value
-  if (!state || !box || !box.clientHeight) return
+  if (!state || !box || !box.clientHeight || props.collapsed) return
   const anchor = anchors.get(state.key)
   if (anchor && !state.loadingMore) {
     anchors.delete(state.key)
@@ -192,13 +196,20 @@ async function suggest(text: string) {
 }
 
 function focusHeading() { heading.value?.focus() }
+function focusComposer() {
+  const textarea = composer.value?.textareaRef
+  if (!textarea || textarea.disabled) return false
+  pane.value?.removeAttribute('inert')
+  textarea.focus({ preventScroll: true })
+  return document.activeElement === textarea
+}
 function focusOpen() {
   composerBox.value?.focus({ preventScroll: true })
 }
 function revealFromComposer(event: FocusEvent) {
   if (compact.value && event.target instanceof HTMLTextAreaElement) emit('reveal')
 }
-defineExpose({ suggest, focusHeading, focusOpen })
+defineExpose({ suggest, focusHeading, focusComposer, focusOpen })
 
 function submit() {
   const state = props.state
@@ -288,87 +299,91 @@ function startVoice() {
 
 <template>
   <section
-    class="relative min-h-0 min-w-0 flex-col bg-default" aria-label="Чат с NoteAI" data-testid="chat-pane"
+    ref="pane" class="chat-pane relative min-h-0 min-w-0 flex-col bg-default" aria-label="Чат с NoteAI" data-testid="chat-pane"
     @paste="pastePhotos" @dragover="dragPhotos" @drop="dropPhotos"
   >
-    <header v-if="!collapsed" class="chat-header flex w-full shrink-0 items-start gap-0">
-      <div class="min-w-0 flex-1 pt-1">
-        <h2
-          ref="heading" tabindex="-1" class="truncate text-[15px] leading-[1.4] font-semibold text-highlighted outline-none"
-          data-testid="chat-title" :title="title"
-        >
-          {{ title }}
-        </h2>
-        <p v-if="context" data-testid="chat-context" class="mt-0.5 text-[12.5px] leading-5 text-muted">
-          {{ context }}
-        </p>
-        <span data-testid="connection-status" role="status" class="text-[13px] text-muted" :class="{ 'sr-only': connected }">
-          {{ connected ? 'На связи' : 'Нет связи' }}
-        </span>
-      </div>
-      <UButton
-        type="button" color="neutral" variant="ghost" icon="i-lucide-history"
-        aria-label="Прошлые чаты" title="Прошлые чаты" @click="emit('history', $event.currentTarget as HTMLElement)"
-      />
-      <UButton
-        type="button" color="neutral" variant="ghost" icon="i-lucide-plus"
-        aria-label="Новый чат" title="Новый чат" @click="emit('create')"
-      />
-      <UButton
-        type="button" color="neutral" variant="ghost" icon="i-lucide-message-square"
-        :aria-label="canCollapse ? 'К данным раздела' : 'Закрыть'" title="Свернуть чат" @click="emit('collapse')"
-      />
-    </header>
-
-    <div
-      v-show="!collapsed" :key="state?.key" ref="list" data-testid="chat-messages"
-      class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
-      :class="{ 'fade-top': state && state.scrollTop > 1 }" @scroll.passive="readScroll"
-    >
-      <div class="mx-auto flex min-h-full w-full flex-col px-[18px]">
-        <UAlert
-          v-if="areaError && !state" color="error" variant="soft" :description="areaError"
-          :actions="[{ label: 'Повторить', onClick: refreshArea }]"
-        />
-        <UAlert
-          v-if="state?.loadError" color="error" variant="soft" :description="state.loadError"
-          :actions="[{ label: 'Повторить', onClick: refreshFeed }]"
-        />
-        <div v-if="(!state && !areaError) || (state && !state.loaded && !state.loadError)" class="grid flex-1 place-content-center">
-          <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-muted" aria-label="Загрузка" />
-        </div>
-        <div v-if="state && (state.items.length || state.pending || state.before !== null)" class="mt-auto space-y-3.5 py-2">
-          <div v-if="state.before !== null" class="text-center">
-            <UButton color="neutral" variant="link" class="text-muted" :loading="state.loadingMore" @click="earlier">
-              Показать предыдущие
-            </UButton>
-          </div>
-          <ChatBubble
-            v-for="item in state.items" :key="item.id" :message="item" :retry-disabled="!!blockedReason || !!state.pending || state.sending"
-            :last-changed="lastChanged?.id === item.id" :confirm-proposal="confirmProposalForChat"
-            :rule-section-name="sectionNames.get(item.ruleSuggestion?.sectionId ?? '')" :deciding-rule="ruleDecisions.has(item.id)"
-            :deciding-photo="photoDecisions.has(item.photoPlan?.id ?? '')" @decide-photo="decidePhotoForChat"
-            @decide-rule="decideRuleForChat(item.id, $event)"
-            @undone="refreshFeed" @retry="retry(item)" @open-transition="emit('openTransition', $event)"
-          />
-          <div v-if="state.pending" class="ms-auto grid max-w-[89%] justify-items-end gap-1.5">
-            <ChatPhotos v-if="state.pending.photos?.length" :photos="state.pending.photos" />
-            <p v-if="state.pending.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap text-muted">
-              {{ state.pending.text }}
+    <Transition name="chat-slide" :css="animateSlide" @after-leave="emit('slideFinished')">
+      <div v-show="!collapsed" :inert="collapsed" class="flex min-h-0 flex-1 flex-col bg-default">
+        <header class="chat-header flex w-full shrink-0 items-start gap-0">
+          <div class="min-w-0 flex-1 pt-1">
+            <h2
+              ref="heading" tabindex="-1" class="truncate text-[15px] leading-[1.4] font-semibold text-highlighted outline-none"
+              data-testid="chat-title" :title="title"
+            >
+              {{ title }}
+            </h2>
+            <p v-if="context" data-testid="chat-context" class="mt-0.5 text-[12.5px] leading-5 text-muted">
+              {{ context }}
             </p>
+            <span data-testid="connection-status" role="status" class="text-[13px] text-muted" :class="{ 'sr-only': connected }">
+              {{ connected ? 'На связи' : 'Нет связи' }}
+            </span>
+          </div>
+          <UButton
+            type="button" color="neutral" variant="ghost" icon="i-lucide-history"
+            aria-label="Прошлые чаты" title="Прошлые чаты" @click="emit('history', $event.currentTarget as HTMLElement)"
+          />
+          <UButton
+            type="button" color="neutral" variant="ghost" icon="i-lucide-plus"
+            aria-label="Новый чат" title="Новый чат" @click="emit('create')"
+          />
+          <UButton
+            type="button" color="neutral" variant="ghost" :icon="mobile ? 'i-lucide-chevron-down' : 'i-lucide-message-square'"
+            :aria-label="canCollapse ? 'К данным раздела' : 'Закрыть'" title="Свернуть чат" @click="emit('collapse')"
+          />
+        </header>
+
+        <div
+          :key="state?.key" ref="list" data-testid="chat-messages"
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+          :class="{ 'fade-top': state && state.scrollTop > 1 }" @scroll.passive="readScroll"
+        >
+          <div class="mx-auto flex min-h-full w-full flex-col px-[18px]">
+            <UAlert
+              v-if="areaError && !state" color="error" variant="soft" :description="areaError"
+              :actions="[{ label: 'Повторить', onClick: refreshArea }]"
+            />
+            <UAlert
+              v-if="state?.loadError" color="error" variant="soft" :description="state.loadError"
+              :actions="[{ label: 'Повторить', onClick: refreshFeed }]"
+            />
+            <div v-if="(!state && !areaError) || (state && !state.loaded && !state.loadError)" class="grid flex-1 place-content-center">
+              <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-muted" aria-label="Загрузка" />
+            </div>
+            <div v-if="state && (state.items.length || state.pending || state.before !== null)" class="mt-auto space-y-3.5 py-2">
+              <div v-if="state.before !== null" class="text-center">
+                <UButton color="neutral" variant="link" class="text-muted" :loading="state.loadingMore" @click="earlier">
+                  Показать предыдущие
+                </UButton>
+              </div>
+              <ChatBubble
+                v-for="item in state.items" :key="item.id" :message="item" :retry-disabled="!!blockedReason || !!state.pending || state.sending"
+                :last-changed="lastChanged?.id === item.id" :confirm-proposal="confirmProposalForChat"
+                :rule-section-name="sectionNames.get(item.ruleSuggestion?.sectionId ?? '')" :deciding-rule="ruleDecisions.has(item.id)"
+                :deciding-photo="photoDecisions.has(item.photoPlan?.id ?? '')" @decide-photo="decidePhotoForChat"
+                @decide-rule="decideRuleForChat(item.id, $event)"
+                @undone="refreshFeed" @retry="retry(item)" @open-transition="emit('openTransition', $event)"
+              />
+              <div v-if="state.pending" class="ms-auto grid max-w-[89%] justify-items-end gap-1.5">
+                <ChatPhotos v-if="state.pending.photos?.length" :photos="state.pending.photos" />
+                <p v-if="state.pending.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap text-muted">
+                  {{ state.pending.text }}
+                </p>
+              </div>
+            </div>
+            <div v-if="example && !blockedReason && state?.loaded && !state.items.length && !state.pending" class="flex flex-1 items-center justify-center">
+              <UButton color="neutral" variant="link" class="text-base font-normal text-muted" @click="suggest(example)">
+                {{ example }}
+              </UButton>
+            </div>
           </div>
         </div>
-        <div v-if="example && !blockedReason && state?.loaded && !state.items.length && !state.pending" class="flex flex-1 items-center justify-center">
-          <UButton color="neutral" variant="link" class="text-base font-normal text-muted" @click="suggest(example)">
-            {{ example }}
-          </UButton>
-        </div>
       </div>
-    </div>
+    </Transition>
 
     <div
       ref="composerBox" data-testid="composer"
-      class="relative mx-auto w-full max-w-[752px] shrink-0 px-3.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))]"
+      class="chat-composer relative mx-auto w-full max-w-[752px] shrink-0 px-3.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))]"
       :class="{ 'px-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary': compact }"
       :tabindex="compact ? -1 : undefined" @focusin="revealFromComposer" @click="compact && emit('reveal', !state)"
     >
@@ -496,6 +511,22 @@ function startVoice() {
 .chat-header { padding: 10px 8px 6px 18px; }
 .chat-header button { justify-content: center; padding: 0; color: var(--ui-text-muted); }
 .chat-header button :deep(span) { width: 17px; height: 17px; }
+@media (max-width: 820px) {
+  .chat-pane { background: transparent; }
+  .chat-composer { z-index: 1; max-width: none; background: var(--ui-bg); }
+  .chat-pane:not(.chat-icon) .chat-composer { pointer-events: auto; }
+}
+@media (max-width: 820px) and (prefers-reduced-motion: no-preference) {
+  .chat-slide-enter-active, .chat-slide-leave-active,
+  .chat-icon:has(.chat-slide-enter-active, .chat-slide-leave-active) {
+    transition: transform 240ms cubic-bezier(.2, .8, .2, 1), opacity 160ms ease;
+  }
+  .chat-pane:not(.chat-icon) > :is(.chat-slide-enter-from, .chat-slide-leave-to),
+  .chat-icon:has(.chat-slide-enter-from, .chat-slide-leave-to) {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
 @media (min-width: 821px) and (pointer: fine) {
   .chat-header button { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 }

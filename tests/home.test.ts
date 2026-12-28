@@ -129,7 +129,7 @@ it('показывает последнюю наступившую запись,
       } },
     ], context(pool))
     const current = await readHome(context(pool))
-    expect(current.sections[0]!.latest).toEqual({ date: '2030-07-14', text: 'Юг −9 007 199 254 740 993,05 ₽' })
+    expect(current.sections[0]!.latest).toEqual({ id: refs.today, version: 1, date: '2030-07-14', text: 'Юг −9 007 199 254 740 993,05 ₽' })
     expect(current.upcoming).toMatchObject([{ id: refs.future, label: 'Запад → Юг', value: money('-71.21') }])
     const overview = await readOverview({ ...context(pool), sectionId: refs.s })
     expect(current.sections[0]!.items).toEqual(overview.items.slice(0, 2))
@@ -138,10 +138,10 @@ it('показывает последнюю наступившую запись,
     }], context(pool))
     expect((await readHome(context(pool))).sections[0]?.latest?.text).toMatch(/^Расходники /)
     await undoGroup(updated.groupId, context(pool))
-    expect((await readHome(context(pool))).sections[0]?.latest).toEqual(current.sections[0]!.latest)
+    expect((await readHome(context(pool))).sections[0]?.latest).toEqual({ ...current.sections[0]!.latest, version: 3 })
     const after = await readHome({ ...context(pool), now: midnight })
     expect(after.upcoming).toHaveLength(0)
-    expect(after.sections[0]?.latest).toEqual({ date: '2030-07-15', text: 'Запад → Юг −71,21 ₽' })
+    expect(after.sections[0]?.latest).toEqual({ id: refs.future, version: 1, date: '2030-07-15', text: 'Запад → Юг −71,21 ₽' })
   }))
 
 it('пропускает отметки всех действующих сводов до отбора последних и ближайших строк, сохраняя их в таблице', () =>
@@ -167,7 +167,7 @@ it('пропускает отметки всех действующих свод
       { op: 'addField', collectionId: '$events', name: 'Промежуточный', type: 'boolean', ref: 'flag' },
       { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$date', labelFieldId: '$title' } },
       rollup('Серия', '$tag', '$item'), rollup('Цикл', '$flag', false),
-      row(10, 'Первая отметка'),
+      row(10, 'Первая отметка', {}, 'first'),
       ...Array.from({ length: 5 }, () => row(12, 'Граница', { $tag: '$item' })),
       row(13, 'Проверка', { $flag: false }),
       row(15, 'Обход', { $tag: '$item' }), row(16, 'Пуск', { $flag: false }),
@@ -175,7 +175,7 @@ it('пропускает отметки всех действующих свод
     ], context(pool))
     const home = homeReader(pool, timeZone)
     const page = await home(now)
-    expect(page.sections[0]?.latest).toEqual({ date: '2030-07-10', text: 'Первая отметка' })
+    expect(page.sections[0]?.latest).toEqual({ id: refs.first, version: 1, date: '2030-07-10', text: 'Первая отметка' })
     expect(page.upcoming.map(item => item.id)).toEqual([refs.next])
     expect((await upcoming({ limit: 1 }, context(pool))).items).toMatchObject([{ id: refs.next }])
     expect((await runQuery({ collectionId: refs.events }, context(pool))).rows).toHaveLength(10)

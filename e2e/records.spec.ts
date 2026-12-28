@@ -40,7 +40,7 @@ test('страницы чата и таблицы, ручное добавлен
     const id = i === 0 ? firstTurn : randomUUID()
     if (i === 20) return [
       { id, chatId, role: 'user' as const, text: acceptancePhrases[0], status: 'error' as const, clientId: randomUUID() },
-      { chatId, role: 'assistant' as const, text: 'Не удалось получить ответ от модели. Изменений нет.', status: 'error' as const, replyTo: id },
+      { chatId, role: 'assistant' as const, text: 'Не удалось получить ответ от модели.\nИзменений нет.', status: 'error' as const, replyTo: id },
     ]
     return [
       { id, chatId, role: 'user' as const, text: 'Вопрос ' + i, status: 'done' as const, clientId: randomUUID() },
@@ -61,6 +61,8 @@ test('страницы чата и таблицы, ручное добавлен
   await expect(questions.first()).toContainText('Вопрос 0')
   const replies = page.getByTestId('assistant-message')
   await expect(replies.last()).toContainText('Не удалось получить ответ от модели')
+  await expect(replies.last()).not.toContainText('Изменений нет.')
+  await expect(replies.last().getByTestId('turn-outcome')).toHaveText('Ничего не изменено')
   await replies.last().getByRole('button', { name: 'Повторить' }).click()
   await expect(questions).toHaveCount(22)
   await expect(replies.last()).toContainText('Создал раздел «Спорт»')

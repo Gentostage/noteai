@@ -55,7 +55,7 @@ function eventRows(collection: Collection, catalog: Map<string, Collection>, cal
     : sql`'upcoming'::text`
   const { cells, joins } = previewColumns(collection, catalog)
   return sql`
-    SELECT ${baseAlias}.id AS id, ${meta.id}::uuid AS "collectionId", ${meta.sectionId}::uuid AS "sectionId",
+    SELECT ${baseAlias}.id AS id, ${baseAlias}.version, ${meta.id}::uuid AS "collectionId", ${meta.sectionId}::uuid AS "sectionId",
       ${cells} AS cells, ${formatDate(due, date.type)} AS date, ${date.type}::text AS "dateType",
       ${orderDate} AS order_date, ${priority} AS priority, ${status} AS status, ${value?.unit ?? null}::text AS unit,
       ${quantity(amount, currency)} AS value,
@@ -106,7 +106,7 @@ export async function readUpcoming(
   })
   if (!sources.length) return []
   const { rows } = await tx.execute<Omit<UpcomingItem, 'label'> & PreviewRow>(sql`
-    SELECT id, "sectionId", "collectionId", cells, date, "dateType", priority, status, unit, value, done, remaining, reserved
+    SELECT id, version, "sectionId", "collectionId", cells, date, "dateType", priority, status, unit, value, done, remaining, reserved
     FROM (${sql.join(sources, sql` UNION ALL `)}) AS upcoming
     ORDER BY (status = 'overdue') DESC, order_date, priority NULLS LAST, id
     ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}

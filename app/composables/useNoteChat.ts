@@ -93,7 +93,7 @@ export function forgetPending(storage: ReturnType<typeof useAccountStorage>) {
 
 export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminders: {
   enabled: Readonly<Ref<boolean>>, refresh: () => void,
-}, refreshAccount: () => void) {
+}, refreshAccount: () => void, highlightChange: (change: DataChange, local: boolean) => void) {
   const api = useNoteApi()
   const windowId = useWindowId()
   const generation = useSession().value!.generation
@@ -106,6 +106,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   const pendingDrafts = new Map<ChatArea, string>()
   const suggestedDrafts = new WeakSet<ChatView>()
   const submissions = new Set<ChatView>()
+  const sentHere = new WeakSet<Submission>()
   const ruleDecisions = reactive(new Set<string>())
   const photoDecisions = reactive(new Set<string>())
   const unrefreshedDecisions = new Set<string>()
@@ -402,6 +403,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
         ...(!retryOf && photos.length && { fileIds: photos.map(photo => photo.id) }),
         ...(!retryOf && state.voice.draftId && { voiceDraftId: state.voice.draftId }),
       }
+      sentHere.add(state.pending)
       if (!retryOf) {
         editDraft(state, '')
         state.photos = []
@@ -419,6 +421,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
       const { clientId, text, fileIds, voiceDraftId, chatId: requestedChat, sectionId } = request
       const { chatId } = await api<{ id: string, chatId: string }>('/messages', {
         method: 'POST', body: { clientId, text, chatId: requestedChat, sectionId, fileIds, voiceDraftId },
+        notifySelf: !sentHere.has(request),
       })
       if (!alive) return
       const area = areaFor(state.sectionId)
@@ -529,7 +532,13 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     }
     const state = event.chatId ? chats.get(event.chatId) : undefined
     if (event.type === 'data_changed') {
-      if (event.windowId === windowId) return
+      const selected = active?.selected
+      const own = event.windowId === windowId
+      const turn = !!event.messageId && !!event.chatId
+      const local = own && turn && !!selected && (selected.chatId === event.chatId
+        || (!selected.chatId && !!event.clientId && selected.pending?.clientId === event.clientId))
+      highlightChange(event.change, local)
+      if (own && !turn) return
       queueChange(event.change)
       if (!event.chatId && active && event.change.targets.includes('chats')) {
         void refreshArea(active)

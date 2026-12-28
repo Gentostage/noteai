@@ -34,6 +34,7 @@ export function createChat({
 }: Settings) {
   const database = db(pool)
   const listeners = new Set<(event: ChatEvent) => void>()
+  const turnWindows = new Map<string, string>()
   const shutdown = new AbortController()
   let paused = false
   let draining = 0
@@ -55,7 +56,6 @@ export function createChat({
       const applied = (await changesByMessage(pool, [messageId], timeZone)).get(messageId)?.changes ?? []
       if (applied.length) text += `\nУже применено:\n${applied.join('\n')}`
       else if (text === failedAction) text = 'Не удалось записать, ничего не изменено.'
-      else if (!text.startsWith('Не записано.')) text += '\nИзменений нет.'
     }
     const chatId = await database.transaction(async (tx) => {
       const [entry] = await tx.update(messages).set({ status, completedAt }).where(eq(messages.id, messageId))
@@ -90,6 +90,7 @@ export function createChat({
 
   async function processTurn(message: ChatMessage, originalTime: Date | null) {
     const { id: messageId, chatId } = message
+    const windowId = turnWindows.get(messageId)
     const [reply] = await database.select({
       id: messages.id, sectionId: chats.sectionId, archived: sections.archived,
     }).from(messages)
@@ -153,7 +154,10 @@ export function createChat({
           }
           finally {
             // Изменение уже зафиксировано, даже если не удалось описать шаг.
-            if (change) emit({ type: 'data_changed', chatId, messageId, change })
+            if (change) emit({
+              type: 'data_changed', chatId, messageId, change,
+              ...(windowId && { windowId, clientId: message.clientId ?? undefined }),
+            })
           }
         },
       })
@@ -187,7 +191,8 @@ export function createChat({
       await runTurnSlot(async () => {
         if (paused || shutdown.signal.aborted) return
         await database.update(messages).set({ startedAt: new Date() }).where(eq(messages.id, next.message.id))
-        await processTurn(next.message, next.originalTime)
+        try { await processTurn(next.message, next.originalTime) }
+        finally { turnWindows.delete(next.message.id) }
         if (next.homeChatId) emit({ type: 'data_changed', chatId: next.homeChatId, change: { targets: ['chats'] } })
       }, shutdown.signal)
     }
@@ -245,11 +250,12 @@ export function createChat({
     })
   }
 
-  async function submit(input: z.infer<typeof sendMessageSchema>) {
+  async function submit(input: z.infer<typeof sendMessageSchema>, windowId?: string) {
     await start()
     if (paused || shutdown.signal.aborted) throw new EngineError('BUSY', 'Очередь сообщений временно недоступна.')
     const { message, inserted } = await database.transaction(tx => insertTurn(tx, input, filesFor(pool)))
     if (inserted) {
+      if (windowId) turnWindows.set(message.id, windowId)
       emit({ type: 'accepted', chatId: message.chatId, messageId: message.id })
       schedule()
     }
@@ -275,9 +281,9 @@ export function createChat({
     pause: () => { paused = true },
     stop: () => shutdown.abort(),
     idle,
-    async send(input: unknown) {
+    async send(input: unknown, windowId?: string) {
       const parsed = parse(sendMessageSchema, input)
-      return enqueue(() => submit(parsed))
+      return enqueue(() => submit(parsed, windowId))
     },
     async confirm(input: unknown) {
       const { proposalId } = parse(confirmSchema, input)
@@ -291,7 +297,7 @@ export function createChat({
       })
     },
     decidePhoto(input: unknown, windowId?: string) {
-      return decidePhotoPlan(pool, timeZone, input, change => emit({ type: 'data_changed', change, windowId }))
+      return decidePhotoPlan(pool, timeZone, input, (change, turn) => emit({ type: 'data_changed', change, windowId, ...turn }))
     },
     list(input: unknown = {}) {
       return messagePage(pool, input, timeZone)

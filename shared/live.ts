@@ -4,4 +4,5 @@ export type DataChange = {
   targets: DataTarget[]
   entryIds?: string[]
   sectionIds?: (string | null)[]
+  highlights?: { id: string, version: number }[]
 }

@@ -24,6 +24,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ changed: [], clearSource: [] }>()
+const { vChatRow, vChatNumber, read } = useChatHighlights()
 const api = useNoteApi()
 const formId = useId()
 const filterId = useId()
@@ -137,7 +138,9 @@ const cards = computed(() => {
       titlePlanned: title && isPlannedDate(row, title.id),
       number: wideNumber?.value,
       facts: formattedFacts.filter(fact => fact !== wideNumber),
-      computedFacts: computedFields.value.map(field => ({ id: field.id, name: field.name, value: display(row, field) })),
+      computedFacts: computedFields.value.map(field => ({
+        id: field.id, name: field.name, value: display(row, field), type: field.type,
+      })),
     }
   })
 })
@@ -194,8 +197,14 @@ function isDateField(field: FieldMeta) {
   return field.type === 'date' || field.type === 'datetime'
 }
 
-function isNumericField(field: FieldMeta) {
+function isNumericField(field: Pick<FieldMeta, 'type'>) {
   return field.type === 'money' || field.type === 'decimal' || field.type === 'integer'
+}
+
+function recordNumber(row: RecordRow, field: Pick<FieldMeta, 'id' | 'type'>, text: string) {
+  if (!isNumericField(field)) return
+  const value = row[field.id]
+  return { snapshot: row, value: value == null || (typeof value === 'object' && 'error' in value) ? undefined : text }
 }
 
 function isSingleLineValue(row: RecordRow, field: FieldMeta) {
@@ -245,6 +254,7 @@ async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
   const source = props.widgetSource?.query
   const filter = tableFilter.value
   const orderBy = [sort.value]
+  const track = read?.()
   try {
     const fetched: RecordRow[] = []
     const fetchedPlans = new Set<string>()
@@ -267,6 +277,10 @@ async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
       if (response.rows.length < limit) break
     }
     const page = fetched.slice(0, wanted)
+    if (track) {
+      page.forEach(track)
+      track(fetchedTotals)
+    }
     const existing = append ? rows.value : []
     const visiblePlans = new Set(append ? plannedIds.value : [])
     for (const row of page) {
@@ -624,6 +638,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
       <template v-for="(field, index) in tableFields" :key="field.id" #[`${field.id}-cell`]="{ row }">
         <UButton
           v-if="index === 0 && !field.computed"
+          v-chat-row:tr="row.original"
           data-testid="record-actions"
           aria-label="Изменить запись"
           :aria-description="isPlannedDate(row.original, field.id) ? `${display(row.original, field)} · План` : undefined"
@@ -634,18 +649,25 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
           :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'whitespace-normal wrap-anywhere'"
           @click="openDialog($event, row.original)"
         >
-          <span :class="{ 'line-clamp-2': !isSingleLineValue(row.original, field) }">
+          <span
+            v-chat-number="recordNumber(row.original, field, displayTableCell(row.original, field))"
+            :class="{ 'line-clamp-2': !isSingleLineValue(row.original, field) }"
+          >
             {{ hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '—' }}
           </span>
           <PlannedMark v-if="isPlannedDate(row.original, field.id)" />
         </UButton>
-        <span v-else :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'line-clamp-2'">
+        <span
+          v-else v-chat-number="recordNumber(row.original, field, displayTableCell(row.original, field))"
+          :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'line-clamp-2'"
+        >
           {{ field.computed || hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '' }}
           <PlannedMark v-if="isPlannedDate(row.original, field.id)" class="ms-1" />
         </span>
       </template>
       <template #record-cell="{ row }">
         <UButton
+          v-chat-row:tr="row.original"
           data-testid="record-actions" aria-label="Изменить запись" tabindex="-1"
           variant="link" color="neutral" class="min-h-11 min-w-11 p-0 text-default"
           @click="openDialog($event, row.original)"
@@ -656,6 +678,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
     <div v-else-if="rows.length" class="divide-y divide-default">
       <UButton
         v-for="{ row, title, titlePlanned, number, facts, computedFacts } in cards" :key="row.id"
+        v-chat-row="row"
         data-testid="record" aria-label="Изменить запись"
         :aria-description="[titlePlanned ? `${title} · План` : title, number, ...facts.map(fact => fact.planned ? `${fact.value} · План` : fact.value), ...computedFacts.map(fact => `${fact.name}: ${fact.value}`)].filter(Boolean).join(', ')"
         color="neutral" variant="ghost"
@@ -668,7 +691,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
             <PlannedMark v-if="titlePlanned" class="ms-1" />
           </span>
           <span v-if="facts.length" class="ms-auto flex min-w-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-1 text-end text-muted tabular-nums">
-            <FormattedValue v-for="fact in facts" :key="fact.id" :value="fact.value">
+            <FormattedValue v-for="fact in facts" :key="fact.id" v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value">
               <PlannedMark v-if="fact.planned" class="ms-1" />
             </FormattedValue>
           </span>
@@ -678,26 +701,26 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
             <span class="truncate">{{ title }}</span>
             <PlannedMark v-if="titlePlanned" />
           </span>
-          <span v-if="number" class="flex max-w-[80%] shrink-0 text-end tabular-nums">
+          <span v-if="number" v-chat-number="{ snapshot: row, value: number }" class="flex max-w-[80%] shrink-0 text-end tabular-nums">
             <FormattedValue :value="number" />
           </span>
           <span v-else-if="facts.length" class="flex max-w-[65%] shrink-0 items-center gap-3 text-end tabular-nums">
             <span v-for="fact in facts" :key="fact.id" class="flex min-w-0 items-center gap-1">
-              <span class="truncate">{{ fact.value }}</span>
+              <span v-chat-number="recordNumber(row, fact, fact.value)" class="truncate">{{ fact.value }}</span>
               <PlannedMark v-if="fact.planned" />
             </span>
           </span>
         </span>
         <span v-if="number && facts.length" class="flex flex-wrap justify-end gap-x-3 text-end text-muted">
           <span v-for="fact in facts" :key="fact.id" class="inline-flex min-w-0 items-center gap-1">
-            <FormattedValue :value="fact.value" />
+            <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" />
             <PlannedMark v-if="fact.planned" />
           </span>
         </span>
         <span v-if="computedFacts.length" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)] gap-x-3 gap-y-1 wrap-anywhere whitespace-normal">
           <template v-for="fact in computedFacts" :key="fact.id">
             <span class="text-muted">{{ fact.name }}</span>
-            <FormattedValue :value="fact.value" class="text-end tabular-nums" />
+            <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" class="text-end tabular-nums" />
           </template>
         </span>
       </UButton>
@@ -715,13 +738,13 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
       v-if="filterActive && totals" role="status" data-testid="table-filter-totals"
       class="flex min-w-0 items-baseline gap-3 border-t border-default pt-2 whitespace-nowrap"
     >
-      <span class="shrink-0 text-muted">{{ totalLabel }}</span>
+      <span v-chat-number="{ snapshot: totals, value: totals.count }" class="shrink-0 text-muted">{{ totalLabel }}</span>
       <div
         v-if="totalSums.length" tabindex="0" role="group" aria-label="Суммы по полям"
         class="ms-auto flex min-w-0 gap-4 overflow-x-auto overscroll-x-contain tabular-nums"
       >
         <span v-for="sum in totalSums" :key="sum.key" class="shrink-0">
-          <span v-if="sum.name" class="text-muted">{{ sum.name }}&nbsp;</span>{{ sum.value }}
+          <span v-if="sum.name" class="text-muted">{{ sum.name }}&nbsp;</span><span v-chat-number="{ snapshot: totals, value: sum.value }">{{ sum.value }}</span>
         </span>
       </div>
     </div>

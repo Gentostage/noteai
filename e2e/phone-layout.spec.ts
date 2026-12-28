@@ -39,6 +39,33 @@ test('край прокрутки не сдвигает экран, над кл�
   await expect(workspace).toHaveCSS('top', '0px')
 })
 
+test('стрелка и кнопка браузера «Назад» закрывают мобильный чат и возвращают фокус', async ({ app, page }) => {
+  await openApp(page, app)
+  const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
+  await expect(input).toBeEnabled()
+  await openSection(page, 'Профиль')
+  const profile = page.getByRole('heading', { name: 'Профиль', exact: true })
+  const opener = page.getByRole('button', { name: 'Чат', exact: true })
+  const chat = page.getByTestId('chat-pane')
+  const message = 'Проверить освещение'
+
+  await opener.click()
+  await expect(input).toBeFocused()
+  await input.fill(message)
+  await chat.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await expect(opener).toBeFocused()
+  await expect(chat).toBeHidden()
+  await expect(profile).toBeVisible()
+
+  await opener.click()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue(message)
+  await page.goBack()
+  await expect(opener).toBeFocused()
+  await expect(chat).toBeHidden()
+  await expect(profile).toBeVisible()
+})
+
 test('сумма рядом с длинным описанием остаётся в одну строку', async ({ app, page }) => {
   const database = db(app.pool)
   const clientId = randomUUID()

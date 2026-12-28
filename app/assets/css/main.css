@@ -50,6 +50,64 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+[data-chat-highlight="row"] {
+  --row-tint: color-mix(in srgb, var(--ui-primary) 15%, transparent);
+  animation: chat-highlight-row 2.5s ease-out;
+}
+
+.widget-list-row[data-chat-highlight="row"] {
+  --row-sides: -8px 0 var(--row-tint), 8px 0 var(--row-tint);
+}
+
+[data-chat-highlight="number"] {
+  animation: chat-highlight-number 2.5s ease-out;
+}
+
+/* На цветном фоне текст и акцент близки по яркости. Подсветка занимает только само число. */
+.widget-card:not([data-background="surface"]) .widget-value[data-chat-highlight="number"] > span {
+  border-radius: 4px;
+  animation: chat-highlight-value 2.5s ease-out;
+}
+
+@keyframes chat-highlight-value {
+  0%, 45% {
+    background-color: #ffffff1a;
+    box-shadow: 0 0 0 4px #ffffff1a;
+  }
+}
+
+@keyframes chat-highlight-row {
+  0%, 45% {
+    background-color: var(--row-tint);
+    box-shadow: var(--row-sides, none);
+  }
+}
+
+@keyframes chat-highlight-number {
+  0%, 45% {
+    color: var(--widget-accent, var(--ui-primary));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-chat-highlight="row"] {
+    animation: none;
+    background-color: var(--row-tint);
+    box-shadow: var(--row-sides, none);
+  }
+
+  [data-chat-highlight="number"] {
+    animation: none;
+    color: var(--widget-accent, var(--ui-primary));
+  }
+
+  .widget-card:not([data-background="surface"]) .widget-value[data-chat-highlight="number"] > span {
+    animation: none;
+    background-color: #ffffff1a;
+    box-shadow: 0 0 0 4px #ffffff1a;
+  }
+}
+
 /* Рабочий экран прокручивается внутри, сама страница стоит на месте. */
 html:has(.workspace-main), html:has(.workspace-main) body {
   overflow: hidden;

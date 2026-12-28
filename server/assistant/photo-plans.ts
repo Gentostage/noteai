@@ -7,6 +7,7 @@ import type { ChangeDetail, ChatScope, PhotoPlan } from '../../shared/chat'
 import type { Plan } from '../../shared/commands'
 import type { FieldValue } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
+import type { DataChange } from '../../shared/live'
 import { db, withTransaction, type Tx } from '../db'
 import { chats, messages, photoPlans, type Change, type Field } from '../db/schema'
 import { applyPlan, runCommands, type ChangeContext } from '../engine'
@@ -114,7 +115,8 @@ export async function replacePhotoPlan(tx: Tx, chatId: string) {
 
 const decision = z.strictObject({ id: z.uuid().toLowerCase(), decision: z.enum(['accept', 'decline']) })
 
-export async function decidePhotoPlan(pool: Pool, timeZone: string, input: unknown, onCommit: ChangeContext['onCommit']) {
+export async function decidePhotoPlan(pool: Pool, timeZone: string, input: unknown,
+  onCommit: (change: DataChange, turn?: { chatId: string, messageId: string }) => void) {
   const { id, decision: choice } = parse(decision, input)
   const database = db(pool)
   const [row] = await database.select({
@@ -127,7 +129,7 @@ export async function decidePhotoPlan(pool: Pool, timeZone: string, input: unkno
   const pending = and(eq(photoPlans.id, id), eq(photoPlans.status, 'pending'))
   async function finish(status: PhotoPlan['status']) {
     const [changed] = await database.update(photoPlans).set({ status }).where(pending).returning({ id: photoPlans.id })
-    if (changed) onCommit?.({ targets: ['chats'] })
+    if (changed) onCommit({ targets: ['chats'] })
     const [current] = await database.select({ status: photoPlans.status }).from(photoPlans).where(eq(photoPlans.id, id))
     return current!
   }
@@ -137,7 +139,7 @@ export async function decidePhotoPlan(pool: Pool, timeZone: string, input: unkno
     await applyPlan(plan.commands, {
       pool, timeZone, clientId: 'photo:' + id, source: text || 'Фото', expectedSchemaVersion: plan.schemaVersion,
       messageId: plan.messageId, scope: { chatId, sectionId },
-      onCommit: change => onCommit?.({ ...change, targets: [...change.targets, 'chats'] }),
+      onCommit: change => onCommit({ ...change, targets: [...change.targets, 'chats'] }, { chatId, messageId: plan.messageId }),
     }, async (tx, phase, changes) => {
       if (phase === 'before') {
         // Решение и запись фиксируются вместе. Повтор читает квитанцию applyPlan.

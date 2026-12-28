@@ -4,6 +4,7 @@ import type { GoalView } from '#shared/goals'
 
 defineProps<{ goals: GoalView[] }>()
 const emit = defineEmits<{ open: [goal: GoalView, opener: HTMLElement] }>()
+const { vChatNumber } = useChatHighlights()
 </script>
 
 <template>
@@ -18,10 +19,17 @@ const emit = defineEmits<{ open: [goal: GoalView, opener: HTMLElement] }>()
         <span class="flex flex-1 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 wrap-anywhere">
           <span>{{ goal.name + ' ' }}</span>
           <span class="amount ms-auto text-end tabular-nums">
-            <strong class="font-semibold">{{ goalValue(goal) }}</strong>{{ ' ' }}
+            <strong
+              v-chat-number="{ snapshot: goal, value: goalValue(goal), target: 'goals' }"
+              class="font-semibold"
+            >{{ goalValue(goal) }}</strong>{{ ' ' }}
             <span class="text-[13px]">
-              <template v-if="goal.direction === 'atMost' && !goal.met">больше {{ formatDecimal(goal.target) }} на {{ formatDecimal(goal.over) }}</template>
-              <template v-else>из {{ formatDecimal(goal.target) }}<template v-if="goal.direction === 'atLeast' && goal.met"> · Выполнено</template></template>
+              {{ goal.direction === 'atMost' && !goal.met ? 'больше ' : 'из ' }}
+              <span v-chat-number="{ snapshot: goal, value: goal.target, target: 'goals' }">{{ formatDecimal(goal.target) }}</span>
+              <template v-if="goal.direction === 'atMost' && !goal.met">
+                {{ ' на ' }}<span v-chat-number="{ snapshot: goal, value: goal.over, target: 'goals' }">{{ formatDecimal(goal.over) }}</span>
+              </template>
+              <template v-else-if="goal.direction === 'atLeast' && goal.met"> · Выполнено</template>
             </span>
           </span>
         </span>

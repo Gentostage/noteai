@@ -6,6 +6,7 @@ import type { Field } from '../../db/schema'
 import { getCollection, inUse } from '../catalog'
 import { EngineError } from '../errors'
 import { column, currencyColumn, table } from '../names'
+import type { timeSelection } from './events'
 import { baseAlias, type QuerySource } from './source'
 
 async function validateMarker(tx: Tx, field: Field, value: boolean | string, historical: boolean) {
@@ -33,7 +34,7 @@ export async function compileSinceLast(
   collectionId: string,
   { dateFieldId, partitionFieldId, markerFieldId, markerValue, orderWithinDate }: NonNullable<Query['sinceLast']>,
   markerAlreadyValidated = false,
-  markerFilter?: SQL,
+  timing?: Awaited<ReturnType<typeof timeSelection>>,
   unit?: { fieldId: string, value: SQL },
   historical = false,
 ) {
@@ -56,25 +57,32 @@ export async function compileSinceLast(
   const markerRows = sql`
     FROM ${table(collectionId)}
     WHERE deleted = FALSE AND ${partitionColumn} IS NOT NULL AND ${column(marker.metadata.id)} = ${markerValue}
-      ${markerFilter ?? sql``}
+      ${timing?.markerFilter ?? sql``}
   `
+  const markerDate = timing?.samples
+    ? sql`ARRAY[${sql.join(timing.samples.map(({ marker }) => sql`max(${dateColumn}) FILTER (WHERE ${marker})`), sql`, `)}]`
+    : sql`max(${dateColumn})`
   const start = orderWithinDate ? sql`
     SELECT DISTINCT ON (${key}) ${partitionColumn} AS partition_key ${projectedUnit}, ${dateColumn} AS marker_date,
       created_at AS marker_created_at, id AS marker_id
     ${markerRows} AND ${dateColumn} IS NOT NULL
     ORDER BY ${key}, ${dateColumn} DESC, created_at DESC, id DESC
   ` : sql`
-    SELECT ${partitionColumn} AS partition_key ${projectedUnit}, max(${dateColumn}) AS marker_date
+    SELECT ${partitionColumn} AS partition_key ${projectedUnit}, ${markerDate} AS marker_date
     ${markerRows}
     GROUP BY ${key}
   `
-  const inPeriod = orderWithinDate ? sql`
-    (${date.value}, ${baseAlias}.created_at, ${baseAlias}.id)
-      >= (period_start.marker_date, period_start.marker_created_at, period_start.marker_id)
-  ` : sql`${date.value} >= period_start.marker_date`
+  const predicate = (i?: number) => {
+    const mark = i === undefined ? sql`period_start.marker_date` : sql`period_start.marker_date[${i + 1}]`
+    const inPeriod = orderWithinDate ? sql`
+      (${date.value}, ${baseAlias}.created_at, ${baseAlias}.id)
+        >= (${mark}, period_start.marker_created_at, period_start.marker_id)
+    ` : sql`${date.value} >= ${mark}`
+    return sql`(${mark} IS NULL OR ${inPeriod})`
+  }
   return {
     join: sql`LEFT JOIN (${start}) AS period_start ON period_start.partition_key = ${partition.value}
       ${unit ? sql`AND period_start.marker_unit = ${unit.value}` : sql``}`,
-    predicate: sql`(period_start.marker_date IS NULL OR ${inPeriod})`,
+    predicate,
   }
 }

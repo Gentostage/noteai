@@ -32,6 +32,7 @@ const emit = defineEmits<{
   archive: []
 }>()
 const api = useNoteApi()
+const { vChatRow } = useChatHighlights()
 const draft = shallowRef<EntryDraft>()
 const detail = shallowRef<EntryDetail>()
 // После создания известен путь из родительского редактора. Квитанции достаточно,
@@ -477,7 +478,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
             :busy="draft.busy" :error="draft.error" @resolve="resolve"
           />
           <div :inert="!!draft.conflict || pending">
-            <div class="flex items-start">
+            <div v-chat-row="detail?.entry" class="flex items-start">
               <TaskCheck
                 v-if="values.done !== null" :model-value="values.done" aria-label="Дело выполнено"
                 class="-ms-3 -mt-1" @update:model-value="edit({ done: $event })"

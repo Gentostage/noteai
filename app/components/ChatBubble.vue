@@ -50,7 +50,11 @@ const text = computed(() => {
   if (proposal && !changes.length) return ''
   if (photoPlan?.status === 'accepted') return changes.join('\n')
   if (status !== 'error') return text
-  return text.split('\nУже применено:')[0]!
+  // Старые ответы об ошибке уже содержат итог, под сообщением он доступен из журнала.
+  const reason = props.message.outcome?.label === 'Ничего не изменено'
+    ? text.replace(/\nИзменений нет\.$/u, '').replace(/^Не удалось записать, ничего не изменено\.$/u, 'Не удалось записать.')
+    : text
+  return reason.split('\nУже применено:')[0]!
     .replace('Задайте OPENAI_API_KEY на сервере для работы помощника.', 'Для работы помощника нужен ключ OpenAI.')
     .replace('Проверьте AI_PROXY_URL на сервере.', 'Проверьте настройки подключения.')
     .replace('Ответ модели достиг лимита токенов.', 'Ответ слишком длинный. Уточните запрос.')

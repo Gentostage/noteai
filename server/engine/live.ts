@@ -4,13 +4,19 @@ import type { Change } from '../db/schema'
 // Ограничиваем размер события даже при сдвиге или удалении большого дерева.
 const maxIds = 64
 
-export function describeChange(changes: Change[], affectsChat = false): DataChange {
+export function describeChange(changes: Change[], { affectsChat = false, byMessage = false } = {}): DataChange {
   const targets = new Set<DataTarget>()
   const entries = new Set<string>()
   const sections = new Set<string | null>()
+  const highlights = new Map<string, number>()
   let allEntries = false
   if (affectsChat) targets.add('chats')
   for (const { kind, before, after } of changes) {
+    if (byMessage && ((kind === 'entry' && 'body' in after) || (kind === 'record' && 'values' in after))) {
+      // Не включаем родителей и цели ссылок, которые нужно только перечитать.
+      if (('archived' in after && after.archived) || ('deleted' in after && after.deleted)) highlights.delete(after.id)
+      else if (highlights.has(after.id) || highlights.size < maxIds) highlights.set(after.id, after.version)
+    }
     switch (kind) {
       case 'entry':
         for (const snapshot of [before, after]) {
@@ -52,5 +58,6 @@ export function describeChange(changes: Change[], affectsChat = false): DataChan
     targets: [...targets],
     ...(!allEntries && entries.size > 0 && { entryIds: [...entries] }),
     ...(sections.size > 0 && sections.size <= maxIds && { sectionIds: [...sections] }),
+    ...(highlights.size > 0 && { highlights: [...highlights].map(([id, version]) => ({ id, version })) }),
   }
 }

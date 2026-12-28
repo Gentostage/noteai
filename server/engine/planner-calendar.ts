@@ -73,7 +73,7 @@ export async function readPlannerUpcoming(
   return rows.map(({ contextLabel, startDay, endDay, passed, future, ...entry }) => {
     const instant = passed ? entry.endAt ?? entry.startAt : entry.startAt ?? entry.endAt
     return {
-      id: entry.id, collectionId: null, sectionId, label: entryTitle(entry), contextLabel, entry,
+      id: entry.id, version: entry.version, collectionId: null, sectionId, label: entryTitle(entry), contextLabel, entry,
       date: instant ?? (passed ? endDay : startDay), dateType: instant ? 'datetime' : 'date',
       status: passed ? 'overdue' : future ? 'upcoming' : 'open',
       priority: null, unit: null, value: null, done: null, remaining: null, reserved: null,

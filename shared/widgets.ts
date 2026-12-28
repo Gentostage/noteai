@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { chartTypes } from './charts'
-import type { QueryResult } from './model'
+import type { CellValue, QueryColumn, QueryResult } from './model'
 import type { TimeBoundary } from './events'
 import { querySchema, type Query } from './query'
 
@@ -46,6 +46,7 @@ export type WidgetMeta = WidgetLayout & {
 }
 export type WidgetSource = Pick<Query, 'collectionId' | 'filters' | 'sinceLast' | 'recordIds' | 'excludeMarked' | 'excludeMarkers' | 'timeline' | 'movements'>
 export type WidgetView = WidgetMeta & {
+  sparkline?: { date: string, value: string }[]
   listLabels?: Record<string, string>
   listDirections?: Record<string, string>
   data: Record<string, QueryResult>
@@ -122,6 +123,37 @@ const bindings = z.record(key, binding)
 
 export function widgetBlocks(root: WidgetBlock): WidgetBlock[] {
   return [root, ...('children' in root ? root.children.flatMap(widgetBlocks) : [])]
+}
+
+export type WidgetCell = { value: CellValue | undefined, column: QueryColumn }
+
+export function widgetCell(widget: WidgetView, slot: string): WidgetCell | undefined {
+  const binding = widget.bindings[slot]
+  const result = widget.data[slot]
+  const column = binding?.kind === 'query' && binding.key
+    ? result?.columns.find(column => column.key === binding.key)
+    : result?.columns[0]
+  if (column) return { value: result?.rows[0]?.[column.key], column }
+}
+
+// Автоматическая линия не становится частью сохранённой компоновки.
+export function singleNumberCell(widget: WidgetView) {
+  if (widget.style.background === 'surface') return
+  let slot: string | undefined
+  for (const block of widgetBlocks(widget.root)) {
+    if ('children' in block || block.kind === 'icon') continue
+    if (block.kind === 'title' || block.kind === 'caption') {
+      const extra = block.slot && widgetCell(widget, block.slot)
+      if (extra && ['decimal', 'integer', 'money'].includes(extra.column.type)) return
+      continue
+    }
+    if (block.kind !== 'value' || slot) return
+    slot = block.slot
+  }
+  if (!slot) return
+  const cell = widgetCell(widget, slot)
+  if (!cell || !['decimal', 'integer', 'money'].includes(cell.column.type)) return
+  return { slot, ...cell }
 }
 
 export function widgetSlots(root: WidgetBlock) {

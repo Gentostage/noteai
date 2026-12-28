@@ -26,6 +26,7 @@ const emit = defineEmits<{
   suggest: [text: string]
 }>()
 const api = useNoteApi()
+const { vChatRow, vChatNumber } = useChatHighlights()
 const toast = useToast()
 const headingEl = useTemplateRef('headingEl')
 const list = useTemplateRef('list')
@@ -208,7 +209,7 @@ const sections = computed(() => {
     const date = latest && parseDate(latest.date)
     const lastDay = date && today.value && (date.compare(today.value) === 0 ? 'Сегодня'
       : date.compare(today.value.subtract({ days: 1 })) === 0 ? 'Вчера' : fullDay.format(date.toDate('UTC')))
-    return [{ ...content, name: section.name, lastDay, latest: latest?.text }]
+    return [{ ...content, name: section.name, lastDay }]
   }) ?? []
 })
 </script>
@@ -235,6 +236,7 @@ const sections = computed(() => {
           <ul :id="listId" ref="list">
             <li
               v-for="({ item, day, current, measure, time, context, done }, index) in entries" :key="item.id"
+              v-chat-row="item"
               class="upcoming-fold" :class="{ 'upcoming-folding': folding.has(item.id) }"
               :data-upcoming-row="item.id" :inert="folding.has(item.id)"
             >
@@ -259,7 +261,7 @@ const sections = computed(() => {
                     <span v-if="context && context !== item.label" class="block text-[13px] text-muted">{{ context }}</span>
                   </span>
                   <span v-if="measure !== null || time" class="col-start-4 min-w-0 max-w-36 text-end text-sm text-muted tabular-nums">
-                    <FormattedValue v-if="measure !== null" :value="measure" />
+                    <FormattedValue v-if="measure !== null" v-chat-number="{ snapshot: item, value: measure }" :value="measure" />
                     <span v-if="time" :class="{ 'block text-xs': measure !== null }">{{ time }}</span>
                   </span>
                 </button>
@@ -282,8 +284,11 @@ const sections = computed(() => {
                 @click="emit('openSection', section.id)"
               >
                 <span class="min-w-0 text-[17px] font-semibold wrap-anywhere text-highlighted hover:underline">{{ section.name }}</span>
-                <span v-if="section.latest" :id="`${section.id}-latest`" data-testid="home-latest" class="min-w-0 max-w-[72%] truncate text-[13px] text-muted" :title="section.latest">
-                  <template v-if="section.lastDay">{{ section.lastDay }}: </template>{{ section.latest }}
+                <span
+                  v-if="section.latest" :id="`${section.id}-latest`" v-chat-row="section.latest" data-testid="home-latest"
+                  class="min-w-0 max-w-[72%] truncate text-[13px] text-muted" :title="section.latest.text"
+                >
+                  <template v-if="section.lastDay">{{ section.lastDay }}: </template>{{ section.latest.text }}
                 </span>
               </button>
             </h2>

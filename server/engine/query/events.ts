@@ -16,6 +16,23 @@ export type QueryCalendar = ReturnType<typeof queryCalendar> & {
     tables: Map<string, EventTable>
   }
   before?: { collectionId: string, dateFieldId: string, date: string, at: string, createdAt: string, id: string }
+  // Отбор периода остаётся привязан к сегодняшней дате. Меняется только
+  // верхняя граница событий и отметок для каждой точки ряда.
+  series?: {
+    days: string[]
+    ends: string[]
+    tables: Map<string, EventTable>
+  }
+}
+
+export function atSeriesEnds(statement: SQL, calendar: QueryCalendar) {
+  if (!calendar.series) return statement
+  return sql`
+    SELECT points.idx::int AS point, sample.*
+    FROM unnest(${sql.param(calendar.series.ends)}::timestamptz[], ${sql.param(calendar.series.days)}::date[])
+      WITH ORDINALITY AS points(instant, day, idx)
+    CROSS JOIN LATERAL (${statement}) AS sample
+    ORDER BY points.idx`
 }
 
 export function throughNow(type: string, calendar: QueryCalendar) {
@@ -35,18 +52,43 @@ export function registerClock(calendar: QueryCalendar, collectionId: string, dat
   }
 }
 
+export function historyDate(query: RowQuery, table?: EventTable) {
+  const role = table?.meta.event?.dateFieldId ?? query.sinceLast?.dateFieldId
+  if (role || !table) return role
+  const dates = [...table.fields.values()].filter(f => f.type === 'date' || f.type === 'datetime')
+  return dates.length === 1 ? dates[0]!.id : undefined
+}
+
 export async function timeSelection(
   query: RowQuery, event: EventSpec | null, source: QuerySource, calendar: QueryCalendar, grouped: boolean, saved: boolean,
 ) {
   // У прежних сводов режим отсутствует. Назначение даты таблице не должно менять их историю.
   const mode = query.timeline ?? (!saved && grouped && event?.dateFieldId ? 'current' : 'all')
   const cutoff = saved ? calendar.before : undefined
-  const dateId = event?.dateFieldId ?? ((query.timeline || cutoff) && query.sinceLast?.dateFieldId)
+  const seriesDate = grouped && calendar.series && historyDate(query, calendar.series.tables.get(query.collectionId))
+  const dateId = seriesDate || event?.dateFieldId || ((query.timeline || cutoff) && query.sinceLast?.dateFieldId)
   if (!dateId) {
     if (mode !== 'all') throw new EngineError('VALIDATION', 'Укажите дату действия в настройке событий таблицы.')
     return
   }
   const date = await source.resolve({ fieldId: dateId })
+  if (seriesDate && calendar.series) {
+    const day = date.metadata.type === 'date'
+    // Свод по всем владельцам считаем за один проход. Составная граница
+    // внутри дня и разворот сторон пользуются полным запросом с LATERAL.
+    const bounds = saved && !query.sinceLast?.orderWithinDate && !query.movements
+      ? day ? calendar.series.days.map(d => sql`${d}::date`) : calendar.series.ends.map(t => sql`${t}::timestamptz`)
+      : undefined
+    const end = bounds?.at(-1) ?? (day ? sql`points.day` : sql`points.instant`)
+    return {
+      samples: bounds?.map(bound => ({
+        row: sql`${date.value} <= ${bound}`, marker: sql`${column(dateId)} <= ${bound}`,
+      })),
+      planned: sql`FALSE`,
+      markerFilter: sql`AND ${column(dateId)} <= ${end}`,
+      filter: sql`${date.value} <= ${end}`,
+    }
+  }
   const bound = throughNow(date.metadata.type, calendar)
   const planned = sql`${date.value} > ${bound}`
   registerClock(calendar, query.collectionId, dateId, date.metadata.type)

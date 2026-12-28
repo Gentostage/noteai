@@ -3,6 +3,7 @@ import type { ResponseInput, ResponseOutputItem } from 'openai/resources/respons
 import type { ModelProvider } from '../server/assistant/provider'
 import { png } from '../tests/image-fixtures'
 import { reconnectPhrase, reconnectPrefix, sportProvider } from '../tests/fixtures/sport'
+import { chatHighlightSession } from './chat-highlight-scenario'
 import { chatSession, heldPhrase, parallelPhrase } from './chat-scenario'
 import { computedPhrase, computedSession, passBalancePhrase, passBalanceSession } from './computed-scenario'
 import { journalQuestion, journalRecord, journalSession } from './journal-scenario'
@@ -211,6 +212,6 @@ function startSession(phrase: string, items: ResponseInput) {
   if (phrase === photoPhrase) return journalSession(journalRecord)
   if (phrase === journalRecord || phrase === journalQuestion) return journalSession(phrase)
   if (phrase === gymWidgetPhrase) return gymWidgetSession()
-  return ruleSuggestionSession(phrase) ?? chatSession(phrase)
+  return chatHighlightSession(phrase) ?? ruleSuggestionSession(phrase) ?? chatSession(phrase)
     ?? provider.start({ history: [{ role: 'user', content: phrase }], instructions: '', data: '', tools: [] })
 }

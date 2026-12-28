@@ -15,6 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [] }>()
 const inputLabel = computed(() => props.inTasks ? 'Быстрая запись' : 'Быстрая заметка')
 const api = useNoteApi()
+const { vChatRow } = useChatHighlights()
 const toast = useToast()
 const hintId = useId()
 const root = useTemplateRef('root')
@@ -361,7 +362,7 @@ async function transfer(entry: QuickEntry, target: 'planner' | 'notes' | 'archiv
     <p v-if="!searching && composer.error" role="alert" class="px-3 py-1 text-sm text-error">{{ composer.error }}</p>
 
     <ul v-if="rows.length" ref="list">
-      <li v-for="({ entry, draft, text, caption }, index) in rows" :key="entry.id" :data-quick-note-id="entry.id">
+      <li v-for="({ entry, draft, text, caption }, index) in rows" :key="entry.id" v-chat-row="entry" :data-quick-note-id="entry.id">
         <div
           v-if="editor?.entry.id === entry.id" data-testid="quick-note-editor"
           class="my-1 min-w-0 rounded-[10px] border border-default bg-default px-3 py-1" @keydown.esc.stop="escape"

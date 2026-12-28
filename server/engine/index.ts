@@ -321,7 +321,9 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       }
     }
     const changes = batches.flatMap(b => b.changes)
-    if (changes.length) notice = describeChange(changes, 'undo' in operation && 'messageId' in operation.undo)
+    if (changes.length) notice = describeChange(changes, {
+      affectsChat: 'undo' in operation && 'messageId' in operation.undo, byMessage: !!messageId,
+    })
     return { groupId, schemaVersion, refs, ...operationResult(changes, operation) }
   })
   // Только после COMMIT. При повторе запроса квитанция не порождает новое событие.

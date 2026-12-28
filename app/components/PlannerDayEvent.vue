@@ -12,6 +12,7 @@ const props = defineProps<{
   pending: ReadonlySet<string>
 }>()
 const emit = defineEmits<{ open: [id: string], mark: [entry: EntryPreview] }>()
+const { vChatRow, vChatNumber } = useChatHighlights()
 const entry = computed(() => props.event.item.entry)
 const title = computed(() => entryTitle(entry.value))
 const context = computed(() => props.event.item.contextLabel)
@@ -54,6 +55,7 @@ function open(click: MouseEvent) {
 
 <template>
   <div
+    v-chat-row="entry"
     data-testid="planner-day-event" :data-entry-id="entry.id" :data-parent-id="entry.parentId ?? undefined"
     :data-kind="event.point ? 'point' : 'interval'" :data-level="event.level"
     class="day-event" :style="style"
@@ -76,7 +78,7 @@ function open(click: MouseEvent) {
           <span class="day-event-meta" aria-hidden="true">
             <span v-if="timeLabel">{{ timeLabel }}</span>
             <span v-if="context && origin === undefined && !compact">{{ context }}</span>
-            <span v-if="progress">{{ progress }}</span>
+            <span v-if="progress" v-chat-number="{ snapshot: entry, value: progress, target: 'planner' }">{{ progress }}</span>
           </span>
         </button>
       </div>

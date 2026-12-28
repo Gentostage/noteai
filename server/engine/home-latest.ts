@@ -13,6 +13,7 @@ import { baseAlias } from './query/source'
 
 type LatestRow = PreviewRow & {
   sectionId: string
+  version: number
   localDate: string
   facts: (string | Money | null)[]
 }
@@ -43,7 +44,7 @@ function recentRows(source: EventTable, facts: Field[], tables: Map<string, Even
   // Несколько соседних строк нужны, чтобы отличить общую ссылку от названия конкретной записи.
   return sql`
     SELECT ${meta.sectionId}::uuid AS "sectionId", ${meta.id}::uuid AS "collectionId",
-      ${baseAlias}.id, ${!!date}::boolean AS dated, ${baseAlias}.instant, ${baseAlias}.created_at,
+      ${baseAlias}.id, ${baseAlias}.version, ${!!date}::boolean AS dated, ${baseAlias}.instant, ${baseAlias}.created_at,
       to_char(${baseAlias}.instant AT TIME ZONE ${calendar.timeZone}, 'YYYY-MM-DD') AS "localDate",
       ${cells} AS cells, jsonb_build_array(${sql.join(facts.map(fact), sql`, `)}) AS facts
     FROM (
@@ -70,7 +71,7 @@ export async function readLatest(tx: Tx, visible: EventTable[], calendar: QueryC
   const results = new Map<string, HomeSection['latest']>()
   if (!sources.length) return results
   const { rows } = await tx.execute<LatestRow>(sql`
-    SELECT id, "sectionId", "collectionId", "localDate", cells, facts
+    SELECT id, version, "sectionId", "collectionId", "localDate", cells, facts
     FROM (${sql.join(sources, sql` UNION ALL `)}) AS recent
     ORDER BY dated DESC, instant DESC, created_at DESC, id
   `)
@@ -79,7 +80,9 @@ export async function readLatest(tx: Tx, visible: EventTable[], calendar: QueryC
     if (results.has(row.sectionId)) continue
     const columns = facts.get(row.collectionId)!
     const values = row.facts.flatMap((value, i) => value === null ? [] : [formatCell(value, columns[i]!, calendar.timeZone)])
-    results.set(row.sectionId, { date: row.localDate, text: [labels.get(row.id), ...values].join(' ') })
+    results.set(row.sectionId, {
+      id: row.id, version: row.version, date: row.localDate, text: [labels.get(row.id), ...values].join(' '),
+    })
   }
   return results
 }

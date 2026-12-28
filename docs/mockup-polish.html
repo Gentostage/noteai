@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NoteAI, улучшения интерфейса</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--background,#fff);color:var(--foreground,#171717);font:15px/1.5 Onest,var(--font-sans,system-ui),sans-serif}
+h2{margin:0 0 4px;font-size:18px;font-weight:600}
+.lead{margin:0 0 14px;color:var(--muted-foreground,#666);max-width:62ch}
+section+section{margin-top:44px}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}
+.ctl button{min-height:40px;padding:0 14px;border:1px solid var(--border,#ddd);border-radius:var(--radius,8px);background:var(--background,#fff);color:var(--foreground,#171717);font:inherit;cursor:pointer}
+.ctl button:hover{background:var(--accent,#f3f3f3);color:var(--accent-foreground,#171717)}
+.seg{display:flex;border:1px solid var(--border,#ddd);border-radius:var(--radius,8px);overflow:hidden}
+.seg button{border:0;border-radius:0}
+.seg button[aria-pressed=true]{background:var(--primary,#171717);color:var(--primary-foreground,#fff)}
+button:focus-visible{outline:2px solid var(--ring,#2264df);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:24px}
+.col{width:280px;max-width:100%}
+.cap{margin:0 0 8px;font-weight:500}
+.cap small{display:block;font-size:13px;font-weight:400;color:var(--muted-foreground,#666)}
+
+/* Экран приложения */
+.app{--a:#2264df;--t:#171d2b;--m:#5e697d;--b:#e4e7ed;--e:#f1f3f7;color-scheme:light;background:#fff;color:var(--t);font-size:14px;line-height:1.45;border:1px solid var(--border,#d5d9e0);border-radius:26px;overflow:hidden;position:relative}
+.phone{width:300px;max-width:100%;height:560px}
+.app button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:start}
+.bar{height:48px;display:flex;align-items:center;gap:8px;padding:0 14px}
+.bar svg{width:18px;height:18px;color:var(--m)}
+.bar button{width:30px;height:40px;display:grid;place-items:center}
+.bar b{font-size:18px;font-weight:600;letter-spacing:-.02em}
+.view{position:absolute;inset:48px 0 70px;padding:6px 16px;overflow:hidden}
+.ask{position:absolute;left:12px;right:12px;bottom:14px;height:46px;border-radius:23px;background:var(--e)!important;padding:0 18px!important;color:var(--m)!important}
+.scrim{position:absolute;inset:0;background:#0006;opacity:0;pointer-events:none;transition:opacity .2s}
+.menu{position:absolute;inset:0 56px 0 0;background:#f6f7fa;padding:16px 10px;transform:translateX(-101%);transition:transform .2s ease-out}
+.menu button{display:block;width:100%;padding:10px 12px;border-radius:8px}
+.menu button.on{background:#dfe8fb;color:var(--a)}
+.menu-open .menu{transform:none}.menu-open .scrim{opacity:1;pointer-events:auto}
+.chat{position:absolute;inset:0;background:#fff;visibility:hidden}
+.chat-open .chat{visibility:visible}
+.msgs{position:absolute;inset:48px 0 76px;padding:8px 16px;display:flex;flex-direction:column;justify-content:flex-end;gap:10px}
+.me{align-self:flex-end;background:var(--e);border-radius:16px;padding:9px 14px}
+.new .chat{visibility:visible;transform:translateY(100%);opacity:0;pointer-events:none;transition:transform .24s cubic-bezier(.2,.8,.2,1),opacity .16s}
+.new.chat-open .chat{transform:none;opacity:1;pointer-events:auto}
+@keyframes page{from{opacity:0;transform:translateY(8px)}}
+.new .view.enter{animation:page .2s ease-out}
+.new .msgs>*{animation:page .2s ease-out}
+.line{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid var(--b)}
+.line span:last-child,.big{font-variant-numeric:tabular-nums}
+.total{border:1px solid var(--b);border-radius:16px;padding:12px 14px;margin-bottom:10px}
+.total small{display:block;color:var(--m);font-size:13px}
+.total .big{font-size:22px;font-weight:600}
+@keyframes hl{0%,45%{background:#dfe8fb;box-shadow:0 0 0 0 #dfe8fb,-8px 0 #dfe8fb,8px 0 #dfe8fb}100%{background:#fff0;box-shadow:-8px 0 #fff0,8px 0 #fff0}}
+@keyframes num{0%,45%{color:#2264df}100%{color:#171d2b}}
+.new .fresh{animation:hl 2.6s ease-out}
+.new .fresh-num{animation:num 2.6s ease-out}
+
+.cards{padding:14px;display:grid;gap:10px;border-radius:20px}
+.card{position:relative;overflow:hidden;border-radius:16px;color:#fff;padding:14px 16px}
+.card small{display:block;font-size:13px;opacity:.85}
+.card .big{display:block;font-size:24px;font-weight:600;letter-spacing:-.02em;margin-top:4px}
+.ocean{background:linear-gradient(130deg,#164483,#215375)}
+.forest{background:linear-gradient(130deg,#19493c,#225d45)}
+.tall .card{height:154px}
+.low .card{min-height:82px}
+.spark .card{height:124px}
+.spark svg{position:absolute;inset:auto 0 0;width:100%;height:52px}
+.mini{padding:16px;border-radius:18px}
+.set{display:flex;align-items:center;justify-content:space-between;min-height:40px}
+.box{width:18px;height:18px;border:1.5px solid var(--m);border-radius:4px}
+.sw{width:42px!important;height:24px;border-radius:12px;background:#71798a!important;position:relative;transition:background .15s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s}
+.sw[aria-checked=true]{background:var(--a)!important}.sw[aria-checked=true]::after{transform:translateX(18px)}
+.muted{color:var(--m);font-size:13px}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px 24px;max-width:640px;margin-bottom:26px}
+</style></head><body>
+
+<section>
+<h2>1. Переходы и подсветка</h2>
+<p class="lead">Телефон живой, по нему можно нажимать. Сравните «Сейчас» и «Станет»: страницы и чат появляются плавно, а после записи через чат новая строка и новая сумма пару секунд подсвечены.</p>
+<div class="ctl">
+  <div class="seg" role="group" aria-label="Вариант"><button data-mode="old" aria-pressed="false">Сейчас</button><button data-mode="new" aria-pressed="true">Станет</button></div>
+  <button id="rec">Записать через чат</button><button id="next">Сменить страницу</button>
+</div>
+<div class="app phone new" id="phone">
+  <div class="bar"><button id="burger" aria-label="Показать панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button><b id="title"></b></div>
+  <div class="view" id="view"></div>
+  <button class="ask" id="ask">Запишите…</button>
+  <div class="scrim" id="scrim"></div>
+  <nav class="menu" id="menu"></nav>
+  <div class="chat"><div class="bar"><b style="flex:1">Чат</b><button id="close" aria-label="Закрыть чат"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></button></div><div class="msgs" id="msgs"></div><button class="ask" id="send">Записать «Лак 600»</button></div>
+</div>
+</section>
+
+<section>
+<h2>2. Карточки с числом</h2>
+<p class="lead">Сейчас под числом пустое место. Можно убрать его или занять графиком за последние недели.</p>
+<div class="row">
+  <div class="col"><p class="cap">Сейчас<small>высокие и пустые</small></p><div class="app cards tall"><div class="card ocean"><small>Расходы за декабрь</small><span class="big">18 400 ₽</span></div><div class="card forest"><small>Готовых изделий</small><span class="big">27</span></div></div></div>
+  <div class="col"><p class="cap">А. Ниже<small>на экран помещается больше</small></p><div class="app cards low"><div class="card ocean"><small>Расходы за декабрь</small><span class="big">18 400 ₽</span></div><div class="card forest"><small>Готовых изделий</small><span class="big">27</span></div></div></div>
+  <div class="col"><p class="cap">Б. С графиком<small>сразу видно, растёт или падает</small></p><div class="app cards spark"><div class="card ocean"><small>Расходы за декабрь</small><span class="big">18 400 ₽</span><svg viewBox="0 0 280 52" preserveAspectRatio="none" aria-hidden="true"><path d="M0 40 40 34 80 38 120 24 160 28 200 16 240 20 280 8V52H0Z" fill="#d8e8ff" opacity=".18"/><path d="M0 40 40 34 80 38 120 24 160 28 200 16 240 20 280 8" fill="none" stroke="#d8e8ff" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div><div class="card forest"><small>Готовых изделий</small><span class="big">27</span><svg viewBox="0 0 280 52" preserveAspectRatio="none" aria-hidden="true"><path d="M0 44 56 40 112 30 168 26 224 18 280 12V52H0Z" fill="#c4f6dd" opacity=".18"/><path d="M0 44 56 40 112 30 168 26 224 18 280 12" fill="none" stroke="#c4f6dd" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div></div></div>
+</div>
+</section>
+
+<section>
+<h2>3. Мелочи</h2>
+<p class="lead">Слева как сейчас, справа как станет.</p>
+<div class="pair">
+  <div class="app mini"><div class="set">Тёмная тема<span class="box"></span></div></div>
+  <div class="app mini"><div class="set">Тёмная тема<button class="sw" role="switch" aria-checked="false" aria-label="Тёмная тема" id="sw"></button></div></div>
+</div>
+<div class="pair">
+  <div class="app mini"><b>Расходы по неделям</b><svg viewBox="0 0 240 110" width="100%" role="img" aria-label="График, часть дат не подписана"><g fill="#257de0"><rect x="14" y="52" width="22" height="38" rx="3"/><rect x="62" y="30" width="22" height="60" rx="3"/><rect x="110" y="42" width="22" height="48" rx="3"/><rect x="158" y="18" width="22" height="72" rx="3"/><rect x="206" y="36" width="22" height="54" rx="3"/></g><path d="M0 90H240" stroke="#e4e7ed"/><g font-size="11" fill="#5e697d" text-anchor="middle"><text x="25" y="105">1 дек.</text><text x="217" y="105">29 дек.</text></g></svg></div>
+  <div class="app mini"><b>Расходы по неделям</b><svg viewBox="0 0 240 110" width="100%" role="img" aria-label="График, все даты подписаны"><g fill="#257de0"><rect x="14" y="52" width="22" height="38" rx="3"/><rect x="62" y="30" width="22" height="60" rx="3"/><rect x="110" y="42" width="22" height="48" rx="3"/><rect x="158" y="18" width="22" height="72" rx="3"/><rect x="206" y="36" width="22" height="54" rx="3"/></g><path d="M0 90H240" stroke="#e4e7ed"/><g font-size="11" fill="#5e697d" text-anchor="middle"><text x="25" y="105">1.12</text><text x="73" y="105">8.12</text><text x="121" y="105">15.12</text><text x="169" y="105">22.12</text><text x="217" y="105">29.12</text></g></svg></div>
+</div>
+<div class="pair">
+  <div class="app mini">Не нашёл такую запись.<br>Изменений нет.<div class="muted" style="margin-top:8px">Ничего не изменено</div></div>
+  <div class="app mini">Не нашёл такую запись.<div class="muted" style="margin-top:8px">Ничего не изменено</div></div>
+</div>
+</section>
+
+<script>
+const $=id=>document.getElementById(id),phone=$('phone'),fmt=n=>n.toLocaleString('ru-RU')+' ₽'
+const names=['Главная','Ежедневник','Мастерская'];let page=2,rows,fresh=false,timers=[]
+const reset=()=>{rows=[['Краски',1200],['Кисти',450],['Рамки',2300]];fresh=false;$('msgs').innerHTML=''}
+const line=(a,b,c='')=>`<div class="line ${c}"><span>${a}</span><span>${b}</span></div>`
+function draw(enter){
+  $('title').textContent=names[page]
+  const sum=fmt(rows.reduce((s,r)=>s+r[1],0))
+  $('view').innerHTML=[
+    `<div class="total"><small>Мастерская, всего</small><span class="big">${sum}</span></div>`+line('Забрать заказ','завтра')+line('Позвонить мастеру','31 дек.'),
+    line('Разметка','10:00')+line('Забрать заказ','12:00')+line('Репетиция','18:30'),
+    `<div class="total"><small>Всего</small><span class="big ${fresh?'fresh-num':''}">${sum}</span></div>`+rows.map((r,i)=>line(r[0],fmt(r[1]),fresh&&!i?'fresh':'')).join('')][page]
+  $('menu').innerHTML=names.map((n,i)=>`<button class="${i===page?'on':''}" data-p="${i}">${n}</button>`).join('')
+  $('view').classList.remove('enter');if(enter){void $('view').offsetWidth;$('view').classList.add('enter')}
+}
+const go=p=>{page=p;fresh=false;phone.classList.remove('menu-open');draw(true)}
+const later=(f,ms)=>timers.push(setTimeout(f,ms))
+const stop=()=>{timers.forEach(clearTimeout);timers=[]}
+const say=(c,t)=>$('msgs').insertAdjacentHTML('beforeend',`<div class="${c}">${t}</div>`)
+function shut(){phone.classList.remove('chat-open');if(fresh){draw();later(()=>fresh=false,2700)}}
+function write(){stop();if(rows.length>3)reset();say('me','Лак 600');later(()=>{say('','Записал лак, 600 ₽.');rows.unshift(['Лак',600]);fresh=true;page=2;later(shut,1000)},700)}
+$('rec').onclick=()=>{stop();reset();page=2;phone.classList.remove('menu-open');draw();phone.classList.add('chat-open');later(write,600)}
+$('next').onclick=()=>{stop();phone.classList.remove('chat-open');go((page+1)%3)}
+$('burger').onclick=()=>phone.classList.add('menu-open')
+$('scrim').onclick=()=>phone.classList.remove('menu-open')
+$('menu').onclick=e=>{const b=e.target.closest('button');if(b)go(+b.dataset.p)}
+$('ask').onclick=()=>{stop();phone.classList.add('chat-open')}
+$('close').onclick=()=>{stop();shut()}
+$('send').onclick=write
+$('sw').onclick=e=>e.currentTarget.setAttribute('aria-checked',e.currentTarget.getAttribute('aria-checked')!=='true')
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{phone.classList.toggle('new',b.dataset.mode==='new');document.querySelectorAll('[data-mode]').forEach(x=>x.setAttribute('aria-pressed',x===b))})
+reset();draw()
+</script></body></html>

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { formatCell } from '#shared/format'
+import type { FieldType } from '#shared/fields'
 import type { Catalog, CellValue } from '#shared/model'
 import { hiddenPreviewFields } from '#shared/record-labels'
-import type { WidgetBlock, WidgetView } from '#shared/widgets'
-import { widgetBlockText, widgetCell, widgetValueParts } from '~/utils/widget-render'
+import { widgetCell, type WidgetBlock, type WidgetView } from '#shared/widgets'
+import { widgetBlockText, widgetValueParts } from '~/utils/widget-render'
 
 const props = defineProps<{
   block: WidgetBlock
@@ -12,6 +13,7 @@ const props = defineProps<{
   timeZone: string
   accent: string
 }>()
+const { vChatRow, vChatNumber } = useChatHighlights()
 const icons = {
   card: 'i-lucide-credit-card', wallet: 'i-lucide-wallet', activity: 'i-lucide-activity', dumbbell: 'i-lucide-dumbbell',
   book: 'i-lucide-book-open', car: 'i-lucide-car', heart: 'i-lucide-heart', moon: 'i-lucide-moon',
@@ -38,6 +40,19 @@ const error = computed(() => (slotId.value ? props.widget.errors[slotId.value] :
   ?? ('limit' in props.block ? props.widget.errors[props.block.limit] : undefined))
 const parts = computed(() => widgetValueParts(cell.value, props.timeZone))
 const detail = computed(() => error.value || parts.value.join(' · '))
+function numericValue(value: CellValue | undefined, type: FieldType, text: string) {
+  if (value == null || !['money', 'integer', 'decimal'].includes(type)) return
+  if (typeof value !== 'object' || !('error' in value)) return text
+}
+const highlightedValue = computed(() => {
+  const column = cell.value?.column
+  if (!column || !result.value) return
+  return {
+    snapshot: props.widget,
+    value: error.value ? undefined : numericValue(cell.value?.value, column.type, detail.value),
+    target: 'widgets' as const,
+  }
+})
 const blockText = computed(() => widgetBlockText(props.block, props.widget, props.timeZone))
 const listRows = computed(() => {
   const query = queryBinding.value?.query
@@ -64,7 +79,8 @@ const listRows = computed(() => {
   const max = comparable ? Math.max(...values.map(value => Math.abs(value!.number))) : 0
   const plannedIds = new Set(result.value?.plannedIds)
   return rows.map((row, index) => {
-    const id = typeof row.id === 'string' && typeof row.version === 'number' ? row.id : undefined
+    const record = typeof row.id === 'string' && typeof row.version === 'number' ? { id: row.id, version: row.version } : undefined
+    const id = record?.id
     const direction = id ? props.widget.listDirections?.[id] : undefined
     const label = direction ?? (id ? props.widget.listLabels?.[id] : undefined)
     const planned = id !== undefined && plannedIds.has(id)
@@ -72,16 +88,20 @@ const listRows = computed(() => {
       const fieldId = projections.get(column.key)
       return fieldId !== event.transfer!.fromFieldId && fieldId !== event.transfer!.toFieldId
     })) : columns
-    const cells = displayed.map(column => ({ key: column.key, value: formatCell(row[column.key], column, props.timeZone) }))
+    const cells = displayed.map((column) => {
+      const value = formatCell(row[column.key], column, props.timeZone)
+      return { key: column.key, value, number: numericValue(row[column.key], column.type, value) }
+    })
     if (label) {
       const duplicate = displayed.findIndex((column, i) => i > 0 && ['text', 'link', 'choice'].includes(column.type) && cells[i]?.value === label)
       if (duplicate > 0) cells.splice(duplicate, 1)
       if (displayed[0] && ['text', 'link', 'choice'].includes(displayed[0].type)) cells[0]!.value = label
-      else cells.unshift({ key: '', value: label })
+      else cells.unshift({ key: '', value: label, number: undefined })
     }
-    if (!cells.length) cells.push({ key: '', value: 'Запись' })
+    if (!cells.length) cells.push({ key: '', value: 'Запись', number: undefined })
     return {
-      key: id ?? index,
+      key: id ?? (query?.groupBy.length ? JSON.stringify(query.groupBy.map(({ key }) => row[key])) : index),
+      record,
       cells,
       plannedKey: planned ? cells.find(cell => cell.key === dateKey)?.key ?? cells[0]?.key : undefined,
       ratio: max ? Math.abs(values[index]!.number) / max : undefined,
@@ -130,6 +150,7 @@ const progress = computed(() => {
   </p>
   <div
     v-else-if="block.kind === 'value'"
+    v-chat-number="highlightedValue"
     :data-value-size="block.size ?? 'lg'" :title="detail"
     class="widget-value flex min-w-0 flex-wrap gap-x-3 gap-y-1 leading-tight font-semibold tracking-tight tabular-nums"
   >
@@ -137,7 +158,7 @@ const progress = computed(() => {
   </div>
   <div v-else-if="block.kind === 'pair'" class="widget-pair flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
     <span class="widget-muted min-w-0 wrap-anywhere">{{ block.label }}</span>
-    <FormattedValue :value="detail" class="text-end tabular-nums" />
+    <FormattedValue v-chat-number="highlightedValue" :value="detail" class="text-end tabular-nums" />
   </div>
   <template v-else-if="block.kind === 'progress' || block.kind === 'dots'">
     <div
@@ -157,16 +178,20 @@ const progress = computed(() => {
   <template v-else-if="block.kind === 'list'">
     <ul v-if="listRows.length && !error" class="min-w-0 text-sm">
       <li
-        v-for="{ key, cells, ratio, plannedKey } in listRows" :key="key"
+        v-for="{ key, record, cells, ratio, plannedKey } in listRows" :key="key"
+        v-chat-row="record"
         class="widget-list-row min-w-0 items-baseline gap-x-3 gap-y-1 py-1.5"
         :class="ratio === undefined ? 'flex flex-wrap' : 'grid grid-cols-[minmax(0,1fr)_minmax(2rem,1.25fr)_minmax(0,1fr)]'"
       >
-        <span class="min-w-0 flex-1 wrap-anywhere">
+        <span v-chat-number="{ snapshot: widget, value: cells[0]?.number, target: 'widgets' }" class="min-w-0 flex-1 wrap-anywhere">
           {{ cells[0]?.value }}
           <PlannedMark v-if="plannedKey === cells[0]?.key" class="ms-1" />
         </span>
         <span v-if="ratio !== undefined" aria-hidden="true" class="widget-progress-fill h-2 self-center rounded-e" :style="{ inlineSize: `${ratio * 100}%` }" />
-        <FormattedValue v-for="item in cells.slice(1)" :key="item.key" :value="item.value" class="text-end tabular-nums">
+        <FormattedValue
+          v-for="item in cells.slice(1)" :key="item.key" v-chat-number="{ snapshot: widget, value: item.number, target: 'widgets' }"
+          :value="item.value" class="text-end tabular-nums"
+        >
           <PlannedMark v-if="plannedKey === item.key" class="ms-1" />
         </FormattedValue>
       </li>

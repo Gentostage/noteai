@@ -154,6 +154,28 @@ describe('Отрисовка графиков', () => {
     }
   })
 
+  it.each(['line', 'bar'] as const)('на узком экране у %s показывает короткие даты измерений и равномерно прореживает их', (type) => {
+    const days = ['01', '03', '06', '09', '11']
+    const rows = days.map((day, index) => ({
+      day: `2026-03-${day}`, total: { amount: String(index + 1), currency: 'RUB' },
+    }))
+    const columns = chartColumns(query, catalog, [{ key: 'day', type: 'date' }, { key: 'total', type: 'money' }])
+    for (const { width, shown } of [{ width: 324, shown: days }, { width: 144, shown: ['01', '06', '11'] }]) {
+      const options = chartOptions({ type, query, columns, rows, timeZone: 'Europe/Moscow', dark: false, mobileWidth: width })
+      expect(options).toMatchObject({
+        xAxis: { type: 'time', axisLabel: { customValues: shown.map(day => Date.parse(`2026-03-${day}`)) } },
+      })
+      const plot = init(null, undefined, { renderer: 'svg', ssr: true, width, height: 205 })
+      try {
+        plot.setOption(options!)
+        const svg = plot.renderToSVGString()
+        for (const day of shown) expect(svg).toContain(`>${Number(day)}.03</text>`)
+      } finally {
+        plot.dispose()
+      }
+    }
+  })
+
   it('сохраняет ось времени при выборе даты вместе со ссылкой, подписывает начало и конец ряда', () => {
     vi.setSystemTime(new Date('2026-12-25T12:00:00Z'))
     const request = {

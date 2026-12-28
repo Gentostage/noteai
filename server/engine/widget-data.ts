@@ -11,6 +11,7 @@ import { executeQueryBatch } from './query/batch'
 import { computedQuery } from './query/computed'
 import { ChatAccess, isScopeViolation } from './scope'
 import { checkWidgetBlocks } from './widget-data/blocks'
+import { fillCardHistory } from './widget-data/history'
 import { fillListLabels } from './widget-data/list-labels'
 import { recentListQuery } from './widget-data/recent'
 
@@ -218,5 +219,6 @@ export async function resolveWidgetData(
       allowEmptyChart: ownerChartSlot(view) !== undefined,
     })
   }
+  if (!validate) await fillCardHistory(tx, views, calendar, localAccess)
   return views
 }

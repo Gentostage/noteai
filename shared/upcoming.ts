@@ -10,6 +10,7 @@ export const upcomingSchema = z.strictObject({
 
 export type UpcomingItem = {
   id: string
+  version: number
   sectionId: string
   collectionId: string
   label: string

@@ -82,13 +82,58 @@ function plotTime(value: CellValue | undefined) {
   return typeof value === 'string' ? Date.parse(value.replace(/(\.\d{3})\d+Z$/, '$1Z')) : NaN
 }
 
+function shortDateFormatter(times: number[], datetime: boolean, timeZone: string) {
+  const first = times[0]!
+  const last = times.at(-1)!
+  const zone = datetime ? timeZone : 'UTC'
+  const day = new Intl.DateTimeFormat('ru-RU', { timeZone: zone, day: '2-digit', month: '2-digit', year: 'numeric' })
+  const firstDay = day.format(first)
+  const lastDay = day.format(last)
+  if (datetime && first !== last && firstDay === lastDay) {
+    return new Intl.DateTimeFormat('ru-RU', { timeZone: zone, hour: '2-digit', minute: '2-digit' }).format
+  }
+  const short = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: zone, day: '2-digit', month: '2-digit',
+    year: firstDay.slice(-4) !== lastDay.slice(-4) ? '2-digit' : undefined,
+  })
+  return (time: number) => short.format(time).replace(/^0/u, '')
+}
+
+function mobileDateTicks(times: number[], width: number, labelLength: number) {
+  const unique = [...new Set(times)]
+  if (unique.length < 2) return unique
+  const first = unique[0]!
+  const last = unique.at(-1)!
+  // Оставляем место оси Y и краям. Окончательное пересечение подписей проверяет ECharts.
+  const available = width - 58
+  const labelWidth = labelLength * 6 + 6
+  if (available < labelWidth) return [last]
+  const gap = (last - first) * labelWidth / available
+  if (unique.every((time, index) => !index || time - unique[index - 1]! >= gap)) return unique
+
+  const selected = [first]
+  const intervals = Math.floor(available / labelWidth)
+  for (let index = 1; index < intervals; index += 1) {
+    const target = first + index * (last - first) / intervals
+    const minimum = selected.at(-1)! + gap
+    let nearest: number | undefined
+    for (const time of unique) {
+      if (time < minimum) continue
+      if (time > last - gap || (nearest !== undefined && Math.abs(time - target) >= Math.abs(nearest - target))) break
+      nearest = time
+    }
+    if (nearest !== undefined) selected.push(nearest)
+  }
+  return [...selected, last]
+}
+
 const htmlEntities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
 function escapeTooltip(text: string) {
   return text.replace(/[&<>"']/g, character => htmlEntities[character]!)
 }
 
-export function chartOptions({ type, query, rows, columns, timeZone, dark, sparkColor, measureKey }: {
+export function chartOptions({ type, query, rows, columns, timeZone, dark, sparkColor, measureKey, mobileWidth }: {
   type: 'line' | 'bar'
   query: Query
   rows: QueryResult['rows']
@@ -97,6 +142,7 @@ export function chartOptions({ type, query, rows, columns, timeZone, dark, spark
   dark: boolean
   sparkColor?: string
   measureKey?: string
+  mobileWidth?: number
 }): PlotOption | undefined {
   const groups = new Set(query.groupBy.map(({ key }) => key))
   const groupedDimensions = columns.filter(column => groups.has(column.key))
@@ -169,6 +215,12 @@ export function chartOptions({ type, query, rows, columns, timeZone, dark, spark
     }
   }
 
+  const times = mobileWidth && timed?.length ? timed.map(({ time }) => time) : undefined
+  const shortDate = times && timeDimension && shortDateFormatter(times, timeDimension.type === 'datetime', timeZone)
+  const customValues = mobileWidth && times && shortDate
+    ? mobileDateTicks(times, mobileWidth, Math.max(...times.map(time => shortDate(time).length)))
+    : undefined
+
   return {
     animation: false,
     useUTC: Boolean(timeDimension),
@@ -184,13 +236,16 @@ export function chartOptions({ type, query, rows, columns, timeZone, dark, spark
         minInterval: timeDimension.type === 'date' ? 86_400_000 : undefined,
         axisLabel: {
           ...axisLabel,
+          customValues,
           showMinLabel: true, showMaxLabel: true,
-          formatter: (value: number) => formatCell(
+          formatter: shortDate || ((value: number) => formatCell(
             timeDimension.type === 'date' ? new Date(value).toISOString().slice(0, 10) : value, timeDimension, timeZone,
-          ),
+          )),
         },
       } : {
-        type: 'category' as const, data: headings, axisLabel: { ...axisLabel, width: categoryWidth, overflow: 'truncate' as const },
+        type: 'category' as const,
+        data: shortDate && times?.length === 1 ? [shortDate(times[0]!)] : headings,
+        axisLabel: { ...axisLabel, width: categoryWidth, overflow: 'truncate' as const },
       }),
     },
     yAxis: {
