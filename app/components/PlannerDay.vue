@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
       />
     </ul>
   </section>
-  <div ref="scroll" role="region" aria-label="Расписание по часам" data-testid="planner-day-grid" class="min-h-48 flex-1 overflow-y-auto">
+  <div ref="scroll" role="region" aria-label="Расписание по часам" data-testid="planner-day-grid" class="min-h-48 flex-1 overflow-y-auto overscroll-contain">
     <div class="relative" :style="{ paddingBottom: `${plannerLineHeight}px` }">
       <button
         v-for="(slot, index) in slots" :key="slot.startAt" type="button" class="day-slot grid w-full text-start"

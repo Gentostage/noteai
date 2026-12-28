@@ -136,7 +136,7 @@ async function undo() {
           <dl class="divide-y divide-default border-b border-default">
             <div v-for="(row, rowIndex) in group.rows" :key="rowIndex" class="flex items-baseline justify-between gap-3 py-1.5">
               <dt class="min-w-0 wrap-anywhere">{{ row.label }}</dt>
-              <dd class="min-w-0 max-w-[65%] wrap-anywhere text-end text-muted tabular-nums">{{ row.value }}</dd>
+              <dd class="max-w-[65%] shrink-0 wrap-anywhere text-end text-muted tabular-nums">{{ row.value }}</dd>
             </div>
           </dl>
         </section>

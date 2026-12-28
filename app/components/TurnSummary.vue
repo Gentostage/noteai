@@ -57,7 +57,7 @@ watch(expanded, (open) => {
         <dl :id="rowsId" class="divide-y divide-default border-b border-default text-default">
           <div v-for="(detail, index) in shownDetails" :key="index" class="flex items-baseline justify-between gap-3 py-1.5">
             <dt class="min-w-0 wrap-anywhere">{{ detail.label }}</dt>
-            <dd class="min-w-0 wrap-anywhere text-end tabular-nums">{{ detail.value }}</dd>
+            <dd class="max-w-[65%] shrink-0 wrap-anywhere text-end tabular-nums">{{ detail.value }}</dd>
           </div>
         </dl>
         <UButton

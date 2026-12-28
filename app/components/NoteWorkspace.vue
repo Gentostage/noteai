@@ -190,9 +190,13 @@ watch(overlay, (next, previous) => {
 function resize() {
   wide.value = desktop.matches
   if (wide.value && (overlay.value === 'sidebar' || overlay.value === 'chat')) pages.back()
+  // Сдвиг нужен только над клавиатурой. На краю прокрутки iOS сообщает такой же offsetTop
+  // и не всегда возвращает ноль, тогда экран остаётся смещённым.
+  const typing = !!document.activeElement?.matches('input, textarea, [contenteditable="true"]')
   size.value = viewport && !wide.value && viewport.scale === 1
-    ? { height: viewport.height + 'px', top: viewport.offsetTop + 'px' }
+    ? { height: viewport.height + 'px', top: (typing ? viewport.offsetTop : 0) + 'px' }
     : undefined
+  if (size.value && !typing && window.scrollY) window.scrollTo(0, 0)
 }
 
 function openSearch() {
@@ -231,6 +235,8 @@ onMounted(() => {
   desktop.addEventListener('change', resize)
   viewport?.addEventListener('resize', resize)
   viewport?.addEventListener('scroll', resize)
+  window.addEventListener('focusin', resize)
+  window.addEventListener('focusout', resize)
   window.addEventListener('keydown', shortcut)
   // Сначала подписываемся, затем читаем снимок, чтобы не потерять правку на старте.
   // Если прокси блокирует SSE, сам экран всё равно доступен.
@@ -247,6 +253,8 @@ onBeforeUnmount(() => {
   desktop.removeEventListener('change', resize)
   viewport?.removeEventListener('resize', resize)
   viewport?.removeEventListener('scroll', resize)
+  window.removeEventListener('focusin', resize)
+  window.removeEventListener('focusout', resize)
   window.removeEventListener('keydown', shortcut)
   overviewRequest?.abort()
 })

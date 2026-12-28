@@ -50,6 +50,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Рабочий экран прокручивается внутри, сама страница стоит на месте. */
+html:has(.workspace-main), html:has(.workspace-main) body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 button:enabled, [role="tab"], [role="menuitem"] {
   cursor: pointer;
 }
