@@ -252,6 +252,8 @@ onBeforeUnmount(() => {
 })
 
 let request = 0
+// Переход прерывает загрузку структуры. Новый экран должен запросить её заново.
+let catalogStale = false
 let overviewRequest: AbortController | undefined
 const scheduleOverview = useTimeBoundary(() => { void refreshOverview() }, 'sse')
 let overviewStale = false
@@ -275,6 +277,7 @@ async function refreshOverview() {
       if (controller.signal.aborted || !isHome.value) return
       home.value = snapshot
       catalog.value = snapshot.catalog
+      catalogStale = false
       failure.value = false
       scheduleOverview(timeBoundary(snapshot))
     }
@@ -292,11 +295,13 @@ async function refreshOverview() {
 
 async function refresh() {
   const token = ++request
+  catalogStale = true
   if (isHome.value) return refreshOverview()
   try {
     const model = await api<Catalog>('/catalog')
     if (request !== token) return
     catalog.value = model
+    catalogStale = false
     // Обновление каталога могло быть вызвано архивацией открытого раздела.
     if (sectionId.value !== null && !section.value) openArea(null)
     else void refreshOverview()
@@ -473,7 +478,7 @@ watch(sectionId, () => {
   widgetSource.value = undefined
   requestedRecordId.value = undefined
   scheduleOverview()
-  void refreshOverview()
+  void (catalogStale ? refresh() : refreshOverview())
 }, { flush: 'sync' })
 
 function selectedTab() {

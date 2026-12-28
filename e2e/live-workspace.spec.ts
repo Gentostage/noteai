@@ -68,6 +68,33 @@ test('Заметка создаётся из панели и сохраняет 
   expect(requests.filter(item => item.method() === 'GET' && path(item) === entriesPath)).toHaveLength(0)
 })
 
+test('Переход в раздел до ответа Главной показывает новую таблицу', async ({ app, page }) => {
+  await login(page.request, app)
+  const plan = async (commands: object[]) => {
+    const response = await page.request.post(app.origin + '/api/plan', { headers, data: { clientId: randomUUID(), commands } })
+    expect(response.ok()).toBe(true)
+    return (await response.json() as { refs: Record<string, string> }).refs
+  }
+  const { sheet } = await plan([
+    { op: 'createSection', name: 'Мастерская', ref: 'workshop' },
+    { op: 'createCollection', sectionId: '$workshop', name: 'Эскизы', ref: 'sketches' },
+    { op: 'createSection', name: 'Архив', ref: 'sheet' },
+  ])
+  await connected(page, app.origin)
+  await expect(page.getByTestId('home-page')).toBeVisible()
+  // Ответ с новой структурой не успевает прийти до перехода.
+  const held = Promise.withResolvers<undefined>()
+  await page.route('**/api/home*', async (route) => {
+    held.resolve(undefined)
+    await new Promise(resolve => page.once('close', resolve))
+    await route.abort().catch(() => {})
+  })
+  await plan([{ op: 'createCollection', sectionId: sheet, name: 'Рамы' }, { op: 'createCollection', sectionId: sheet, name: 'Холсты' }])
+  await held.promise
+  await openSection(page, 'Архив')
+  await expect(page.getByTestId('section-data').getByRole('tab', { name: 'Холсты', exact: true })).toBeVisible()
+})
+
 test('Серия изменений даёт одно чтение открытой записи, независимая запись его не вызывает', async ({ app, page }) => {
   await login(page.request, app)
   const name = 'Список деталей'

@@ -15,6 +15,8 @@ test('После остановки с открытым чатом ответ н
   await send.click()
   await app.draft
   await expect(chat.getByTestId('user-message')).toContainText(heldPhrase)
+  // Пока сервер запускается, он честно отвечает 503, а страница повторяет подключение.
+  for (const path of ['/api/events', '/api/account', '/api/messages']) app.allowApiFailure(path, 503)
   const exit = app.stop()
   await app.completeResponse()
   expect(await exit).toMatchObject({ code: 0, signal: null })

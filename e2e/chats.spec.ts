@@ -164,10 +164,16 @@ test('Главная и чаты разделов: контекст, черно�
   }
   await expensesTab.click()
   await expect(lunch).toBeVisible()
-  await lunch.click()
   const record = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
-  await expect(record.getByLabel('Магазин', { exact: true })).toBeVisible()
-  await record.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  // Открытая карточка не меняет столбцы на ходу. Новый виден при следующем открытии.
+  await expect(async () => {
+    await lunch.click()
+    await expect(record).toBeVisible()
+    const added = await record.getByLabel('Магазин', { exact: true }).isVisible()
+    await record.getByRole('button', { name: 'Закрыть', exact: true }).click()
+    await expect(record).toBeHidden()
+    expect(added).toBe(true)
+  }).toPass({ timeout: 10_000 })
   await openChat(page)
 
   await historyButton.click()
