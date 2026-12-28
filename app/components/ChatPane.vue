@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { ChatTransition, MessageItem } from '#shared/chat'
+import { attachmentUrl, type FileInfo } from '#shared/files'
 import type { SectionMeta } from '#shared/model'
-import type { ChatView, RuleDecision } from '~/composables/useNoteChat'
+import { hasChatDraft, type ChatView, type RuleDecision } from '~/composables/useNoteChat'
 
 const props = defineProps<{
   state?: ChatView
@@ -19,11 +20,14 @@ const props = defineProps<{
   refreshArea: () => void
   refresh: (state: ChatView) => Promise<void>
   loadMore: (state: ChatView) => Promise<void>
-  send: (state: ChatView, text?: string, retryOf?: string) => Promise<void>
+  send: (state: ChatView, text?: string, retryOf?: MessageItem) => Promise<void>
+  editDraft: (state: ChatView, text: string) => void
+  editPending: (state: ChatView) => void
   confirmProposal: (state: ChatView, proposalId: string) => Promise<void>
   decideRule: (state: ChatView, messageId: string, decision: RuleDecision) => Promise<void>
   ruleDecisions: ReadonlySet<string>
-  acknowledge: (state: ChatView) => void
+  decidePhoto: (state: ChatView, id: string, decision: RuleDecision) => Promise<void>
+  photoDecisions: ReadonlySet<string>
 }>()
 const emit = defineEmits<{
   reveal: [focus?: boolean], collapse: [], history: [opener: HTMLElement], create: [],
@@ -34,6 +38,12 @@ const composer = useTemplateRef('composer')
 const composerBox = useTemplateRef('composerBox')
 const list = useTemplateRef('list')
 const heading = useTemplateRef('heading')
+const picker = useTemplateRef('picker')
+const photos = useChatPhotos()
+const voice = useChatVoice(props.editDraft, props.refresh)
+const { owner: recorder, seconds, levels } = voice
+const viewer = ref<{ images: FileInfo[], index: number }>()
+const base = useRuntimeConfig().public.apiBase
 const lastChanged = computed(() => props.state?.items.findLast(item => item.changes.length && item.status !== 'processing'))
 const lastMessage = computed(() => props.state?.items.at(-1))
 const lastReply = computed(() => props.state?.items.findLast(item => item.role === 'assistant'))
@@ -47,12 +57,35 @@ const placeholder = computed(() => props.memory ? 'Что запомнить?' :
   : props.notebook ? 'Что сделать с заметкой?'
   : props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
 const compact = computed(() => props.collapsed)
+const draftPhotos = computed(() => props.state?.photos ?? [])
+const readyPhotos = computed(() => draftPhotos.value.flatMap(photo => photo.file ? [photo.file] : []))
+const voiceStatus = computed(() => props.state?.voice.status ?? 'idle')
+const hasContent = computed(() => !!(draft.value.trim() || draftPhotos.value.length))
+const tooLong = computed(() => draft.value.trim().length > 16000)
+const canSubmit = computed(() => {
+  const state = props.state
+  return state && !state.archived && !state.pending && !state.sending && hasContent.value && !tooLong.value
+    && voiceStatus.value === 'idle' && !state.voice.audio && readyPhotos.value.length === draftPhotos.value.length
+})
 const homeNotice = computed(() => {
   if (props.state?.sendError) return 'Не удалось отправить'
   if (props.state?.pending || props.state?.sending || lastMessage.value?.status === 'processing') return 'Ассистент отвечает…'
   return replyNotice.value
 })
 watch([() => props.state?.key, compact], () => { replyNotice.value = '' })
+watch([() => props.state, compact], ([state, collapsed], [previous]) => {
+  if (previous && (state !== previous || collapsed)) {
+    voice.stop(previous, 'Запись остановлена при выходе из чата.')
+    viewer.value = undefined
+  }
+})
+watch([() => props.state, voiceStatus], ([state, status], [previous, last]) => {
+  if (state === previous && state && status === 'idle' && last === 'transcribing' && !state.voice.error && !compact.value) {
+    const textarea = composer.value?.textareaRef
+    textarea?.focus({ preventScroll: true })
+    textarea?.setSelectionRange(state.draft.length, state.draft.length)
+  }
+}, { flush: 'post' })
 watch([() => props.state?.key, () => props.state?.loaded, () => lastReply.value?.id, () => lastReply.value?.status],
   ([key, loaded, id, status], [previousKey, previousLoaded, previousId, previousStatus]) => {
     if (compact.value && loaded && previousLoaded && key === previousKey && id
@@ -130,7 +163,8 @@ watch([
   () => lastMessage.value?.id, () => lastMessage.value?.text,
   () => lastMessage.value?.changes.length, () => lastMessage.value?.steps.length,
   () => lastMessage.value?.outcome?.label, () => lastMessage.value?.transitions, () => lastMessage.value?.proposal,
-  () => lastMessage.value?.needsNewChat, () => lastMessage.value?.ruleSuggestion?.status, () => props.state?.pending,
+  () => lastMessage.value?.needsNewChat, () => lastMessage.value?.ruleSuggestion?.status, () => lastMessage.value?.photoPlan,
+  () => props.state?.pending,
 ], () => {
   if (props.state?.follow && !props.state.loadingMore && !anchors.has(props.state.key)) toBottom()
 }, { flush: 'post' })
@@ -164,12 +198,15 @@ defineExpose({ suggest, focusHeading, focusOpen })
 
 function submit() {
   const state = props.state
-  const text = draft.value.trim()
-  if (!state || !text || state.pending || state.sending) return
-  draft.value = ''
+  if (!state || !canSubmit.value) return
   toBottom()
   emit('reveal')
-  void props.send(state, text)
+  void props.send(state, draft.value.trim())
+}
+
+function submitPhotosOnly(event: KeyboardEvent) {
+  // UChatPrompt пропускает submit без текста. Обрабатываем Enter после его проверки IME.
+  if (event.defaultPrevented && event.target instanceof HTMLTextAreaElement && !draft.value.trim() && readyPhotos.value.length) submit()
 }
 
 function retry(message: MessageItem) {
@@ -177,15 +214,14 @@ function retry(message: MessageItem) {
   const original = state?.items.find(item => item.id === message.replyTo)
   if (!state || !original) return
   toBottom()
-  void props.send(state, original.text, original.id)
+  void props.send(state, original.text, original)
 }
 
-function editPending() {
+function editPendingMessage() {
   const state = props.state
-  if (!state?.pending || draft.value.trim() || state.sending) return
-  const text = state.pending.text
-  props.acknowledge(state)
-  void suggest(text)
+  if (!state?.pending || hasChatDraft(state) || state.sending) return
+  props.editPending(state)
+  void nextTick(() => composer.value?.textareaRef?.focus())
 }
 
 function refreshFeed() { if (props.state) void props.refresh(props.state) }
@@ -196,10 +232,61 @@ async function confirmProposalForChat(proposalId: string) {
 function decideRuleForChat(messageId: string, decision: RuleDecision) {
   if (props.state) void props.decideRule(props.state, messageId, decision)
 }
+
+function decidePhotoForChat(id: string, decision: RuleDecision) {
+  if (props.state) void props.decidePhoto(props.state, id, decision)
+}
+
+function addPhotos(files: FileList | null | undefined) {
+  const state = props.state
+  if (!state || state.archived || !files?.length) return
+  photos.add(state, Array.from(files))
+  emit('reveal')
+}
+
+function picked(event: Event) {
+  const input = event.target as HTMLInputElement
+  addPhotos(input.files)
+  input.value = ''
+}
+
+function pastePhotos(event: ClipboardEvent) {
+  if (!event.clipboardData?.files.length || !props.state) return
+  event.preventDefault()
+  addPhotos(event.clipboardData.files)
+}
+
+function dragPhotos(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files') || !props.state) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'copy'
+}
+
+function dropPhotos(event: DragEvent) {
+  if (!event.dataTransfer?.files.length || !props.state) return
+  event.preventDefault()
+  addPhotos(event.dataTransfer.files)
+}
+
+function viewPhoto(file: FileInfo) {
+  const images = readyPhotos.value
+  const index = images.findIndex(photo => photo.id === file.id)
+  if (index >= 0) viewer.value = { images, index }
+}
+
+function startVoice() {
+  const state = props.state
+  if (!state) return
+  emit('reveal')
+  void voice.start(state)
+}
 </script>
 
 <template>
-  <section class="relative min-h-0 min-w-0 flex-col bg-default" aria-label="Чат с NoteAI" data-testid="chat-pane">
+  <section
+    class="relative min-h-0 min-w-0 flex-col bg-default" aria-label="Чат с NoteAI" data-testid="chat-pane"
+    @paste="pastePhotos" @dragover="dragPhotos" @drop="dropPhotos"
+  >
     <header v-if="!collapsed" class="chat-header flex w-full shrink-0 items-start gap-0">
       <div class="min-w-0 flex-1 pt-1">
         <h2
@@ -256,12 +343,16 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
             v-for="item in state.items" :key="item.id" :message="item" :retry-disabled="!!state.pending || state.sending"
             :last-changed="lastChanged?.id === item.id" :confirm-proposal="confirmProposalForChat"
             :rule-section-name="sectionNames.get(item.ruleSuggestion?.sectionId ?? '')" :deciding-rule="ruleDecisions.has(item.id)"
+            :deciding-photo="photoDecisions.has(item.photoPlan?.id ?? '')" @decide-photo="decidePhotoForChat"
             @decide-rule="decideRuleForChat(item.id, $event)"
             @undone="refreshFeed" @retry="retry(item)" @open-transition="emit('openTransition', $event)"
           />
-          <p v-if="state.pending" class="ms-auto max-w-[89%] rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap text-muted">
-            {{ state.pending.text }}
-          </p>
+          <div v-if="state.pending" class="ms-auto grid max-w-[89%] justify-items-end gap-1.5">
+            <ChatPhotos v-if="state.pending.photos?.length" :photos="state.pending.photos" />
+            <p v-if="state.pending.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap text-muted">
+              {{ state.pending.text }}
+            </p>
+          </div>
         </div>
         <div v-if="example && state?.loaded && !state.items.length && !state.pending" class="flex flex-1 items-center justify-center">
           <UButton color="neutral" variant="link" class="text-base font-normal text-muted" @click="suggest(example)">
@@ -295,34 +386,88 @@ function decideRuleForChat(messageId: string, decision: RuleDecision) {
         v-if="!compact && state?.sendError && state.pending" :description="state.sendError" color="error" variant="soft" class="mb-3"
         :actions="[
           { label: 'Повторить', disabled: state.sending, onClick: () => state && send(state) },
-          { label: 'Изменить', variant: 'ghost', color: 'neutral', disabled: state.sending || !!draft.trim(), onClick: editPending },
+          { label: 'Изменить', variant: 'ghost', color: 'neutral', disabled: state.sending || hasChatDraft(state), onClick: editPendingMessage },
         ]"
       />
-      <UChatPrompt
-        ref="composer" v-model="draft" :placeholder="placeholder" aria-label="Сообщение"
-        :rows="1" :maxrows="compact ? 1 : 5" autoresize :maxlength="16000" submit-on-enter :disabled="!state"
-        variant="naked" class="rounded-[22px] bg-elevated p-0 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary"
-        :ui="{
-          body: 'items-end',
-          base: 'min-h-11 ps-4 pe-[52px] text-[16px] leading-6 py-2.5 lg:text-[15px]',
-          trailing: 'inset-y-0 items-end pe-0',
-        }"
-        @submit="submit"
+      <template v-if="state && !compact">
+        <UAlert
+          v-if="state.voice.error" :description="state.voice.error" color="error" variant="soft" class="mb-2"
+          :actions="state.voice.audio ? [
+            { label: 'Повторить распознавание', onClick: () => state && voice.transcribe(state) },
+            { label: 'Удалить запись', variant: 'ghost', color: 'neutral', onClick: () => state && voice.dismiss(state) },
+          ] : [{ label: 'Повторить запись', disabled: !!recorder, onClick: startVoice }]"
+        />
+        <p v-if="state.photoError" role="alert" class="mb-1 px-2 text-sm text-error">{{ state.photoError }}</p>
+        <p v-if="tooLong" role="alert" class="mb-1 px-2 text-sm text-error">Сократите сообщение до 16 000 символов.</p>
+        <div v-for="photo in draftPhotos.filter(photo => photo.error)" :key="photo.id" class="mb-1 flex items-center gap-2 px-2">
+          <p role="alert" class="min-w-0 text-sm wrap-anywhere text-error">{{ photo.name }}. {{ photo.error }}</p>
+          <UButton type="button" variant="link" class="min-h-11 shrink-0" @click="photos.retry(state, photo)">Повторить</UButton>
+        </div>
+      </template>
+      <div
+        class="rounded-[22px] bg-elevated p-1 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-primary"
+        @keydown.enter="submitPhotosOnly"
       >
-        <template #trailing>
-          <UButton
-            v-if="collapsed" type="button" variant="ghost" color="neutral" class="size-11 justify-center rounded-full text-muted"
-            icon="i-lucide-arrow-up" aria-label="Открыть чат" title="Открыть чат"
-            @click.stop="emit('reveal', true)"
-          />
-          <UButton
-            v-else type="submit" class="size-11 justify-center rounded-full"
-            :color="draft.trim() ? 'primary' : 'neutral'" :variant="draft.trim() ? 'solid' : 'ghost'"
-            aria-label="Отправить" title="Отправить" icon="i-lucide-arrow-up"
-            :disabled="!state || !draft.trim() || !!state.pending || state.sending" :ui="{ leadingIcon: 'size-[22px]' }"
-          />
-        </template>
-      </UChatPrompt>
+        <input ref="picker" type="file" accept="image/*" multiple hidden @change="picked">
+        <div v-if="state && draftPhotos.length && !compact" class="flex gap-2 overflow-auto px-1.5 pt-1.5 pb-0.5">
+          <div v-for="photo in draftPhotos" :key="photo.id" class="relative shrink-0 overflow-hidden rounded-xl bg-default">
+            <button
+              v-if="photo.file" type="button" class="block cursor-zoom-in outline-primary"
+              :aria-label="`Открыть фото «${photo.name}»`" @click="viewPhoto(photo.file)"
+            >
+              <img :src="attachmentUrl(base, photo.file.id)" :alt="photo.name" class="h-[72px] w-auto min-w-[72px] max-w-[120px] object-cover">
+            </button>
+            <div v-else class="grid size-[72px] place-items-center" role="status" :aria-label="photo.error ? 'Ошибка загрузки' : 'Загружаю фото'">
+              <UIcon :name="photo.error ? 'i-lucide-image-off' : 'i-lucide-loader-circle'" class="size-5 text-muted" :class="{ 'animate-spin': !photo.error }" />
+            </div>
+            <UButton
+              type="button" size="xs" icon="i-lucide-x" class="absolute end-1 top-1 size-6 min-h-0! min-w-0! justify-center rounded-full bg-black/65 p-0 text-white after:absolute after:-inset-2.5 hover:bg-black/90"
+              :aria-label="`Убрать фото «${photo.name}»`" title="Убрать фото" @click="photos.remove(state, photo.id)"
+            />
+          </div>
+        </div>
+        <ChatVoiceControls
+          v-if="state && voiceStatus !== 'idle'" :status="voiceStatus" :seconds="seconds" :levels="levels"
+          @stop="voice.stop(state)" @cancel="voice.cancel(state)"
+        />
+        <UChatPrompt
+          v-show="voiceStatus === 'idle'" ref="composer" v-model="draft"
+          :placeholder="draftPhotos.length && !compact ? 'Можно добавить подпись' : placeholder" aria-label="Сообщение"
+          :rows="1" :maxrows="compact ? 1 : 5" autoresize :maxlength="16000" submit-on-enter :autofocus="false" :disabled="!state"
+          variant="naked" class="p-0"
+          :ui="{
+            body: 'items-end',
+            base: ['min-h-11 pe-[48px] text-[16px] leading-6 py-2.5 lg:text-[15px]', compact ? 'ps-3' : 'ps-[46px]'],
+            leading: 'inset-y-0 items-end ps-0',
+            trailing: 'inset-y-0 items-end pe-0',
+          }"
+          @submit="submit"
+        >
+          <template v-if="!compact" #leading>
+            <UButton
+              type="button" variant="ghost" color="neutral" class="size-11 justify-center rounded-full text-muted"
+              icon="i-lucide-image" aria-label="Добавить фото" title="Добавить фото" :disabled="!state || state.archived"
+              @click="picker?.click()"
+            />
+          </template>
+          <template #trailing>
+            <UButton
+              v-if="compact && !state" type="button" variant="ghost" color="neutral" class="size-11 justify-center rounded-full text-muted"
+              icon="i-lucide-arrow-up" aria-label="Открыть чат" title="Открыть чат" @click.stop="emit('reveal', true)"
+            />
+            <UButton
+              v-else-if="compact || !hasContent" type="button" variant="ghost" color="neutral" class="size-11 justify-center rounded-full text-muted"
+              icon="i-lucide-mic" aria-label="Продиктовать" title="Продиктовать"
+              :disabled="!state || state.archived || !!recorder || !!state.voice.audio" @click.stop="startVoice"
+            />
+            <UButton
+              v-else type="button" class="size-11 justify-center rounded-full" aria-label="Отправить" title="Отправить"
+              icon="i-lucide-arrow-up" :disabled="!canSubmit" :ui="{ leadingIcon: 'size-[22px]' }" @click="submit"
+            />
+          </template>
+        </UChatPrompt>
+      </div>
+      <AttachmentViewer v-if="viewer" v-model:index="viewer.index" :images="viewer.images" @close="viewer = undefined" />
     </div>
   </section>
 </template>

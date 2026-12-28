@@ -4,7 +4,8 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope, ChatTransition } from '../../shared/chat'
 import { db, type Tx } from '../db'
-import { chats, messages, proposalDeliveries, sections } from '../db/schema'
+import { chats, messageFiles, messages, proposalDeliveries, sections } from '../db/schema'
+import { fileIdsForMessage } from './message-files'
 import { EngineError } from '../engine/errors'
 import { scopeViolation } from '../engine/scope'
 import { insertTurn } from './threads'
@@ -51,7 +52,7 @@ async function previousProposal(tx: Tx, { scope, messageId }: ConfirmationTurn) 
     .innerJoin(chats, eq(chats.id, messages.chatId))
     .where(and(eq(messages.id, messageId), eq(messages.chatId, scope.chatId), eq(messages.role, 'user'),
       eq(messages.status, 'processing'), eq(chats.archived, false)))
-  if (!current || !isConsent(current.text)) return
+  if (!current || !isConsent(current.text) || (await fileIdsForMessage(tx, messageId)).length) return
   const [previous] = await tx.select({ id: messages.id, role: messages.role, status: messages.status, transitions: messages.transitions })
     .from(messages).where(and(eq(messages.chatId, scope.chatId), lt(messages.position, current.position)))
     .orderBy(desc(messages.position)).limit(1)
@@ -81,6 +82,8 @@ export async function replacedParts(database: Pick<Tx, 'execute'>, proposalIds: 
         where later.chat_id = earlier.chat_id and later.position > earlier.position
           and later.role = 'assistant' and later.status = 'done'
           and later.transitions @> jsonb_build_array(part)
+          and array(select file_id from ${messageFiles} where message_id in (earlier.reply_to, earlier.id) order by position)
+            = array(select file_id from ${messageFiles} where message_id in (later.reply_to, later.id) order by position)
       )
   `)
   return new Set(rows.map(row => row.proposal_id + '/' + row.section_id))
@@ -103,7 +106,7 @@ export async function dispatchProposal(pool: Pool, proposalId: string, turn?: Co
       throw new EngineError('CONFLICT', 'Подтвердить можно только последнее предложение в предыдущем ответе этого чата.')
     }
     const [proposal] = await tx.select({
-      chatId: messages.chatId, sectionId: chats.sectionId, transitions: messages.transitions,
+      chatId: messages.chatId, sectionId: chats.sectionId, transitions: messages.transitions, replyTo: messages.replyTo,
     }).from(messages).innerJoin(chats, eq(messages.chatId, chats.id))
       .where(and(eq(messages.id, proposalId), eq(messages.role, 'assistant'), eq(messages.status, 'done'),
         eq(chats.archived, false))).for('update')
@@ -114,6 +117,8 @@ export async function dispatchProposal(pool: Pool, proposalId: string, turn?: Co
     const replaced = await replacedParts(tx, [proposalId])
     const forwarded: Forwarded[] = []
     const deliveries = [...existing]
+    const direct = await fileIdsForMessage(tx, proposal.replyTo!)
+    const fileIds = direct.length ? direct : await fileIdsForMessage(tx, proposalId)
     // Пары сообщений и отметки отправки фиксируются вместе. После перезапуска
     // не начатые дочерние ходы подберёт обычная очередь.
     for (const part of proposal.transitions.filter(isDestination)) {
@@ -122,7 +127,7 @@ export async function dispatchProposal(pool: Pool, proposalId: string, turn?: Co
       let messageId: string | null = null
       let error: string | null = null
       try {
-        const { message } = await tx.transaction(inner => insertTurn(inner, { text: draft, sectionId, clientId: randomUUID() }))
+        const { message } = await tx.transaction(inner => insertTurn(inner, { text: draft, fileIds, sectionId, clientId: randomUUID() }))
         messageId = message.id
         forwarded.push({ chatId: message.chatId, messageId })
       }

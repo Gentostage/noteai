@@ -9,7 +9,8 @@ export type ModelReply = z.infer<typeof replySchema>
 
 export type ToolSpec = { name: string, description: string, parameters: Record<string, unknown> }
 export type ToolCall = { id: string, name: string, arguments: string }
-export type ToolResult = { id: string, output: string }
+export type ModelPhoto = { type: string, data: Buffer }
+export type ToolResult = { id: string, output: string, photos?: ModelPhoto[] }
 
 export type ModelTokens = { input: number, cached: number, written: number, output: number, reasoning: number }
 export type ModelUsage = ModelTokens & { written30m: number, written12h: number }
@@ -23,6 +24,8 @@ export type ModelInput = {
   instructions: string
   data: string
   history: { role: 'user' | 'assistant', content: string }[]
+  /** Фото последнего сообщения пользователя, которое завершает историю текущего хода. */
+  photos?: ModelPhoto[]
   tools: ToolSpec[]
   beginRequest?: (request: { model: string, startedAt: Date }) => Promise<FinishModelRequest>
 }

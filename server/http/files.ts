@@ -38,7 +38,8 @@ export function fileRoutes(pool: Pool) {
     try {
       if (Number(getHeader(event, 'content-length')) > maxFileSize) throw tooLarge()
       const clientId = parse(messageSchema.shape.clientId, getHeader(event, 'X-NoteAI-Client-Id'))
-      return await saveFile(pool, store, clientId, uploadName(event), req.iterator({ destroyOnReturn: false }), controller.signal)
+      const photo = getHeader(event, 'X-NoteAI-Photo') === '1'
+      return await saveFile(pool, store, clientId, uploadName(event), req.iterator({ destroyOnReturn: false }), controller.signal, photo)
     }
     catch (error) {
       // Не уничтожаем сокет при досрочном выходе, иначе клиент не получит 413.

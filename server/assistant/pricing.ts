@@ -30,6 +30,13 @@ export function pricingFor(model: string): ModelPricing | null {
   return prices.get(model) ?? null
 }
 
+export function transcriptionCost(model: string, audioMs: number): string | null {
+  if (model !== 'gpt-transcribe') return null
+  // 0,0045 доллара за минуту. Одна миллисекунда стоит 75 миллиардных доллара.
+  const total = BigInt(audioMs) * 75n
+  return `${total / 1_000_000_000n}.${String(total % 1_000_000_000n).padStart(9, '0')}`
+}
+
 const centsPerDollar = BigInt(100)
 
 function cents(rate: string): bigint {

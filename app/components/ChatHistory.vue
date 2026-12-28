@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ChatItem } from '#shared/chat'
 import { formatCell } from '#shared/format'
-import type { ChatArea, ChatView } from '~/composables/useNoteChat'
+import { hasChatDraft, type ChatArea, type ChatView } from '~/composables/useNoteChat'
 import { RequestError } from '~/composables/useNoteApi'
 
 const props = defineProps<{
@@ -24,7 +24,7 @@ const title = computed(() => {
   if (!selection.value) return 'Прошлые чаты'
   return selection.value.archive ? 'Отправить чат в архив?' : 'Переименовать чат'
 })
-const drafts = computed(() => props.area.drafts.filter(state => state.draft.trim() || state.pending))
+const drafts = computed(() => props.area.drafts.filter(state => hasChatDraft(state) || state.pending))
 
 function choose(item: ChatItem) {
   open.value = false
@@ -151,7 +151,9 @@ function dateLabel(item: ChatItem) {
                 :aria-current="area.selected === state ? 'true' : undefined"
                 @click="chooseDraft(state)"
               >
-                <span class="max-w-full truncate text-sm font-medium text-highlighted">{{ state.pending?.text ?? state.draft }}</span>
+                <span class="max-w-full truncate text-sm font-medium text-highlighted">
+                  {{ (state.pending?.text ?? state.draft).trim() || (state.pending?.photos?.length || state.photos.length ? 'Фото' : 'Голосовой черновик') }}
+                </span>
                 <span class="text-[13px] text-muted">{{ state.pending ? 'Ожидает отправки' : 'Черновик' }}</span>
               </UButton>
             </li>

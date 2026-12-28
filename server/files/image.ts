@@ -1,4 +1,5 @@
 import { crc32 } from 'node:zlib'
+import { EngineError } from '../engine/errors'
 import { cleanAvif } from './avif'
 import { exifSignature, orientationExif, readExifOrientation } from './exif'
 
@@ -6,6 +7,12 @@ interface Dimensions { width: number, height: number }
 interface CleanImage extends Dimensions {
   data: Buffer
   type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'image/avif'
+}
+
+export class PhotoFormatError extends EngineError {
+  constructor() {
+    super('VALIDATION', 'Для чата подходят статические изображения PNG, JPEG, WebP и GIF.')
+  }
 }
 
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
@@ -54,7 +61,7 @@ function pngExif(orientation: number) {
   return chunk
 }
 
-function cleanPng(input: Buffer): CleanImage {
+function cleanPng(input: Buffer, staticOnly: boolean): CleanImage {
   const edits = new ImageEdits(input)
   let width = 0
   let height = 0
@@ -106,7 +113,7 @@ function cleanPng(input: Buffer): CleanImage {
         if (length) frameNeedsData = false
         break
       case 'acTL':
-        check(!frames && !sawIdat && length === 8)
+        check(!staticOnly && !frames && !sawIdat && length === 8)
         frames = input.readUInt32BE(start)
         check(frames > 0)
         break
@@ -244,7 +251,7 @@ function gifBlocks(input: Buffer, start: number) {
   throw new RangeError('Оборванный блок GIF')
 }
 
-function cleanGif(input: Buffer): CleanImage {
+function cleanGif(input: Buffer, staticOnly: boolean): CleanImage {
   check(input.length >= 14)
   const width = input.readUInt16LE(6)
   const height = input.readUInt16LE(8)
@@ -261,6 +268,7 @@ function cleanGif(input: Buffer): CleanImage {
       return { data: edits.finish(), type: 'image/gif', width, height }
     }
     if (block === 0x2c) {
+      check(!staticOnly || images === 0)
       check(offset + 9 <= input.length)
       const frameWidth = input.readUInt16LE(offset + 4)
       const frameHeight = input.readUInt16LE(offset + 6)
@@ -283,7 +291,7 @@ function cleanGif(input: Buffer): CleanImage {
       offset += 6
       continue
     }
-    if (label === 0x01) check(offset + 13 <= input.length && input.readUInt8(offset) === 12)
+    if (label === 0x01) check(!staticOnly && offset + 13 <= input.length && input.readUInt8(offset) === 12)
     if (label === 0xff) check(offset + 12 <= input.length && input.readUInt8(offset) === 11)
     const application = label === 0xff ? input.toString('latin1', offset + 1, offset + 12) : ''
     offset = gifBlocks(input, offset)
@@ -364,7 +372,7 @@ function webpExif(original: Buffer, orientation: number) {
   return packWebpChunk('EXIF', payload)
 }
 
-function cleanWebp(input: Buffer): CleanImage {
+function cleanWebp(input: Buffer, staticOnly: boolean): CleanImage {
   check(input.length >= 20 && input.readUInt32LE(4) + 8 === input.length)
   const edits = new ImageEdits(input)
   let canvas: Dimensions | undefined
@@ -396,7 +404,7 @@ function cleanWebp(input: Buffer): CleanImage {
         alpha = true
         break
       case 'ANIM':
-        check(canvas && (flags & 2) && !animation && !still && !alpha && length === 6)
+        check(!staticOnly && canvas && (flags & 2) && !animation && !still && !alpha && length === 6)
         animation = true
         break
       case 'ANMF': {
@@ -437,15 +445,15 @@ function cleanWebp(input: Buffer): CleanImage {
   return { data, type: 'image/webp', ...oriented(dimensions, orientation) }
 }
 
-export function cleanImage(input: Buffer): CleanImage | null {
+export function cleanImage(input: Buffer, { staticOnly = false } = {}): CleanImage | null {
   if (input.length < 8) return null
   try {
-    if (input.subarray(0, 8).equals(pngSignature)) return cleanPng(input)
+    if (input.subarray(0, 8).equals(pngSignature)) return cleanPng(input, staticOnly)
     if (input.readUInt16BE() === 0xffd8) return cleanJpeg(input)
     const signature = input.toString('latin1', 0, 6)
-    if (signature === 'GIF87a' || signature === 'GIF89a') return cleanGif(input)
-    if (input.length >= 12 && input.toString('latin1', 0, 4) === 'RIFF' && input.toString('latin1', 8, 12) === 'WEBP') return cleanWebp(input)
-    if (input.toString('latin1', 4, 8) === 'ftyp') return cleanAvif(input)
+    if (signature === 'GIF87a' || signature === 'GIF89a') return cleanGif(input, staticOnly)
+    if (input.length >= 12 && input.toString('latin1', 0, 4) === 'RIFF' && input.toString('latin1', 8, 12) === 'WEBP') return cleanWebp(input, staticOnly)
+    if (!staticOnly && input.toString('latin1', 4, 8) === 'ftyp') return cleanAvif(input)
     return null
   } catch (error) {
     if (error instanceof RangeError) return null

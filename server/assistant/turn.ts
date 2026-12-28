@@ -10,10 +10,12 @@ import { smallDirectories } from './directories'
 import { changesByMessage } from './feed'
 import { formulaSummary } from './change-details'
 import { changeLabel } from './change-summary'
-import { instructions, plannerInstructions, turnData } from './prompt'
+import { instructions, photoInstructions, plannerInstructions, turnData } from './prompt'
+import { chatPhotos, type PhotoHistory } from './chat-photos'
+import type { PhotoDraft } from './photo-plans'
 import { checkedTransitions, confirmationId, isDestination, type Forwarded } from './proposals'
 import { ContextLimitError, maxContextSize, ModelError, type ModelInput, type ModelProvider, type ModelReply, type ToolResult } from './provider'
-import { callTool, compactCatalog, isWriteTool, plannerSpecs, specs } from './tools'
+import { callTool, compactCatalog, isWriteTool, plannerSpecs, specs, viewPhotosSpec } from './tools'
 import { trackModelRequests } from './usage'
 import { toolFailure } from './tool-error'
 import { callKey, previousAttempts } from './retry'
@@ -26,6 +28,7 @@ type Turn = {
   message: { id: string, text: string, clientId?: string | null }
   scope: ChatScope
   history: ModelInput['history']
+  photoHistory?: PhotoHistory
   timeZone: string
   currency: string
   now?: Date
@@ -68,17 +71,19 @@ async function waitForModel<T>(pending: Promise<T>, signal: AbortSignal): Promis
   }
 }
 
-export async function runTurn(turn: Turn): Promise<ModelReply> {
+export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: PhotoDraft, forwardPhotosFrom?: string }> {
   const { pool, provider, history, message, signal, timeZone, scope } = turn
   const now = turn.now ?? turn.originalTime ?? new Date()
   const context = { pool, scope }
-  const [catalog, charts, visibleRules, proposalId, previous, declined] = await Promise.all([
+  const [catalog, charts, visibleRules, proposalId, previous, declined, photos] = await Promise.all([
     describeCatalog(context), listCharts(context), listRules({ ...context, onlyEnabled: true }), confirmationId(pool, scope, message),
     previousAttempts(pool, scope.chatId, message.clientId), declinedRules(pool, scope),
+    chatPhotos(pool, message.id, turn.photoHistory, signal, message.text),
   ])
   const rules = ruleContext(visibleRules)
-  const builtin = scope.sectionId && (catalog.planner ?? catalog.notes)?.builtin
-  const tools = builtin === 'notes' ? plannerSpecs.filter(spec => spec.name !== 'periodSummary') : builtin ? plannerSpecs : specs
+  const builtin = scope.sectionId ? (catalog.planner ?? catalog.notes)?.builtin ?? undefined : undefined
+  const baseTools = builtin === 'notes' ? plannerSpecs.filter(spec => spec.name !== 'periodSummary') : builtin ? plannerSpecs : specs
+  const tools = turn.photoHistory?.ids.length ? [...baseTools, viewPhotosSpec] : baseTools
   const backToHome = (): ModelReply => ({
     kind: 'answer', text: builtin ? 'Откройте Главную.' : `Это не про «${catalog.sections[0]?.name ?? 'этот раздел'}».`,
     transitions: [{ sectionId: null, draft: message.text }],
@@ -103,6 +108,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   // До появления usage используем верхнюю оценку по байтам UTF-8. Новый чат поможет
   // только тогда, когда данные и последнее сообщение помещаются сами по себе.
   const baseSize = (builtin ? plannerSize : staticSize) + Buffer.byteLength(data)
+    + (photos ? Buffer.byteLength(photoInstructions + JSON.stringify(viewPhotosSpec)) : 0)
   if (baseSize + Buffer.byteLength(message.text) + 16 > maxContextSize) {
     throw new ModelError('Для этого сообщения слишком велики каталог и память. Сократите их или выберите другой раздел.')
   }
@@ -110,7 +116,8 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
   if (baseSize + historySize > maxContextSize) throw new ContextLimitError()
   signal.throwIfAborted()
   const session = provider.start({
-    instructions: builtin ? plannerInstructions : instructions, data, history, tools,
+    instructions: (builtin ? plannerInstructions : instructions) + (photos ? photoInstructions : ''), data, history, tools,
+    ...(photos?.images && { photos: photos.images }),
     beginRequest: trackModelRequests(pool, message.id),
   })
   let results: ToolResult[] = []
@@ -160,20 +167,28 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       if (reply.text.length > maxText) throw new ModelError('Превышен размер ответа модели.')
       const requested = reply.transitions?.length ? reply.transitions
         : requiredSection ? [{ sectionId: requiredSection, draft: message.text }] : []
-      const transitions = await checkedTransitions(pool, scope, message.text, requested)
+      const transitions = await checkedTransitions(pool, scope, message.text, photos?.sourceId
+        ? requested.map(t => ({ ...t, draft: t.draft.trim() || message.text || 'Фото' })) : requested)
       // Ошибка инструмента не говорит о теме сообщения. Даже если модель
       // после отказа выбрала переход, не подменяем ошибку советом сменить чат.
       if ((failures || rejected) && ((scope.sectionId && transitions.length)
         || /^это не про(?:\s|[«"]|$)/iu.test(reply.text.trim()))) throw new ModelError(failedAction)
       if (deniedTool && reply.kind !== 'clarification') throw new ModelError(failedAction)
       const parts = transitions.filter(isDestination)
-      if (!reply.text.trim() && !transitions.length) throw new ModelError('Модель вернула пустой ответ.')
+      if (!reply.text.trim() && !transitions.length && !photos?.draft) throw new ModelError('Модель вернула пустой ответ.')
       const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)
       signal.throwIfAborted()
       const comparison = logged && formulaSummary(logged.entries)
+      if (photos?.draft) {
+        if (failedWrites.size) throw new ModelError(failedAction)
+        const saved = logged?.changes.length ? logged.changes.join('\n') + '\n' : ''
+        return { kind: saved ? 'saved' : 'answer', text: saved + 'Записать так?', photoPlan: photos.draft }
+      }
       // Настройка раздела в этом же ходе подтверждается журналом. Для фактов
       // показываем только проверенные адреса и тексты отправки.
-      if (parts.length) return { kind: logged?.changes.length ? 'saved' : 'answer', text: comparison || '', transitions: parts }
+      if (parts.length) return {
+        kind: logged?.changes.length ? 'saved' : 'answer', text: comparison || '', transitions: parts, forwardPhotosFrom: photos?.sourceId,
+      }
       if (logged?.changes.length) {
         const question = reply.kind === 'clarification' && reply.text.trimEnd().endsWith('?') ? '\n' + reply.text : ''
         if (failedWrites.size && !question) throw new ModelError('Не удалось выполнить все изменения.')
@@ -216,6 +231,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
       if (seen.has(call.id)) throw new ModelError('Модель повторила идентификатор вызова.')
       seen.add(call.id)
       let step: ChatStep
+      let viewed: ToolResult['photos']
       let change: DataChange | undefined
       let extensionQuestion: string | undefined
       try {
@@ -228,7 +244,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         const outcome = prior
           ? { changed: false, result: { ...prior, alreadyApplied: true } }
           : await callTool(call, {
-              pool, scope, timeZone, source: message.text, messageId: message.id,
+              pool, scope, timeZone, source: message.text || 'Фото', messageId: message.id, photos, builtin,
               // Относительные даты относятся к исходной фразе, срок проверяем в момент записи.
               now: call.name === 'changeEntries' ? turn.now ?? new Date() : now,
               clientId: `chat:${message.id}:${reads + writes}:${key}`, retryGroupIds: priorGroupIds,
@@ -236,6 +252,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
               onCommit: notice => { change = notice },
               offer: turn.offer,
             })
+        if ('photos' in outcome) viewed = outcome.photos
         if (outcome.result && typeof outcome.result === 'object' && 'groupId' in outcome.result && !outcome.result.groupId) {
           replayed = true
         }
@@ -282,7 +299,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply> {
         return { kind: 'answer', text: !sent ? 'Не удалось отправить.' : failed ? 'Часть сообщений отправлена.' : 'Отправлено.' }
       }
       if (failures >= maxFailures) throw new ModelError(failedAction)
-      results.push({ id: call.id, output: JSON.stringify(step.result) })
+      results.push({ id: call.id, output: JSON.stringify(step.result), ...(viewed && { photos: viewed }) })
     }
   }
   throw new ModelError(deniedTool ? failedAction : 'Превышен лимит шагов одного сообщения.')

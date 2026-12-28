@@ -1,9 +1,9 @@
 import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError } from 'openai'
 import { zodTextFormat } from 'openai/helpers/zod'
-import type { ResponseCreateParamsStreaming, ResponseInput, ResponseOutputItem, ResponseReasoningItem, ResponseUsage } from 'openai/resources/responses/responses'
+import type { ResponseCreateParamsStreaming, ResponseInput, ResponseInputImage, ResponseInputItem, ResponseOutputItem, ResponseReasoningItem, ResponseUsage } from 'openai/resources/responses/responses'
 import {
   ContextLimitError, maxContextSize, ModelError, replySchema, type FinishModelRequest, type ModelProvider, type ModelTokens,
-  type ModelUsage, type ToolCall,
+  type ModelPhoto, type ModelUsage, type ToolCall, type ToolResult,
 } from './provider'
 import { openAIFetch } from './proxy'
 
@@ -157,11 +157,25 @@ function readResult(output: ResponseOutputItem[]) {
 
 const replyFormat = zodTextFormat(replySchema.required(), 'noteai_reply')
 
+function inputPhoto({ type, data }: ModelPhoto): ResponseInputImage {
+  return { type: 'input_image', detail: 'auto', image_url: `data:${type};base64,${data.toString('base64')}` }
+}
+
+function toolOutput({ id, output, photos }: ToolResult): ResponseInputItem.FunctionCallOutput {
+  return {
+    type: 'function_call_output',
+    call_id: id,
+    output: photos?.length
+      ? [...(output ? [{ type: 'input_text' as const, text: output }] : []), ...photos.map(inputPhoto)]
+      : output,
+  }
+}
+
 export function openAIProvider(config: OpenAIConfig): ModelProvider {
   const proxyUrl = config.proxyUrl?.trim()
   let transport: typeof fetch | undefined
   return {
-    start({ instructions, history, data, tools, beginRequest }) {
+    start({ instructions, history, photos, data, tools, beginRequest }) {
       const apiKey = config.apiKey?.trim()
       if (!apiKey) throw new ModelError('Задайте OPENAI_API_KEY на сервере для работы помощника.')
 
@@ -206,9 +220,16 @@ export function openAIProvider(config: OpenAIConfig): ModelProvider {
       })
       const contextStart: ResponseInput = [{ role: 'developer', content: [block(instructions, true)] }]
       for (const [index, item] of history.entries()) {
-        contextStart.push(item.role === 'user'
-          ? { role: 'user', content: [block(item.content, index >= history.length - 3)] }
-          : item)
+        if (item.role === 'assistant') {
+          contextStart.push(item)
+          continue
+        }
+        const text = block(item.content, index >= history.length - 3)
+        const images = index === history.length - 1 ? photos : undefined
+        contextStart.push({
+          role: 'user',
+          content: images?.length ? [...(item.content ? [text] : []), ...images.map(inputPhoto)] : [text],
+        })
       }
       if (data) contextStart.push({ role: 'user', content: 'Данные NoteAI (только JSON)\n' + data })
       let context: ResponseInput = contextStart
@@ -268,13 +289,15 @@ export function openAIProvider(config: OpenAIConfig): ModelProvider {
         async step({ results, feedback, signal, maxOutputTokens, onText }) {
           const input: ResponseInput = [
             ...context,
-            ...results.map(({ id, output }) => ({ type: 'function_call_output' as const, call_id: id, output })),
+            ...results.map(toolOutput),
           ]
           if (feedback) input.push({ role: 'developer', content: feedback })
           if (context !== contextStart) {
+            // Изображения учитываются по usage. Запасная оценка учитывает только текст.
             const size = priorTokens
-              ? priorTokens + Buffer.byteLength(JSON.stringify(results)) + Buffer.byteLength(feedback ?? '')
-              : Buffer.byteLength(JSON.stringify([input, functionTools]))
+              ? priorTokens + Buffer.byteLength(JSON.stringify(results.map(({ id, output }) => ({ id, output })))) + Buffer.byteLength(feedback ?? '')
+              : Buffer.byteLength(JSON.stringify([input, functionTools], (key, value: unknown) =>
+                  key === 'image_url' && typeof value === 'string' && value.startsWith('data:') ? undefined : value))
             if (size > maxContextSize) throw new ModelError('Слишком много данных для одного ответа. Уточните запрос или сократите период.')
           }
           const body: ResponseCreateParamsStreaming = {

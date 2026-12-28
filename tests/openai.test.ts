@@ -1,6 +1,8 @@
+import { deflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openAIProvider } from '../server/assistant/openai'
-import { ModelError, type ModelInput } from '../server/assistant/provider'
+import { ModelError, type ModelInput, type ModelPhoto } from '../server/assistant/provider'
+import { jpeg, png, pngChunk, uint32 } from './image-fixtures'
 
 const fakeKey = 'test-key-not-for-network'
 const modelInput: ModelInput = {
@@ -74,12 +76,79 @@ function stepInput() {
   return { results: [], signal: new AbortController().signal, maxOutputTokens: 200, onText: vi.fn() }
 }
 
+function expectedPhoto({ type, data }: ModelPhoto) {
+  return { type: 'input_image', detail: 'auto', image_url: `data:${type};base64,${data.toString('base64')}` }
+}
+
+function largePng() {
+  const width = 512
+  const height = 480
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', Buffer.concat([uint32(width), uint32(height), Buffer.from([8, 0, 0, 0, 0])])),
+    pngChunk('IDAT', deflateSync(Buffer.alloc(height * (width + 1)), { level: 0 })),
+    pngChunk('IEND'),
+  ])
+}
+
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
 
 describe('OpenAI Responses API', () => {
+  it.each(['Соотнеси детали.', ''])('передаёт фото только с текущим сообщением «%s» и учитывает usage', async (content) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(sse({ type: 'response.completed', response: { output: [message], usage } }))
+      .mockResolvedValueOnce(sse(completed(message)))
+    const onUsage = vi.fn()
+    const provider = openAIProvider({ apiKey: fakeKey, fetch, onUsage })
+    const history: ModelInput['history'] = [
+      { role: 'user', content: 'Предыдущий вопрос' },
+      { role: 'assistant', content: 'Предыдущий ответ' },
+      { role: 'user', content },
+    ]
+    const photos = [{ type: 'image/png', data: png() }, { type: 'image/jpeg', data: jpeg() }]
+    await provider.start({ ...modelInput, history, photos }).step(stepInput())
+    await provider.start({ ...modelInput, history: [...history, { role: 'user', content: 'Уточни ответ.' }] }).step(stepInput())
+
+    const [initial, next] = fetch.mock.calls.map(([, request]) => JSON.parse(String(request?.body)))
+    expect(initial.store).toBe(false)
+    expect(initial.input).toEqual([
+      prefix[0],
+      { role: 'user', content: [{ type: 'input_text', text: history[0]!.content, prompt_cache_breakpoint: { mode: 'explicit' } }] },
+      history[1],
+      { role: 'user', content: [
+        ...(content ? [{ type: 'input_text', text: content, prompt_cache_breakpoint: { mode: 'explicit' } }] : []),
+        ...photos.map(expectedPhoto),
+      ] },
+      prefix[2],
+    ])
+    expect(JSON.stringify(next.input)).not.toContain('input_image')
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(countedTokens)
+  })
+
+  it.each([true, false])('передаёт прежние фото в результате инструмента, usage первого запроса %s', async (hasUsage) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(sse({ type: 'response.completed', response: { output: [call], usage: hasUsage ? usage : undefined } }))
+      .mockResolvedValueOnce(sse({ type: 'response.completed', response: { output: [message], usage } }))
+    const onUsage = vi.fn()
+    const session = start(fetch, { onUsage })
+    const photos = [{ type: 'image/png', data: largePng() }, { type: 'image/jpeg', data: jpeg() }]
+    const output = '{"files":["схема.png","деталь.jpg"]}'
+    await session.step(stepInput())
+    await expect(session.step({ ...stepInput(), results: [{ id: 'call_test', output, photos }] }))
+      .resolves.toEqual({ reply, calls: [] })
+
+    const [first, second] = fetch.mock.calls.map(([, request]) => JSON.parse(String(request?.body)))
+    expect(first.input).toEqual(prefix)
+    expect(second.input).toEqual([...prefix, call, {
+      type: 'function_call_output', call_id: 'call_test', output: [{ type: 'input_text', text: output }, ...photos.map(expectedPhoto)],
+    }])
+    expect(second.store).toBe(false)
+    expect(onUsage.mock.calls).toEqual(hasUsage ? [[countedTokens], [countedTokens]] : [[countedTokens]])
+  })
+
   it('останавливает разросшийся результат запроса до отправки и не приписывает его размер истории чата', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(sse({
       type: 'response.completed', response: { output: [call], usage: { ...usage, input_tokens: 220_000 } },

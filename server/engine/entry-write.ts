@@ -14,7 +14,7 @@ import { activeEntry, archiveUntil } from './entry-read'
 import { EngineError } from './errors'
 import { scopeViolation, type ChatAccess } from './scope'
 
-type Clock = { now: Date, timeZone: string }
+type Clock = { now: Date, timeZone: string, photoNames?: string[] }
 type Row = PlannerEntry
 type Content = Extract<EntryCommand, { op: 'create' | 'update' }>
 
@@ -22,8 +22,8 @@ function invalid(message: string): never {
   throw new EngineError('VALIDATION', message)
 }
 
-function checkAttachments(before: string, after: string) {
-  if (!before.includes('![[')) return
+function checkAttachments(before: string, after: string, photoNames: string[] = []) {
+  if (!before.includes('![[') && !after.includes('![[') && !photoNames.length) return
   const available = new Map<string, number>()
   for (const { name } of entryFileTokens(after)) available.set(name, (available.get(name) ?? 0) + 1)
   for (const { name } of entryFileTokens(before)) {
@@ -31,6 +31,11 @@ function checkAttachments(before: string, after: string) {
     if (!count) invalid('Сохраните вложения ![[…]] без изменений. Убрать файл можно в самой записи.')
     available.set(name, count - 1)
   }
+  for (const name of photoNames) {
+    if (available.get(name) !== 1) invalid('Не удалось вставить фото. Проверьте разметку в конце записи.')
+    available.delete(name)
+  }
+  if ([...available.values()].some(count => count > 0)) invalid('Добавляйте только фото сообщения через photos:true, без имён файлов.')
 }
 
 async function current(tx: Tx, id: string, access?: ChatAccess) {
@@ -241,6 +246,10 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       ? cmd.parentId ? resolve(cmd.parentId) : null : before?.parentId ?? null
     const parent = parentId ? await writable(tx, parentId, clock, access) : null
     const folder = cmd.op === 'create' ? !!cmd.folder : before!.folder
+    if (clock.photoNames?.length && (before?.expiresAt || before?.checkedLines
+      || (cmd.op === 'create' && (cmd.quick || cmd.checkedLines)))) {
+      invalid('Фото можно прикрепить к обычной заметке или делу. Для новой записи укажите quick:false без checkedLines.')
+    }
     const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area ?? (folder ? 'notes' : parent?.area ?? access?.entryArea ?? 'planner')
     access?.requireArea(area)
     if (parent && parent.area !== area) invalid('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
@@ -261,6 +270,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       if (cmd.ref && refs.has(cmd.ref)) invalid('Имя локальной ссылки уже занято.')
       if (cmd.quick && area === 'notes') invalid('Быстрые записи со сроком хранения доступны только в ежедневнике.')
       const data = { folder, ...values(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
+      if (access) checkAttachments('', data.body, clock.photoNames)
       checkArea(area, data)
       const [after] = await tx.insert(entries).values({
         ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
@@ -313,7 +323,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       shift = timing.shift
       patch = { ...values(data, before), ...timing.period, labelSectionId: label,
         reminder: reminderFor(cmd, timing.period, area, before) }
-      if (access && patch.body !== undefined) checkAttachments(before.body, patch.body)
+      if (access && patch.body !== undefined) checkAttachments(before.body, patch.body, clock.photoNames)
     }
     if (cmd.op === 'mark') patch.done = cmd.done
     if (cmd.op === 'delete') patch.archived = true

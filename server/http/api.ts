@@ -2,6 +2,7 @@ import { defineEventHandler, getHeader, getQuery, getRequestURL, setResponseHead
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { Chat } from '../assistant/chat'
+import { openAITranscriber, type Transcriber } from '../assistant/transcription'
 import { journalPage } from '../assistant/feed'
 import { decideRuleSuggestion } from '../assistant/rule-suggestions'
 import { listChats, updateChat } from '../assistant/threads'
@@ -24,6 +25,7 @@ import { HttpError } from './errors'
 import { eventStreams } from './events'
 import { exportRoutes } from './export'
 import { fileRoutes } from './files'
+import { transcriptionRoute } from './transcription'
 
 const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
 const plan = mutation.extend({ commands: planSchema })
@@ -81,10 +83,11 @@ function failure(event: H3Event, error: unknown) {
   return { error: { code: 'INTERNAL', message: 'Не удалось обработать запрос.' } }
 }
 
-export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = 'RUB') {
+export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = 'RUB', transcriber?: Transcriber) {
   const streams = eventStreams(pool, chat)
   const home = homeReader(pool, timeZone)
   const files = fileRoutes(pool)
+  const transcribe = transcriptionRoute(pool, transcriber ?? openAITranscriber({}))
   const exports = exportRoutes(pool, timeZone, currency)
 
   const guard = defineEventHandler(async (event) => {
@@ -212,6 +215,8 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency = '
           if ('id' in query) return await readNote({ pool, id: query.id })
           return await listNotes({ pool, sectionId: query.sectionId ?? null, query: query.q, offset: query.offset, limit: 50 })
         }
+        case 'POST /api/transcriptions': return await transcribe(event)
+        case 'POST /api/photo-plans': return await chat.decidePhoto(await readJson(event), windowId)
         case 'POST /api/proposals/confirm': {
           if (!chat.isReady()) throw new HttpError(503, 'BUSY', 'Очередь сообщений временно недоступна.')
           return await chat.confirm(await readJson(event))

@@ -1,7 +1,7 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, lt } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { db } from '../db'
-import { modelRequests } from '../db/schema'
+import { modelRequests, transcriptions } from '../db/schema'
 import { pricingFor, requestCost } from './pricing'
 import type { ModelInput } from './provider'
 
@@ -18,6 +18,10 @@ export function trackModelRequests(pool: Pool, messageId: string): NonNullable<M
   }
 }
 
+const processStart = new Date(Date.now() - process.uptime() * 1000)
+
 export async function interruptModelRequests(pool: Pool): Promise<void> {
   await db(pool).update(modelRequests).set({ outcome: 'interrupted' }).where(eq(modelRequests.outcome, 'pending'))
+  await db(pool).update(transcriptions).set({ outcome: 'interrupted' })
+    .where(and(eq(transcriptions.outcome, 'pending'), lt(transcriptions.startedAt, processStart)))
 }

@@ -10,10 +10,12 @@ const props = defineProps<{
   confirmProposal: (proposalId: string) => Promise<void>
   ruleSectionName?: string
   decidingRule: boolean
+  decidingPhoto: boolean
 }>()
 const emit = defineEmits<{
   retry: [], undone: [], openTransition: [target: ChatTransition & { name: string, chatId?: string }],
   decideRule: [decision: RuleDecision]
+  decidePhoto: [id: string, decision: RuleDecision]
 }>()
 const api = useNoteApi()
 const user = computed(() => props.message.role === 'user')
@@ -24,6 +26,7 @@ const report = computed(() => {
   return props.message.steps.findLast(step => step.ok && step.report)?.report
 })
 const ruleCard = useTemplateRef('ruleCard')
+const photoCard = useTemplateRef('photoCard')
 const rulePrompt = computed(() => {
   const suggestion = props.message.ruleSuggestion
   if (props.message.status !== 'done' || suggestion?.status !== 'pending') return
@@ -36,9 +39,16 @@ watch(rulePrompt, async (prompt) => {
   await nextTick()
   message?.focus({ preventScroll: true })
 })
+watch(() => props.message.photoPlan?.status, async (status) => {
+  if (status === 'pending' || !photoCard.value?.contains(document.activeElement)) return
+  const message = photoCard.value.closest<HTMLElement>('[data-message-id]')
+  await nextTick()
+  message?.focus({ preventScroll: true })
+})
 const text = computed(() => {
-  const { status, text, proposal, changes } = props.message
+  const { status, text, proposal, changes, photoPlan } = props.message
   if (proposal && !changes.length) return ''
+  if (photoPlan?.status === 'accepted') return changes.join('\n')
   if (status !== 'error') return text
   return text.split('\nУже применено:')[0]!
     .replace('Задайте OPENAI_API_KEY на сервере для работы помощника.', 'Для работы помощника нужен ключ OpenAI.')
@@ -56,6 +66,7 @@ const expanded = ref(false)
 const canUndo = computed(() => (props.lastChanged || expanded.value) && props.message.undo === 'available' && !undone.value)
 const outcome = computed(() => {
   const result = props.message.outcome
+  if (props.message.photoPlan && result?.label === 'Ничего не изменено' && !props.message.changes.length) return
   // Сервер уже подтвердил отмену в журнале. Старые ходы могут не войти в свежую страницу.
   return result && undone.value ? { ...result, label: 'Отменено' } : result
 })
@@ -107,7 +118,10 @@ async function undo() {
     class="text-[16px] leading-[1.55] text-highlighted lg:text-[15px]"
   >
     <template v-if="user" #body>
-      <p class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap">{{ message.text }}</p>
+      <div class="grid justify-items-end gap-1.5">
+        <ChatPhotos v-if="message.photos?.length" :photos="message.photos" />
+        <p v-if="message.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap">{{ message.text }}</p>
+      </div>
     </template>
     <template v-else #body>
       <p v-if="processing" role="status" class="truncate text-sm text-muted">
@@ -128,6 +142,7 @@ async function undo() {
         </section>
       </div>
       <div v-if="!processing && message.proposal" data-testid="chat-proposal">
+        <ChatPhotos v-if="message.photos?.length" :photos="message.photos" />
         <ul aria-live="polite" class="space-y-1">
           <li v-for="part in message.proposal.parts" :key="part.sectionId" class="wrap-anywhere" data-testid="chat-proposal-part">
             <span class="whitespace-pre-wrap">{{ part.name }}: {{ partText(part) }}</span>
@@ -143,7 +158,7 @@ async function undo() {
           </li>
         </ul>
         <UButton v-if="canConfirm" type="button" class="mt-2 min-h-11" :loading="confirming" @click="submitProposal">
-          Отправить
+          {{ message.proposal.withPhotos ? 'Передать с фото' : 'Отправить' }}
         </UButton>
         <p v-if="canConfirm && confirmError" role="alert" class="mt-1 text-sm text-error">{{ confirmError }}</p>
       </div>
@@ -156,6 +171,38 @@ async function undo() {
           {{ target.sectionId === null ? 'На главную' : `Открыть «${target.name}»` }}
         </UButton>
       </div>
+      <template v-if="!processing && message.photoPlan">
+        <div
+          v-if="message.photoPlan.status === 'pending'" ref="photoCard" :aria-busy="decidingPhoto || undefined"
+          class="mt-2 max-w-md rounded-xl border border-default px-3.5 py-3 text-[15px]"
+        >
+          <dl class="grid grid-cols-[fit-content(48%)_1fr] gap-x-4 gap-y-1.5 whitespace-pre-wrap">
+            <template v-for="(detail, index) in message.photoPlan.details" :key="index">
+              <dt class="min-w-0 wrap-anywhere text-muted" :class="{ 'col-span-2': detail.value === undefined }">{{ detail.label }}</dt>
+              <dd v-if="detail.value !== undefined" class="min-w-0 wrap-anywhere text-end text-highlighted">{{ detail.value }}</dd>
+            </template>
+          </dl>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <UButton
+              type="button" class="min-h-11 text-[15px]" :aria-disabled="decidingPhoto || undefined"
+              @click="emit('decidePhoto', message.photoPlan.id, 'accept')"
+            >
+              Записать
+            </UButton>
+            <UButton
+              type="button" variant="ghost" class="min-h-11 text-[15px]" :aria-disabled="decidingPhoto || undefined"
+              @click="emit('decidePhoto', message.photoPlan.id, 'decline')"
+            >
+              Нет
+            </UButton>
+          </div>
+        </div>
+        <p v-else-if="message.photoPlan.status === 'stale'" role="status" class="text-sm text-muted">
+          Данные изменились. Попросите проверить фото ещё раз.
+        </p>
+        <p v-else-if="message.photoPlan.status === 'declined'" role="status" class="text-sm text-muted">Не записано</p>
+        <p v-else-if="message.photoPlan.status === 'replaced'" role="status" class="text-sm text-muted">Предложение заменено</p>
+      </template>
       <TurnSummary
         v-if="!processing && outcome"
         v-model:open="expanded" :outcome="outcome" aria-live="polite"

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { ChangeDetail, ChatTransition, JournalPage, MessageItem, MessagePage, ProposalPart, StepSummary, TurnOutcome } from '../../shared/chat'
 import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { db } from '../db'
-import { changeGroups, chats, journal, messages, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
+import { changeGroups, chats, journal, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { parse } from '../engine/errors'
 import { isOverviewMaterialization } from '../engine/widgets'
 import { describeEntry } from './change-details'
@@ -15,12 +15,14 @@ import { localDay, spending, usageByMessage } from './spending'
 import type { PeriodSummary } from '../engine/period-summary'
 import { periodReport } from './period-report'
 import { readChat } from './threads'
+import { photosForMessages } from './message-files'
 
 const page = z.strictObject({
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 })
 const labels: Record<string, string> = {
+  viewPhotos: 'Рассмотрел фото',
   describeWidgets: 'Проверил обзор', changeWidgets: 'Настроил обзор',
   describeCatalog: 'Проверил структуру разделов', runQuery: 'Проверил данные', calculate: 'Выполнил расчёт',
   readRecipe: 'Проверил команды', upcoming: 'Проверил ближайшие сроки', periodSummary: 'Подвёл итоги периода',
@@ -121,6 +123,7 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
 
 export async function summarizeStep(pool: Pool, messageId: string, step: ChatStep, timeZone: string): Promise<StepSummary> {
   const { name, ok, result } = step
+  if (ok && result && typeof result === 'object' && 'needsConfirmation' in result) return { ok, label: 'Подготовил карточку' }
   if (!ok) return { ok, label: name === 'applyPlan' ? failedStepLabel(result) : failedLabels.get(name) ?? 'Не удалось выполнить шаг' }
   if (result && typeof result === 'object' && ('alreadyApplied' in result || ('groupId' in result && result.groupId === ''))) {
     return { ok, label: 'Проверил уже применённые изменения' }
@@ -178,7 +181,7 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
     id: string, text: string, createdAt: Date | string, sectionName: string | null, cursor: number, manual: boolean
   }>(sql`
     with entries as not materialized (
-      select m.id, m.text, m.created_at as "createdAt", s.name as "sectionName",
+      select m.id, coalesce(nullif(m.text, ''), 'Фото') as text, m.created_at as "createdAt", s.name as "sectionName",
         m.position::bigint * 2 as cursor, false as manual
       from ${messages} m join ${chats} c on c.id = m.chat_id left join ${sections} s on s.id = c.section_id
       where m.role = 'user' and m.status <> 'processing'
@@ -241,8 +244,9 @@ async function pageLinks(pool: Pool, rows: Links[], timeZone: string) {
     database.select({
       proposalId: proposalDeliveries.proposalId, sectionId: proposalDeliveries.sectionId, error: proposalDeliveries.error,
       messageId: proposalDeliveries.messageId, chatId: chats.id, status: messages.status,
-      kind: messages.resultKind, text: messages.text,
+      kind: messages.resultKind, text: messages.text, card: photoPlans.status,
     }).from(proposalDeliveries).leftJoin(messages, eq(messages.replyTo, proposalDeliveries.messageId))
+      .leftJoin(photoPlans, eq(photoPlans.messageId, proposalDeliveries.messageId))
       .leftJoin(chats, and(eq(chats.id, messages.chatId), eq(chats.archived, false)))
       .where(inArray(proposalDeliveries.proposalId, proposalIds)),
     replacedParts(database, proposalIds),
@@ -274,7 +278,7 @@ async function pageLinks(pool: Pool, rows: Links[], timeZone: string) {
         else if (delivery.status === 'done') {
           part.status = 'done'
           const label = changeLabel(summaries.get(delivery.messageId)?.entries ?? [])
-          part.text = label[0]!.toLowerCase() + label.slice(1)
+          part.text = delivery.card === 'pending' ? 'нужно согласие на запись' : label[0]!.toLowerCase() + label.slice(1)
         }
         else part.status = 'processing'
       }
@@ -301,6 +305,7 @@ export async function messagePage(pool: Pool, input: unknown, timeZone: string):
   const rows = await db(pool).select({
     id: messages.id, chatId: messages.chatId, clientId: messages.clientId, text: messages.text, status: messages.status,
     openMain: messages.openMain, openSectionId: messages.openSectionId, transitions: messages.transitions, needsNewChat: messages.needsNewChat,
+    card: { id: photoPlans.id, status: photoPlans.status, details: photoPlans.details },
     suggestion: {
       title: ruleSuggestions.title, text: ruleSuggestions.text, sectionId: ruleSuggestions.sectionId,
       status: ruleSuggestions.status, enabled: ruleSuggestions.enabled,
@@ -318,17 +323,23 @@ export async function messagePage(pool: Pool, input: unknown, timeZone: string):
           THEN jsonb_build_object('report', s->'report') ELSE '{}'::jsonb END)
       from jsonb_array_elements(${messages.steps}) s), '[]'::jsonb)`,
   }).from(messages).leftJoin(ruleSuggestions, eq(ruleSuggestions.messageId, messages.id))
+    .leftJoin(photoPlans, eq(photoPlans.messageId, messages.replyTo))
     .where(and(eq(messages.chatId, chat.id), or(inArray(messages.id, ids), inArray(messages.replyTo, ids)))).orderBy(messages.position)
-  const [{ summaries, results }, links] = await Promise.all([outcomes(pool, ids, timeZone), pageLinks(pool, rows, timeZone)])
+  const [{ summaries, results }, links, photos] = await Promise.all([
+    outcomes(pool, ids, timeZone), pageLinks(pool, rows, timeZone), photosForMessages(db(pool), rows.map(row => row.id)),
+  ])
   return {
     chat,
-    items: rows.map(({ openMain: _main, openSectionId: _section, transitions: _targets, confirmed, suggestion, ...row }) => {
+    items: rows.map(({ openMain: _main, openSectionId: _section, transitions: _targets, confirmed, suggestion, card, ...row }) => {
       const summary = row.replyTo ? summaries.get(row.replyTo) : undefined
       const link = links.get(row.id)
-      const forwardingOnly = !summary && (confirmed || link?.proposal)
+      const forwardingOnly = !summary && (confirmed || link?.proposal || card)
       return {
         ...row, createdAt: row.createdAt.toISOString(),
         ...link,
+        ...(link?.proposal && row.replyTo && (photos.has(row.id) || photos.has(row.replyTo)) && { proposal: { ...link.proposal, withPhotos: true } }),
+        ...(photos.has(row.id) && { photos: photos.get(row.id) }),
+        ...(card && { photoPlan: card }),
         ruleSuggestion: summary?.undo === 'undone' ? undefined : suggestion ?? undefined,
         outcome: row.replyTo && row.status !== 'processing' && !forwardingOnly ? results.get(row.replyTo) : undefined,
         changes: summary?.changes ?? [], undo: row.status === 'processing' ? null : summary?.undo ?? null,

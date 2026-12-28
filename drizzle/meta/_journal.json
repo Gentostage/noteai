@@ -162,6 +162,13 @@
       "when": 1798450485416,
       "tag": "0022_entry_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798453001230,
+      "tag": "0023_chat_media",
+      "breakpoints": true
     }
   ]
 }

@@ -21,8 +21,13 @@ import { confirmSchema, dispatchProposal, type Forwarded } from './proposals'
 import type { ToolCall, ToolSpec } from './provider'
 import { formulaGuide, goalsGuide, obligationsGuide, trackingGuide } from './recipes'
 import { widgetGuide } from './widget-guide'
+import type { ChatPhotos } from './chat-photos'
+import { previewPhotoPlan } from './photo-plans'
 
-type ToolContext = ChangeContext & { now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule }
+type ToolContext = ChangeContext & {
+  now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule,
+  photos?: ChatPhotos, builtin?: 'notes' | 'planner',
+}
 const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
   'createGoal', 'setGoalTarget', 'removeGoal'] as const
 const compactValues = z.looseObject({}).optional()
@@ -64,6 +69,8 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
     override({ jsonSchema }) {
       // Для модели достаточно формата. Сервер полностью проверяет UUID и календарные даты через Zod.
       if (jsonSchema.format === 'uuid' || jsonSchema.format === 'date') delete jsonSchema.pattern
+      if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum
+      if (typeof jsonSchema.const === 'string' || (jsonSchema.enum && jsonSchema.type === 'string')) delete jsonSchema.type
     },
   })
   delete parameters.$schema
@@ -97,8 +104,14 @@ const tools = [
       }
     }),
   tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. keep без срока хранения, restore из архива. reminder (create/update, planner): off — не напоминать, null — обычный. startAt: start в начале, 5m/15m/30m/1h/1d до, обычно 15m. Без времени: morning в 9:00 первого дня (обычно), eve накануне в 18:00.',
-    z.strictObject({ commands: entryCommandsSchema }), true, ({ commands }, ctx) => changeEntries(commands, ctx),
-    z.strictObject({ commands: z.array(z.looseObject({
+    z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
+      if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
+      if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
+      const first = commands[0]
+      if (first?.op === 'create') first.area ??= ctx.builtin ?? 'notes'
+      return ctx.photos.attach(commands, ctx)
+    },
+    z.strictObject({ photos: z.literal(true).optional(), commands: z.array(z.looseObject({
       op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']),
       reminder: reminderSchema.nullable().optional(),
     })) })),
@@ -124,6 +137,13 @@ const tools = [
   tool('applyPlan', 'Настройки и записи атомарно.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
     async ({ commands, expectedSchemaVersion }, ctx) => {
+      if (ctx.photos?.sourceId) {
+        if (!ctx.messageId) throw new EngineError('VALIDATION', 'Не найдено сообщение с фото.')
+        ctx.photos.draft = undefined
+        const draft = await previewPhotoPlan(commands, ctx.photos.sourceId, { ...ctx, messageId: ctx.messageId, expectedSchemaVersion })
+        ctx.photos.draft = draft
+        return { needsConfirmation: true, details: draft.details }
+      }
       const result = await applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true })
       if (!result.formulaChanges) return result
       // Полная сверка живёт в журнале. Большая таблица не должна занять весь контекст.
@@ -189,13 +209,22 @@ const plannerNames = new Set([
 ])
 export const plannerSpecs = specs.filter(tool => plannerNames.has(tool.name))
 
+const viewPhotosSchema = z.strictObject({ messageId: z.uuid().toLowerCase().optional() })
+export const viewPhotosSpec: ToolSpec = {
+  name: 'viewPhotos', description: 'Прежние фото этого чата, по умолчанию последние.',
+  parameters: { type: 'object', properties: { messageId: { type: 'string' } }, additionalProperties: false },
+}
+
 export function isWriteTool(name: string): boolean {
   return tools.some(tool => tool.spec.name === name && tool.write)
 }
 
 export async function callTool(call: ToolCall, context: ToolContext) {
   const entry = tools.find(t => t.spec.name === call.name)
-  if (!entry) throw new EngineError('VALIDATION', 'Неизвестный инструмент.')
+  if (context.photos?.sourceId && ((entry?.write && !['applyPlan', 'changeEntries'].includes(call.name))
+    || call.name === 'confirmProposal' || call.name === 'suggestRule')) {
+    throw new EngineError('VALIDATION', 'В сообщении с фото доступна только карточка записи и прикрепление фото по просьбе пользователя.')
+  }
   let args: unknown
   try {
     args = JSON.parse(call.arguments)
@@ -203,7 +232,13 @@ export async function callTool(call: ToolCall, context: ToolContext) {
   catch {
     throw new EngineError('VALIDATION', 'Аргументы инструмента должны быть объектом JSON.')
   }
+  if (call.name === viewPhotosSpec.name) {
+    if (!context.photos) throw new EngineError('VALIDATION', 'В этом чате нет фото.')
+    const photos = await context.photos.view(parse(viewPhotosSchema, args).messageId)
+    return { result: { count: photos?.length ?? 0 }, changed: false, photos }
+  }
+  if (!entry) throw new EngineError('VALIDATION', 'Неизвестный инструмент.')
   const result = await entry.invoke(args, context)
-  const unchanged = result && typeof result === 'object' && 'groupId' in result && result.groupId === ''
+  const unchanged = result && typeof result === 'object' && ('needsConfirmation' in result || ('groupId' in result && result.groupId === ''))
   return { result, changed: entry.write && !unchanged }
 }

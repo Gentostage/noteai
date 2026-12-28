@@ -1,0 +1,52 @@
+import { FormData as UndiciFormData } from 'undici'
+import { z } from 'zod'
+import { ModelError } from './provider'
+import { openAIFetch } from './proxy'
+
+type OpenAITranscriptionConfig = { apiKey?: string, model?: string, proxyUrl?: string, fetch?: typeof fetch }
+
+export type Transcriber = {
+  model: string
+  transcribe(wav: Buffer, signal: AbortSignal): Promise<string>
+}
+
+const transcriptionResponse = z.object({ text: z.string() })
+
+export function openAITranscriber(config: OpenAITranscriptionConfig): Transcriber {
+  const model = config.model?.trim() || 'gpt-transcribe'
+  const proxyUrl = config.proxyUrl?.trim()
+  // Встроенный fetch и отдельно установленный undici распознают каждый свой FormData.
+  const MultipartForm = proxyUrl && !config.fetch ? UndiciFormData : FormData
+  let transport: typeof fetch | undefined
+  return {
+    model,
+    async transcribe(wav, signal) {
+      signal.throwIfAborted()
+      const apiKey = config.apiKey?.trim()
+      if (!apiKey) throw new ModelError('Для распознавания речи нужен ключ OpenAI.')
+      try {
+        const request = transport ??= openAIFetch(proxyUrl, config.fetch)
+        const form = new MultipartForm()
+        form.append('model', model)
+        form.append('file', new Blob([Buffer.from(wav)], { type: 'audio/wav' }), 'dictation.wav')
+        form.append('languages[]', 'ru')
+        form.append('languages[]', 'en')
+        const response = await request('https://api.openai.com/v1/audio/transcriptions', {
+          method: 'POST', headers: { Authorization: `Bearer ${apiKey}` }, body: form as FormData,
+          redirect: 'error', signal,
+        })
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined)
+          throw new Error()
+        }
+        const result = transcriptionResponse.parse(await response.json())
+        signal.throwIfAborted()
+        return result.text
+      }
+      catch {
+        signal.throwIfAborted()
+        throw new ModelError('Не удалось получить расшифровку OpenAI.')
+      }
+    },
+  }
+}

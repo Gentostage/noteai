@@ -1,5 +1,8 @@
-import type { ChatEvent, ChatItem, MessageItem, MessagePage } from '#shared/chat'
+import type { ChatEvent, ChatItem, MessageItem, MessagePage, PhotoPlan } from '#shared/chat'
+import type { FileInfo } from '#shared/files'
 import type { DataChange } from '#shared/live'
+import type { DraftPhoto } from './useChatPhotos'
+import type { VoiceDraft } from './useChatVoice'
 import { RequestError } from './useNoteApi'
 
 type Submission = {
@@ -7,6 +10,9 @@ type Submission = {
   text: string
   chatId?: string | null
   sectionId: string | null
+  photos?: FileInfo[]
+  fileIds?: string[]
+  voiceDraftId?: string
 }
 
 type ChatChange = { title: string } | { archived: true }
@@ -18,6 +24,9 @@ export type ChatView = {
   sectionId: string | null
   details: ChatItem | null
   draft: string
+  photos: DraftPhoto[]
+  photoError: string
+  voice: VoiceDraft
   scrollTop: number
   follow: boolean
   items: MessageItem[]
@@ -45,6 +54,10 @@ export type ChatArea = {
 
 const storageKey = 'noteai:pending-chats'
 const legacyStorageKey = 'noteai:pending'
+
+export function hasChatDraft(state: ChatView) {
+  return !!(state.draft.trim() || state.photos.length || state.voice.audio || state.voice.status !== 'idle')
+}
 
 function persisted(): Submission[] {
   try {
@@ -86,6 +99,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   const suggestedDrafts = new WeakSet<ChatView>()
   const submissions = new Set<ChatView>()
   const ruleDecisions = reactive(new Set<string>())
+  const photoDecisions = reactive(new Set<string>())
   const unrefreshedDecisions = new Set<string>()
   let active: ChatArea | undefined
   let alive = true
@@ -97,6 +111,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
 
   function needsDecisionRefresh(item: MessageItem) {
     return item.ruleSuggestion?.status === 'pending' || unrefreshedDecisions.has(item.id)
+      || item.photoPlan?.status === 'pending'
       || item.proposal?.parts.some(part => part.status === 'pending' || part.status === 'processing')
   }
 
@@ -112,6 +127,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   function makeChat(sectionId: string | null, chatId: string | null = null): ChatView {
     return reactive({
       key: chatId ?? newClientId(), chatId, sectionId, details: null, draft: '', scrollTop: 0, follow: true,
+      photos: [], photoError: '', voice: { status: 'idle', error: '' },
       items: [], before: null, loaded: chatId === null, loadingMore: false, loadError: '',
       sending: false, sendError: '', archived: false, early: [], request: 0,
     })
@@ -169,7 +185,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
 
   function select(area: ChatArea, state: ChatView) {
     const previous = area.selected
-    if (previous && !previous.chatId && !previous.draft.trim() && !previous.pending && previous !== state) {
+    if (previous && !previous.chatId && !hasChatDraft(previous) && !previous.pending && previous !== state) {
       area.drafts = area.drafts.filter(draft => draft !== previous)
     }
     area.selected = state
@@ -182,7 +198,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   }
 
   function create(area: ChatArea) {
-    if (area.selected && !area.selected.chatId && !area.selected.draft.trim() && !area.selected.pending) return
+    if (area.selected && !area.selected.chatId && !hasChatDraft(area.selected) && !area.selected.pending) return
     const state = makeChat(area.sectionId)
     area.drafts.push(state)
     select(area, state)
@@ -299,6 +315,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
             if (updated.ruleSuggestion?.status !== 'pending') unrefreshedDecisions.delete(item.id)
             item.proposal = updated.proposal
             item.ruleSuggestion = updated.ruleSuggestion
+            item.photoPlan = updated.photoPlan
             item.outcome = updated.outcome
             item.changes = updated.changes
             item.undo = updated.undo
@@ -329,10 +346,15 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     finally { state.loadingMore = false }
   }
 
-  function attach(state: ChatView, chatId: string, area: ChatArea) {
+  function attach(state: ChatView, chatId: string, area: ChatArea): ChatView {
     const existing = chats.get(chatId)
     if (existing && existing !== state) {
       // Список мог открыть чат до получения потерянного или повторного подтверждения POST.
+      if (!hasChatDraft(state) && hasChatDraft(existing)) {
+        if (area.selected === state) area.selected = existing
+        area.drafts = area.drafts.filter(draft => draft !== state)
+        return existing
+      }
       state.details = existing.details
       state.items = existing.items
       state.before = existing.before
@@ -350,12 +372,35 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     state.chatId = chatId
     chats.set(chatId, state)
     area.drafts = area.drafts.filter(draft => draft !== state)
+    return state
   }
 
-  async function send(state: ChatView, text?: string, retryOf?: string) {
-    if (state.archived || state.sending || (text && state.pending)) return
-    if (text) {
-      state.pending = { text, clientId: retryOf ? `retry:${retryOf}` : newClientId(), chatId: state.chatId, sectionId: state.sectionId }
+  function editPending(state: ChatView) {
+    const request = state.pending
+    if (!request || state.sending || hasChatDraft(state)) return
+    editDraft(state, request.text)
+    state.photos = (request.photos ?? []).map(file => ({ id: file.id, name: file.name, file }))
+    state.voice.draftId = request.voiceDraftId
+    acknowledge(state)
+  }
+
+  async function send(state: ChatView, text?: string, retryOf?: MessageItem) {
+    if (state.archived || state.sending || (text !== undefined && state.pending)) return
+    if (text !== undefined) {
+      const photos = retryOf ? retryOf.photos ?? [] : state.photos.flatMap(photo => photo.file ? [photo.file] : [])
+      if (!retryOf && (photos.length !== state.photos.length || state.voice.status !== 'idle' || state.voice.audio || (!text && !photos.length))) return
+      state.pending = {
+        text, clientId: retryOf ? `retry:${retryOf.id}` : newClientId(), chatId: state.chatId, sectionId: state.sectionId,
+        ...(photos.length && { photos }),
+        ...(!retryOf && photos.length && { fileIds: photos.map(photo => photo.id) }),
+        ...(!retryOf && state.voice.draftId && { voiceDraftId: state.voice.draftId }),
+      }
+      if (!retryOf) {
+        editDraft(state, '')
+        state.photos = []
+        state.photoError = ''
+        state.voice = { status: 'idle', error: '' }
+      }
       submissions.add(state)
       savePending()
     }
@@ -364,13 +409,16 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     state.sending = true
     state.sendError = ''
     try {
-      const { chatId } = await api<{ id: string, chatId: string }>('/messages', { method: 'POST', body: request })
+      const { clientId, text, fileIds, voiceDraftId, chatId: requestedChat, sectionId } = request
+      const { chatId } = await api<{ id: string, chatId: string }>('/messages', {
+        method: 'POST', body: { clientId, text, chatId: requestedChat, sectionId, fileIds, voiceDraftId },
+      })
       if (!alive) return
       const area = areaFor(state.sectionId)
-      if (!state.chatId) attach(state, chatId, area)
+      const resolved = state.chatId ? state : attach(state, chatId, area)
       acknowledge(state)
       void refreshArea(area)
-      await refresh(state)
+      await refresh(resolved)
     }
     catch (e) {
       if (alive && state.pending) {
@@ -383,6 +431,28 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   async function confirmProposal(state: ChatView, proposalId: string) {
     try { await api('/proposals/confirm', { method: 'POST', body: { proposalId } }) }
     finally { if (alive) await refresh(state) }
+  }
+
+  async function decidePhoto(state: ChatView, id: string, decision: RuleDecision) {
+    if (!state.items.some(item => item.photoPlan?.id === id && item.photoPlan.status === 'pending') || photoDecisions.has(id)) return
+    photoDecisions.add(id)
+    let status: PhotoPlan['status'] | undefined
+    try {
+      const result = await api<{ status: PhotoPlan['status'] }>('/photo-plans', {
+        method: 'POST', body: { id, decision },
+      })
+      status = result.status
+    }
+    catch (error) {
+      if (alive) toast.add({ title: error instanceof RequestError ? error.message : 'Не удалось сохранить решение. Повторите попытку.', color: 'error' })
+    }
+    finally {
+      if (alive) {
+        await refresh(state)
+        if (alive && (status ?? state.items.find(item => item.photoPlan?.id === id)?.photoPlan?.status) === 'accepted') onChanged()
+      }
+      photoDecisions.delete(id)
+    }
   }
 
   async function decideRule(state: ChatView, messageId: string, decision: RuleDecision) {
@@ -550,7 +620,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   })
 
   return {
-    connected, areaFor, activate, create, openChat, select, changeChat, refreshArea, refresh, loadMore, send, acknowledge,
-    editDraft, prefillDraft, confirmProposal, decideRule, ruleDecisions,
+    connected, areaFor, activate, create, openChat, select, changeChat, refreshArea, refresh, loadMore, send, editPending,
+    editDraft, prefillDraft, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions,
   }
 }

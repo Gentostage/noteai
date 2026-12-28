@@ -13,6 +13,7 @@ import { chats, messages, ruleSuggestions } from '../server/db/schema'
 import { applyPlan, changeEntries } from '../server/engine'
 import { createApi } from '../server/http/api'
 import { useTestDatabase } from './database'
+import { chatWav } from '../app/utils/chatWav'
 
 const pool = useTestDatabase()
 const timeZone = 'Europe/Moscow'
@@ -35,7 +36,9 @@ const provider: ModelProvider = {
   }),
 }
 const chat = createChat({ pool, timeZone, provider })
-const api = createApi(pool, chat, timeZone)
+const api = createApi(pool, chat, timeZone, 'RUB', {
+  model: 'gpt-transcribe', transcribe: async () => 'Только черновик',
+})
 const app = createApp()
 app.use(api.guard)
 app.use(api.handler)
@@ -131,7 +134,7 @@ it('публична только проверка живости и вход, �
   for (const [method, routes] of Object.entries({
     GET: ['/', '/api/chats', '/api/messages', '/api/journal', '/api/events', '/api/auth/session', '/api/catalog', '/api/charts', '/api/overview', '/api/home', '/api/notes', '/api/planner/entries', '/api/planner/calendar', '/api/planner/tree', '/api/planner/reminders'],
     PATCH: ['/api/chats'],
-    POST: ['/api/messages', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion', '/api/planner/entries', '/api/planner/reminders'],
+    POST: ['/api/messages', '/api/transcriptions', '/api/photo-plans', '/api/proposals/confirm', '/api/query', '/api/plan', '/api/undo', '/api/charts', '/api/widgets', '/api/auth/logout', '/api/notes', '/api/notes/suggestion', '/api/planner/entries', '/api/planner/reminders'],
     DELETE: ['/api/charts'],
   })) {
     for (const path of routes) {
@@ -240,6 +243,12 @@ it('отдаёт шаги, текст и завершение, сохраняе�
     expect(await phone.next()).toMatchObject({ type: 'accepted', messageId: id })
     expect(await phone.next()).toMatchObject({ type: 'step', messageId: id, step: { label: 'Добавил раздел «Раздел из чата»', ok: true } })
     expect(await phone.next()).toMatchObject({ type: 'data_changed', messageId: id, change: { targets: ['catalog'] } })
+    // Провайдер ответа всё ещё ждёт release. Диктовка обходит очередь и не начинает новый ход.
+    const transcription = await fetch(base + '/api/transcriptions', {
+      method: 'POST', signal: AbortSignal.timeout(3000), body: chatWav([new Int16Array(16000)], 16000),
+      headers: { ...auth, 'Content-Type': 'audio/wav', 'X-NoteAI-Draft': randomUUID() },
+    })
+    expect(await transcription.json()).toEqual({ text: 'Только черновик' })
     expect((await request('messages')).items).toMatchObject([{ id }, { status: 'processing', text: '' }])
     await phone.close()
   }

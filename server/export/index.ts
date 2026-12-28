@@ -5,7 +5,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { db, type Tx } from '../db'
 import {
-  catalogState, chats, files, goals, goalTargets, messages, options, proposalDeliveries, rules,
+  catalogState, chats, files, goals, goalTargets, messageFiles, messages, options, photoPlans, proposalDeliveries, rules,
   ruleSuggestions, sidebarGroups, widgets, widgetTemplates,
 } from '../db/schema'
 import { localFiles } from '../files/storage'
@@ -72,6 +72,8 @@ async function* manifest(tx: Tx, stage: Staging, settings: Settings, now: Date, 
     'id', 'chatId', 'openSectionId', 'openMain', 'transitions', 'position', 'role', 'text', 'status', 'resultKind',
     'replyTo', 'createdAt', 'startedAt', 'completedAt',
   ])} order by ${messages.position}`, 64)
+  yield* list('messageFiles', selectColumns(messageFiles, ['messageId', 'fileId', 'position']))
+  yield* list('photoPlans', selectColumns(photoPlans, ['messageId', 'sourceId', 'status', 'details']))
   yield* list('ruleSuggestions', selectColumns(ruleSuggestions, ['messageId', 'title', 'text', 'sectionId', 'enabled', 'status']))
   yield* list('forwardedMessages', selectColumns(proposalDeliveries, ['proposalId', 'sectionId', 'messageId']))
   yield* attachments(tx, stage)

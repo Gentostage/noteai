@@ -4,12 +4,18 @@ import type { Pool } from 'pg'
 import { fileKey, maxFileName, type FileInfo } from '../../shared/files'
 import { db, type Tx } from '../db'
 import { files } from '../db/schema'
+import { PhotoFormatError } from './image'
+import { checkPhotos } from './photos'
 import type { localFiles } from './storage'
 
 const info = { id: files.id, name: files.name, type: files.type, size: files.size, width: files.width, height: files.height }
 
 export function fileInfo(tx: Tx | ReturnType<typeof db>, id: string) {
   return tx.select(info).from(files).where(eq(files.id, id)).then(rows => rows[0])
+}
+
+function fileReceipt(tx: Tx | ReturnType<typeof db>, clientId: string) {
+  return tx.select(info).from(files).where(eq(files.clientId, clientId)).then(rows => rows[0])
 }
 
 export async function resolveFiles(tx: Tx | ReturnType<typeof db>, names: string[]): Promise<FileInfo[]> {
@@ -29,25 +35,40 @@ function safeName(original: string, number: number) {
 }
 
 export async function saveFile(pool: Pool, store: ReturnType<typeof localFiles>, clientId: string, original: string,
-  source: AsyncIterable<Buffer>, signal: AbortSignal): Promise<FileInfo> {
+  source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false): Promise<FileInfo> {
   const id = randomUUID()
-  const data = await store.write(id, source, signal)
+  const database = db(pool)
+  let data: Awaited<ReturnType<typeof store.write>>
+  try { data = await store.write(id, source, signal, photo) }
+  catch (error) {
+    // При повторе назначение clientId определяет первый файл, даже если новое тело отличается.
+    if (!(error instanceof PhotoFormatError)) throw error
+    const prior = await fileReceipt(database, clientId)
+    if (!prior) throw error
+    await checkPhotos(database, [prior.id], store)
+    signal.throwIfAborted()
+    return prior
+  }
   // Общая блокировка планов здесь не нужна. Одновременные загрузки разрешают
   // конфликт по уникальным индексам имени и квитанции уже после записи файла.
   let saved = false
   try {
-    const receipt = await db(pool).transaction(async (tx) => {
+    const receipt = await database.transaction(async (tx) => {
       for (let n = 1; ; n++) {
         signal.throwIfAborted()
         const [inserted] = await tx.insert(files).values({ ...data, id, clientId, name: safeName(original, n) })
           .onConflictDoNothing().returning(info)
         signal.throwIfAborted()
         if (inserted) return inserted
-        const [prior] = await tx.select(info).from(files).where(eq(files.clientId, clientId))
+        const prior = await fileReceipt(tx, clientId)
         if (prior) return prior
       }
     })
     saved = receipt.id === id
+    if (photo && !saved) {
+      await checkPhotos(database, [receipt.id], store)
+      signal.throwIfAborted()
+    }
     return receipt
   }
   finally {

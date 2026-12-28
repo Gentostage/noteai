@@ -663,8 +663,9 @@ const sidebarEvents = {
       :section-name="sectionName" :sections="sections" :example="memory ? undefined : example"
       :area-error="area.error" :refresh-area="reloadChats"
       :refresh="chatStore.refresh" :load-more="chatStore.loadMore" :send="chatStore.send"
-      :confirm-proposal="chatStore.confirmProposal" :acknowledge="chatStore.acknowledge"
+      :confirm-proposal="chatStore.confirmProposal" :edit-draft="chatStore.editDraft" :edit-pending="chatStore.editPending"
       :decide-rule="chatStore.decideRule" :rule-decisions="chatStore.ruleDecisions"
+      :decide-photo="chatStore.decidePhoto" :photo-decisions="chatStore.photoDecisions"
       @reveal="reveal" @collapse="collapse" @history="openHistory" @create="createChat" @open-transition="openChatTransition"
     />
     <ReminderCard v-if="catalog && reminders.card.items.length" :card="reminders.card" class="reminder" />

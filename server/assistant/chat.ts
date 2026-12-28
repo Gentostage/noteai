@@ -1,9 +1,9 @@
-import { and, asc, eq, isNotNull, isNull, lt, ne } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Pool, PoolClient } from 'pg'
 import type { z } from 'zod'
 import { db } from '../db'
-import { chats, messages, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
+import { chats, messageFiles, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { EngineError, parse } from '../engine/errors'
 import { ContextLimitError, ModelError, type ModelProvider, type ModelReply } from './provider'
 import type { ChatEvent } from '../../shared/chat'
@@ -15,6 +15,7 @@ import { insertTurn, sendMessageSchema } from './threads'
 import { confirmSchema, dispatchProposal, isDestination, type Forwarded } from './proposals'
 import { failedAction, runTurn } from './turn'
 import { interruptModelRequests } from './usage'
+import { decidePhotoPlan, postPhotoPlan, type PhotoDraft } from './photo-plans'
 
 export type { ChatEvent } from '../../shared/chat'
 
@@ -41,7 +42,7 @@ export function createChat({
   }
 
   async function finish(messageId: string, status: 'done' | 'error', text: string,
-    result?: ModelReply & { suggestion?: RuleSuggestion }, completedAt: Date | null = new Date(), needsNewChat = false) {
+    result?: ModelReply & { suggestion?: RuleSuggestion, photoPlan?: PhotoDraft, forwardPhotosFrom?: string }, completedAt: Date | null = new Date(), needsNewChat = false) {
     if (status === 'error') {
       const applied = (await changesByMessage(pool, [messageId], timeZone)).get(messageId)?.changes ?? []
       if (applied.length) text += `\nУже применено:\n${applied.join('\n')}`
@@ -50,8 +51,8 @@ export function createChat({
     }
     const chatId = await database.transaction(async (tx) => {
       const [entry] = await tx.update(messages).set({ status, completedAt }).where(eq(messages.id, messageId))
-        .returning({ chatId: messages.chatId })
-      if (result?.transitions?.some(isDestination)) {
+        .returning({ id: messages.id, chatId: messages.chatId, position: messages.position })
+      if (result?.transitions?.some(isDestination) || result?.photoPlan) {
         // dispatchProposal берёт ту же блокировку до проверки более свежих предложений.
         await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, entry!.chatId)).for('update')
       }
@@ -60,6 +61,13 @@ export function createChat({
         transitions: result?.transitions ?? [],
       }).where(eq(messages.replyTo, messageId)).returning({ id: messages.id })
       if (result?.suggestion) await tx.insert(ruleSuggestions).values({ ...result.suggestion, messageId: reply!.id })
+      if (result?.photoPlan) await postPhotoPlan(tx, entry!, result.photoPlan)
+      // При уточнении на Главной снимки находятся в прежней реплике.
+      // Закрепляем их за предложением, не меняя текст и вложения пользователя.
+      if (result?.forwardPhotosFrom && result.forwardPhotosFrom !== messageId) {
+        await tx.execute(sql`insert into ${messageFiles} (message_id, file_id, position)
+          select ${reply!.id}, file_id, position from ${messageFiles} where message_id = ${result.forwardPhotosFrom}`)
+      }
       return entry!.chatId
     })
     // В SSE и при переподключении доступен только подтверждённый итог.
@@ -82,19 +90,36 @@ export function createChat({
       .where(and(eq(messages.replyTo, messageId), eq(messages.chatId, chatId)))
     if (!reply) throw new Error('В ленте отсутствует ответ для сообщения.')
     if (reply.archived) return finish(messageId, 'error', 'Раздел перенесён в архив до начала обработки сообщения.')
-    const previous = await database.select({ role: messages.role, content: messages.text, transitions: messages.transitions }).from(messages)
+    const previous = await database.select({
+      id: messages.id, role: messages.role, content: messages.text, transitions: messages.transitions, kind: messages.resultKind,
+      count: sql<number>`(select count(*)::int from ${messageFiles} where message_id = ${messages.id})`,
+      plan: { status: photoPlans.status, details: photoPlans.details, sourceId: photoPlans.sourceId },
+    }).from(messages).leftJoin(photoPlans, eq(photoPlans.messageId, messages.replyTo))
       .where(and(eq(messages.chatId, chatId), lt(messages.position, message.position), ne(messages.status, 'processing')))
       .orderBy(asc(messages.position))
-    const history = previous.map(({ role, content, transitions }) => ({
-      role, content: transitions.length && !content ? 'Предложение отправки: ' + JSON.stringify(transitions) : content,
-    }))
+    // Уточнения сохраняют требование согласия, но повторно отправлять снимки не нужно.
+    let correction: string | undefined
+    const history = previous.map(({ id, role, content, transitions, count, plan, kind }) => {
+      if (transitions.length && !content) content = 'Предложение отправки: ' + JSON.stringify(transitions)
+      if (role === 'user' && count) {
+        correction = id
+        content += `\n[Фото: ${count}, messageId: ${id}]`
+      }
+      if (role === 'assistant' && kind !== 'clarification') correction = plan?.status === 'replaced' ? plan.sourceId : undefined
+      if (plan) content += `\n[Карточка: ${plan.status}] ` + JSON.stringify(plan.details)
+      return { role, content }
+    })
+    const photoHistory = {
+      ids: previous.filter(row => row.role === 'user' && row.count).map(row => row.id),
+      correction,
+    }
     history.push({ role: message.role, content: message.text })
     const steps: ChatStep[] = []
     let suggestion: RuleSuggestion | undefined
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeoutMs)])
     try {
       const result = await runTurn({
-        pool, provider, message, history, timeZone, currency, signal, requestTimeoutMs, scope: { chatId, sectionId: reply.sectionId },
+        pool, provider, message, history, photoHistory, timeZone, currency, signal, requestTimeoutMs, scope: { chatId, sectionId: reply.sectionId },
         now, originalTime: originalTime ?? undefined,
         forwarded: parts => notifyForwarded(chatId, parts),
         offer(candidate) {
@@ -247,6 +272,9 @@ export function createChat({
         if (forwarded.length) schedule()
         return { ok: true }
       })
+    },
+    decidePhoto(input: unknown, windowId?: string) {
+      return decidePhotoPlan(pool, timeZone, input, change => emit({ type: 'data_changed', change, windowId }))
     },
     list(input: unknown = {}) {
       return messagePage(pool, input, timeZone)

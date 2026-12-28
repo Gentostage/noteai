@@ -5,13 +5,13 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { aggregateNames, fieldTypeNames } from '../../shared/fields'
 import type { FieldValue } from '../../shared/fields'
-import type { ComputedField } from '../../shared/commands'
+import type { ComputedField, Plan } from '../../shared/commands'
 import type { GoalPeriod } from '../../shared/goal-period'
 import type { GoalQuery, GoalView } from '../../shared/goals'
 import type { EventSpec } from '../../shared/events'
 import type { CellValue, ChartMeta } from '../../shared/model'
 import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widgets'
-import { replyKinds, type ChatTransition } from '../../shared/chat'
+import { replyKinds, type ChatTransition, type PhotoPlan } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
 import { entryAreas, type EntryBinding } from '../../shared/planner'
 import type { Reminder } from '../../shared/reminders'
@@ -247,6 +247,45 @@ export const messages = app.table('messages', {
   check('message_status', sql`${t.status} in ('processing', 'done', 'error')`),
   check('message_result_kind', sql`${t.resultKind} is null or (
     ${t.role} = 'assistant' and ${t.status} = 'done' and ${t.resultKind} in ('saved', 'answer', 'clarification'))`),
+])
+
+export const messageFiles = app.table('message_files', {
+  messageId: uuid('message_id').notNull().references(() => messages.id),
+  fileId: uuid('file_id').notNull().references(() => files.id),
+  position: integer().notNull(),
+}, t => [
+  primaryKey({ columns: [t.messageId, t.position] }),
+  uniqueIndex('message_file_once').on(t.messageId, t.fileId),
+  check('message_file_position', sql`${t.position} between 0 and 4`),
+])
+
+export const photoPlans = app.table('photo_plans', {
+  id: uuid().primaryKey().defaultRandom(),
+  messageId: uuid('message_id').notNull().unique().references(() => messages.id),
+  sourceId: uuid('source_id').notNull().references(() => messages.id),
+  schemaVersion: integer('schema_version').notNull(),
+  commands: jsonb().$type<Plan>().notNull(),
+  details: jsonb().$type<PhotoPlan['details']>().notNull(),
+  fingerprint: text().notNull(),
+  status: text().$type<PhotoPlan['status']>().notNull().default('pending'),
+}, t => [check('photo_plan_status', sql`${t.status} in ('pending', 'accepted', 'declined', 'replaced', 'stale')`)])
+
+export const transcriptions = app.table('transcriptions', {
+  id: uuid().primaryKey().defaultRandom(),
+  draftId: uuid('draft_id').notNull(),
+  sectionId: uuid('section_id').references(() => sections.id),
+  chatId: uuid('chat_id').references(() => chats.id),
+  messageId: uuid('message_id').references(() => messages.id),
+  model: text().notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  audioMs: integer('audio_ms').notNull(),
+  outcome: text({ enum: ['pending', 'success', 'error', 'interrupted'] }).notNull().default('pending'),
+  cost: numeric(),
+}, t => [
+  index('transcription_draft').on(t.draftId),
+  index('transcription_chat').on(t.chatId),
+  index('transcription_message').on(t.messageId),
+  check('transcription_outcome', sql`${t.outcome} in ('pending', 'success', 'error', 'interrupted')`),
 ])
 
 export const ruleSuggestions = app.table('rule_suggestions', {

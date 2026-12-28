@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Pool } from 'pg'
 import { createChat } from './assistant/chat'
 import { openAIProvider } from './assistant/openai'
+import { openAITranscriber } from './assistant/transcription'
 import { assertLocalAccessHost } from './auth/local-access'
 import { createApi } from './http/api'
 import { clearExpiredEntries } from './engine/entry-life'
@@ -17,12 +18,14 @@ function createRuntime() {
   const currency = process.env.NOTEAI_CURRENCY?.trim().toUpperCase() || 'RUB'
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('В NOTEAI_CURRENCY нужен трёхбуквенный код валюты.')
   const effort = process.env.OPENAI_REASONING_EFFORT
+  const credentials = { apiKey: process.env.OPENAI_API_KEY, proxyUrl: process.env.AI_PROXY_URL }
   const provider = openAIProvider({
-    apiKey: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL, proxyUrl: process.env.AI_PROXY_URL,
+    ...credentials, model: process.env.OPENAI_MODEL,
     effort: effort === 'low' || effort === 'none' ? effort : undefined,
   })
   const chat = createChat({ pool, provider, timeZone, currency })
-  const api = createApi(pool, chat, timeZone, currency)
+  const transcriber = openAITranscriber({ ...credentials, model: process.env.OPENAI_TRANSCRIBE_MODEL })
+  const api = createApi(pool, chat, timeZone, currency, transcriber)
   const shutdown = new AbortController()
   let startup: Promise<void> | undefined
   let closing: Promise<void> | undefined

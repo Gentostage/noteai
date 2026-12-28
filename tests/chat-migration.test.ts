@@ -6,6 +6,32 @@ import { messagePage } from '../server/assistant/feed'
 import { listNotes, listRules, undoGroup } from '../server/engine'
 import { temporaryDatabase } from './temp-db'
 
+it('добавляет фото и диктовки к 0022, оставляя прежнюю переписку и стоимость без изменений', async () => {
+  const instance = temporaryDatabase()
+  const { pool } = instance
+  const chatId = randomUUID()
+  const messageId = randomUUID()
+  try {
+    await instance.create()
+    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' })
+    for (const migration of migrations.slice(0, 23)) await pool.query(migration.sql.join('\n'))
+    await pool.query("insert into app.chats (id, title) values ($1, 'До обновления')", [chatId])
+    await pool.query(`insert into app.messages (id, chat_id, role, client_id, text, status, reply_to) values
+      ($2, $1, 'user', 'text', 'Когда?', 'done', null),
+      (gen_random_uuid(), $1, 'assistant', null, 'Завтра.', 'done', $2)`, [chatId, messageId])
+    await pool.query(`insert into app.model_requests (message_id, model, outcome, started_at, input, output, cost)
+      values ($1, 'test', 'success', now(), 88, 10, 0.00023)`, [messageId])
+    for (const migration of migrations.slice(23)) await pool.query(migration.sql.join('\n'))
+    const { items, chat } = await messagePage(pool, { chatId }, 'UTC')
+    expect(items.map(row => row.text)).toEqual(['Когда?', 'Завтра.'])
+    expect(items.every(row => !row.photos && !row.photoPlan)).toBe(true)
+    expect(items[0]!.id).toBe(messageId)
+    expect(chat?.totalTokens).toEqual({ tokens: 98, unknown: false })
+    expect(chat?.totalCost).toEqual({ cost: '0.00023', unknown: false })
+  }
+  finally { await instance.close() }
+})
+
 it('переносит переписку 0006, ответы, статистику и правила в один Основной, сохраняя исходные ключи', async () => {
   const instance = temporaryDatabase()
   const { pool } = instance

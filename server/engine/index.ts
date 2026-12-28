@@ -10,7 +10,7 @@ import { entryCommandsSchema, type EntryCommand, type EntryResult } from '../../
 import { widgetPlanSchema, type WidgetPlan } from '../../shared/widgets'
 import { withTransaction } from '../db'
 import type { Tx } from '../db'
-import { catalogState, changeGroups, fields, journal } from '../db/schema'
+import { catalogState, changeGroups, fields, journal, messageFiles } from '../db/schema'
 import type { Change } from '../db/schema'
 import { execute, type CommandContext } from './commands'
 import { finishEvents } from './event-data'
@@ -148,10 +148,10 @@ async function preventDuplicateRows(tx: Tx, changes: Change[], previous: string[
   }
 }
 
-type VerifyPlan = (tx: Tx, phase: 'before' | 'after') => Promise<void>
+type VerifyPlan = (tx: Tx, phase: 'before' | 'after', changes: Change[]) => Promise<void>
 type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | { note: NoteWrite, editId?: string }
-  | { entries: EntryCommand[], editId?: string, windowId?: string }
+  | { entries: EntryCommand[], editId?: string, windowId?: string, photoNames?: string[] }
 
 // Итог возвращается также при повторе clientId, даже если позже записи изменились.
 function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: Operation) {
@@ -196,6 +196,11 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
   const result = await withTransaction(pool, async (tx, currentVersion) => {
     const access = await chatAccess(tx, scope)
     if (messageId) await access?.message(messageId)
+    if (access && messageId && ('undo' in operation || ('commands' in operation && !operation.verify))) {
+      const [photo] = await tx.select({ id: messageFiles.fileId }).from(messageFiles)
+        .where(eq(messageFiles.messageId, messageId)).limit(1)
+      if (photo) throw new EngineError('VALIDATION', 'Изменения по фото нужно подтвердить на карточке.')
+    }
     const edit = { requestId, source, schemaVersion: currentVersion, expectedSchemaVersion }
     if ('note' in operation && operation.editId) {
       return saveEdit(tx, 'rule', 'id' in operation.note ? operation.note : {}, operation.editId, edit, async () => {
@@ -274,7 +279,7 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       batches = [{ changes: [change] }]
     }
     else if ('entries' in operation) {
-      const plan = await writeEntries(tx, operation.entries, { timeZone, now }, access)
+      const plan = await writeEntries(tx, operation.entries, { timeZone, now, photoNames: operation.photoNames }, access)
       refs = plan.refs
       batches = [plan]
     }
@@ -289,10 +294,10 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       batches = [plan]
     }
     else {
-      await operation.verify?.(tx, 'before')
+      await operation.verify?.(tx, 'before', [])
       const feedback = await planGoalFeedback(tx, operation.commands, timeZone, now, scope)
       const plan = await runCommands(tx, operation.commands, timeZone, now, access)
-      await operation.verify?.(tx, 'after')
+      await operation.verify?.(tx, 'after', plan.changes)
       if (context.retryGroupIds?.length) await preventDuplicateRows(tx, plan.changes, context.retryGroupIds)
       await setupOverview(tx, plan.changes, timeZone, !!operation.buildOverview, access)
       await feedback?.(plan.changes)
@@ -332,7 +337,7 @@ export async function changeWidgets(commands: unknown, context: ChangeContext) {
   return apply(context, { widgets: parse(widgetPlanSchema, commands) })
 }
 
-export async function changeEntries(input: unknown, context: ChangeContext & { editId?: string, windowId?: string }): Promise<EntryResult> {
+export async function changeEntries(input: unknown, context: ChangeContext & { editId?: string, windowId?: string, photoNames?: string[] }): Promise<EntryResult> {
   const entries = parse(entryCommandsSchema, input)
   const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
   const first = entries[0]!
@@ -341,7 +346,7 @@ export async function changeEntries(input: unknown, context: ChangeContext & { e
     throw new EngineError('VALIDATION', 'Автосохранение доступно только для одной ручной правки с версией или новой записи.')
   }
   const windowId = parse(z.uuid().toLowerCase().optional(), context.windowId)
-  const result = await apply(context, { entries, editId, windowId })
+  const result = await apply(context, { entries, editId, windowId, photoNames: context.photoNames })
   return { groupId: result.groupId, refs: result.refs, entries: result.entries! }
 }
 

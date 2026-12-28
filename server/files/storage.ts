@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { maxFileSize } from '../../shared/files'
-import { cleanImage } from './image'
+import { cleanImage, PhotoFormatError } from './image'
 
 export class FileTooLarge extends Error {}
 
@@ -16,7 +16,7 @@ export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/fi
   }
 
   return {
-    async write(id: string, source: AsyncIterable<Buffer>, signal: AbortSignal) {
+    async write(id: string, source: AsyncIterable<Buffer>, signal: AbortSignal, photo = false) {
       const file = path(id)
       const temp = file + '.part'
       const hash = createHash('sha256')
@@ -43,18 +43,19 @@ export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/fi
         let sha256 = hash.digest('hex')
         // Только возможные изображения после проверки размера нуждаются в разборе контейнера.
         const magic = head.toString('latin1')
-        if (/^(?:\xff\xd8|\x89PNG|GIF8|RIFF)|^.{4}ftyp/s.test(magic)) {
-          const image = cleanImage(await readFile(temp, { signal }))
-          if (image) {
-            type = image.type
-            width = image.width
-            height = image.height
-            size = image.data.length
-            if (size > maxFileSize) throw new FileTooLarge()
-            const cleaned = createHash('sha256').update(image.data).digest('hex')
-            if (sha256 !== cleaned) await writeFile(temp, image.data, { signal })
-            sha256 = cleaned
-          }
+        const image = /^(?:\xff\xd8|\x89PNG|GIF8|RIFF)|^.{4}ftyp/s.test(magic)
+          ? cleanImage(await readFile(temp, { signal }), { staticOnly: photo })
+          : null
+        if (photo && !image) throw new PhotoFormatError()
+        if (image) {
+          type = image.type
+          width = image.width
+          height = image.height
+          size = image.data.length
+          if (size > maxFileSize) throw new FileTooLarge()
+          const cleaned = createHash('sha256').update(image.data).digest('hex')
+          if (sha256 !== cleaned) await writeFile(temp, image.data, { signal })
+          sha256 = cleaned
         }
         signal.throwIfAborted()
         await rename(temp, file)
@@ -78,6 +79,16 @@ export function localFiles(directory = process.env.NOTEAI_FILES_DIR || '.data/fi
     async read(id: string) {
       const handle = await open(path(id), constants.O_RDONLY | constants.O_NOFOLLOW)
       return handle.createReadStream()
+    },
+    async readBytes(id: string, size: number, signal?: AbortSignal) {
+      const handle = await open(path(id), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const info = await handle.stat()
+        if (!info.isFile() || info.size !== size) return
+        const data = await handle.readFile({ signal })
+        if (data.length === size) return data
+      }
+      finally { await handle.close() }
     },
     remove: (id: string) => rm(path(id), { force: true }),
   }

@@ -1,5 +1,6 @@
 import type { RuleSuggestion } from './rules'
 import type { DataChange } from './live'
+import type { FileInfo } from './files'
 
 export const replyKinds = ['saved', 'answer', 'clarification'] as const
 export type ReplyKind = typeof replyKinds[number]
@@ -34,6 +35,11 @@ export type TurnUsage = {
   durationMs: number | null
 }
 export type ChangeDetail = { label: string, value?: string }
+export type PhotoPlan = {
+  id: string
+  status: 'pending' | 'accepted' | 'declined' | 'replaced' | 'stale'
+  details: ChangeDetail[]
+}
 export type TurnOutcome = { label: string, details: ChangeDetail[], usage?: TurnUsage }
 
 // cost — сумма известных цен в долларах. Отсутствие статистики у старых ходов не равно нулевой цене.
@@ -57,8 +63,10 @@ export type JournalPage = {
 export type MessageItem = {
   id: string
   chatId: string
+  photos?: FileInfo[]
+  photoPlan?: PhotoPlan
   transitions?: (ChatTransition & { name: string })[]
-  proposal?: { id: string, parts: ProposalPart[] }
+  proposal?: { id: string, parts: ProposalPart[], withPhotos?: boolean }
   ruleSuggestion?: RuleSuggestion
   needsNewChat?: boolean
   position: number

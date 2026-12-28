@@ -11,7 +11,13 @@ export class RequestError extends Error {
   }
 }
 
-type RequestOptions = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, signal?: AbortSignal, notifySelf?: boolean }
+type RequestOptions = {
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  body?: unknown
+  binary?: { body: Blob, contentType: string, headers: Record<string, string> }
+  signal?: AbortSignal
+  notifySelf?: boolean
+}
 
 // Идентификатор живёт только в документе. При дублировании вкладки хранилища могут копироваться.
 export function useWindowId() {
@@ -40,10 +46,11 @@ export function useNoteApi() {
     const response = await fetch(base + path, {
       method, signal: options.signal, credentials: 'include',
       headers: method === 'GET' ? {} : {
-        'Content-Type': 'application/json', 'X-NoteAI': '1',
+        'Content-Type': options.binary?.contentType ?? 'application/json', 'X-NoteAI': '1',
         ...(!options.notifySelf && { 'X-NoteAI-Window': windowId }),
+        ...options.binary?.headers,
       },
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.binary?.body ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     })
     const result = await response.json().catch(() => null)
     if (response.status === 401 && path !== '/auth/login') session.value = null

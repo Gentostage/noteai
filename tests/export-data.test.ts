@@ -9,7 +9,7 @@ import type { Pool } from 'pg'
 import { afterEach, expect, it, vi } from 'vitest'
 import { db } from '../server/db'
 import {
-  chats, credentials, entries, entryLinks, messages, modelRequests, rules, sessions, sidebarGroups,
+  chats, credentials, entries, entryLinks, files, messageFiles, messages, modelRequests, photoPlans, rules, sessions, sidebarGroups, transcriptions,
 } from '../server/db/schema'
 import { applyPlan, changeEntries, changeWidgets, readReminders, respondToReminders, runQuery } from '../server/engine'
 import { prepareExport } from '../server/export'
@@ -58,10 +58,11 @@ it('на пустой базе выдаёт читаемый архив и уч�
     fields: 'fields', options: 'options', relations: 'relations', goals: 'goals', goal_targets: 'goalTargets',
     widgets: 'widgets', widget_templates: 'widgetTemplates', notes: 'memory', entries: 'entries', entry_links: 'entryLinks',
     entry_reminders: 'reminders',
+    message_files: 'messageFiles', photo_plans: 'photoPlans',
     files: 'files', chats: 'chats', messages: 'messages', rule_suggestions: 'ruleSuggestions', proposal_deliveries: 'forwardedMessages',
   }
   const excluded = [
-    'credentials', 'sessions', 'model_requests', // доступ и тарификация
+    'credentials', 'sessions', 'model_requests', 'transcriptions', // доступ и тарификация
     'journal', 'change_groups', 'note_edit_requests', 'legacy_note_folders', // история, квитанции и совместимость отмены
   ]
   const { rows } = await pool.query<{ tablename: string }>("select tablename from pg_tables where schemaname = 'app'")
@@ -275,6 +276,16 @@ it('переносит переписку, память и имена групп
         steps: [{ name: secret + '-tool', ok: true, result: { private: secret + '-result' } }] },
     ])
     await database.insert(modelRequests).values({ model: secret + '-model', messageId, startedAt: new Date(), input: 1189 })
+    const fileId = randomUUID()
+    await database.insert(files).values({
+      id: fileId, clientId: secret + '-upload', name: 'Фигура.png', type: 'image/png', width: 1, height: 1, size: 96, sha256: '0'.repeat(64),
+    })
+    await database.insert(messageFiles).values({ messageId, fileId, position: 0 })
+    await database.insert(transcriptions).values({ messageId, chatId, model: secret + '-speech', draftId: randomUUID(), audioMs: 1200 })
+    await database.insert(photoPlans).values({
+      messageId, sourceId: messageId, status: 'declined', commands: [{ op: 'createRecord', collectionId: randomUUID(), values: { [randomUUID()]: secret } }],
+      schemaVersion: 5, fingerprint: secret, details: [{ label: 'Ширина', value: '18 мм' }],
+    })
     await database.update(sidebarGroups).set({ name: 'Мои списки', clientId: secret + '-sidebar' }).where(eq(sidebarGroups.id, 'tables'))
     await database.insert(rules).values([
       { title: 'Язык', text: 'Два варианта', enabled: false },
@@ -285,6 +296,9 @@ it('переносит переписку, память и имена групп
     expect(bytes.includes(secret)).toBe(false)
     expect(json).not.toMatch(/passwordHash|tokenHash|clientId|steps|requests|pricing|session|\/tmp\//i)
     expect(data.chats).toMatchObject([{ title: 'Вопросы', id: chatId }])
+    expect(data.messageFiles).toEqual([{ messageId, fileId, position: 0 }])
+    expect(data.photoPlans).toEqual([{ messageId, sourceId: messageId, status: 'declined', details: [{ label: 'Ширина', value: '18 мм' }] }])
+    expect(data.files).toMatchObject([{ id: fileId, name: 'Фигура.png' }])
     expect(data.messages).toMatchObject([
       { role: 'user', id: messageId, text: 'Название?' },
       { role: 'assistant', replyTo: messageId, text: 'Первая строка\nВторая' },
