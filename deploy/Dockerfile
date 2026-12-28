@@ -1,9 +1,10 @@
 # Сборка: docker build -f deploy/Dockerfile -t noteai .
 FROM node:24-slim AS build
 WORKDIR /src
-COPY package.json package-lock.json ./
+# Права задаём сами: на сервере файлы могут быть доступны только владельцу.
+COPY --chmod=644 package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY . .
+COPY --chmod=755 . .
 ENV NODE_OPTIONS=--max-old-space-size=2048
 RUN npm run build
 

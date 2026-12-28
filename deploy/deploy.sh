@@ -8,7 +8,7 @@ umask 077
 git -C "$src" fetch -q origin main
 version=$(git -C "$src" rev-parse --short=12 "$ref^{commit}")
 git -C "$src" merge-base --is-ancestor "$version" origin/main || { echo "Коммита нет в main"; exit 1; }
-git -C "$src" checkout -q --detach "$version"
+(umask 022; git -C "$src" checkout -q --detach "$version")
 previous=$(cat "$base/version" 2>/dev/null || true)
 dc() { NOTEAI_VERSION=$1 docker compose --env-file "$base/.env" -f "$src/deploy/compose.yaml" "${@:2}"; }
 
