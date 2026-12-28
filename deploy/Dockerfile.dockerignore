@@ -1,0 +1,15 @@
+# В образ попадает только код. Ключи, данные и снимки остаются снаружи.
+**
+!app
+!drizzle
+!public
+!scripts
+!server
+!shared
+!tests/temp-db.ts
+!drizzle.config.ts
+!eslint.config.mjs
+!nuxt.config.ts
+!package.json
+!package-lock.json
+!tsconfig.json

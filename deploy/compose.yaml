@@ -1,0 +1,67 @@
+# Сервер. Настройки и пароли в .env рядом, пример в env.example.
+name: noteai-server
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: noteai
+      POSTGRES_DB: noteai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    networks: [inner]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U noteai -d noteai"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    logging: &logging {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+
+  app:
+    image: noteai:${NOTEAI_VERSION:-latest}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    environment: &app
+      DATABASE_URL: postgresql://noteai:${POSTGRES_PASSWORD:?}@postgres:5432/noteai
+      NOTEAI_TIME_ZONE: ${NOTEAI_TIME_ZONE:-Europe/Moscow}
+      NOTEAI_CURRENCY: ${NOTEAI_CURRENCY:-RUB}
+      NOTEAI_SECRET: ${NOTEAI_SECRET:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.1-terra}
+      OPENAI_TRANSCRIBE_MODEL: ${OPENAI_TRANSCRIBE_MODEL:-gpt-transcribe}
+      OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-low}
+      AI_PROXY_URL: ${AI_PROXY_URL:-}
+    volumes: [files:/data]
+    networks: [inner, outer]
+    depends_on: {postgres: {condition: service_healthy}}
+    logging: *logging
+
+  tools:
+    image: noteai-tools:${NOTEAI_VERSION:-latest}
+    profiles: [tools]
+    environment: *app
+    networks: [inner]
+    depends_on: {postgres: {condition: service_healthy}}
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      NOTEAI_DOMAIN: ${NOTEAI_DOMAIN:?}
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [outer]
+    logging: *logging
+
+networks:
+  inner: {internal: true}
+  outer: {}
+
+volumes:
+  postgres-data:
+  files:
+  caddy-data:
