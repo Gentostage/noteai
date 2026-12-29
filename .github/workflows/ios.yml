@@ -13,7 +13,7 @@ permissions:
 concurrency: {group: ios, cancel-in-progress: true}
 
 jobs:
-  # Свободных Mac у GitHub мало, задача может не дождаться своего. Просим две разные машины,
+  # Свободных Mac у GitHub мало, задача может не дождаться своего. Просим разные машины,
   # каждая делает всё целиком. Достаточно одной удачной.
   app:
     name: ${{ matrix.mac }}
@@ -22,6 +22,7 @@ jobs:
       matrix:
         include:
           - {mac: macos-26, xcode: '26.6'}
+          - {mac: macos-26-intel, xcode: '26.6'}
           - {mac: macos-15, xcode: '26.3'}
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 60
