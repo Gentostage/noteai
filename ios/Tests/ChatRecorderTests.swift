@@ -74,13 +74,17 @@ final class ChatRecorderTests: XCTestCase {
     }
 
     func testLostPostResponseStaysUncertainWhenRetryIsRejected() async {
-        let failures: [ChatTransport.Step] = [.lostConnection, .failure(409, "RESTORED")]
-        for next in failures {
+        let failures: [(ChatTransport.Step, Int)] = [
+            (.lostConnection, 0), (.failure(409, "RESTORED"), 0), (.failure(401, "SESSION_EXPIRED"), 1),
+        ]
+        for (next, expectedUnauthorizedCount) in failures {
             let transport = ChatTransport([.session, .lostConnection, next])
             let result = await record(transport)
             XCTAssertEqual(result, "Не удалось подтвердить отправку. Проверьте чат.")
             let requests = await transport.requests
             XCTAssertEqual(requests.count, 3)
+            let unauthorizedCount = await transport.unauthorizedCount
+            XCTAssertEqual(unauthorizedCount, expectedUnauthorizedCount)
         }
     }
 
@@ -96,6 +100,20 @@ final class ChatRecorderTests: XCTestCase {
         let disconnectedMethods = await disconnected.requests.map(\.httpMethod)
         XCTAssertEqual(expiredMethods, ["GET"])
         XCTAssertEqual(disconnectedMethods, ["GET"])
+        let expiredUnauthorizedCount = await expired.unauthorizedCount
+        let disconnectedUnauthorizedCount = await disconnected.unauthorizedCount
+        XCTAssertEqual(expiredUnauthorizedCount, 1)
+        XCTAssertEqual(disconnectedUnauthorizedCount, 0)
+    }
+
+    func testUnauthorizedPostInvalidatesSessionWithoutRetry() async {
+        let transport = ChatTransport([.session, .sample(401, "")])
+        let result = await record(transport)
+        XCTAssertEqual(result, "Сессия истекла. Войдите в NoteAI снова.")
+        let methods = await transport.requests.map(\.httpMethod)
+        XCTAssertEqual(methods, ["GET", "POST"])
+        let unauthorizedCount = await transport.unauthorizedCount
+        XCTAssertEqual(unauthorizedCount, 1)
     }
 
     func testStorageQuotaAndGenerationChangeRejectThePost() async {
@@ -139,6 +157,8 @@ final class ChatRecorderTests: XCTestCase {
         let transport = ChatTransport([.session, .receipt, .failure(401, "SESSION_EXPIRED")])
         let result = await record(transport)
         XCTAssertEqual(result, "Сообщение отправлено. Войдите в NoteAI снова.")
+        let unauthorizedCount = await transport.unauthorizedCount
+        XCTAssertEqual(unauthorizedCount, 1)
     }
 
     func testDeadlineDuringUnconfirmedPost() async {
@@ -178,9 +198,10 @@ final class ChatRecorderTests: XCTestCase {
         _ transport: ChatTransport, budget: Duration = .seconds(5), text: String = "  Создай заметку \n"
     ) async -> String {
         let origin = ServerOrigin("https://test.invalid")!
-        let recorder = ChatRecorder(origin: origin, token: "example-token", fetch: {
-            try await transport.data(for: $0)
-        })
+        let recorder = ChatRecorder(
+            origin: origin, token: "example-token", fetch: { try await transport.data(for: $0) },
+            onUnauthorized: { await transport.noteUnauthorized() }
+        )
         return await recorder.send(text, deadline: ContinuousClock().now.advanced(by: budget))
     }
 }
@@ -218,9 +239,14 @@ private actor ChatTransport {
 
     private var steps: [Step]
     private(set) var requests: [URLRequest] = []
+    private(set) var unauthorizedCount = 0
 
     init(_ steps: [Step]) {
         self.steps = steps
+    }
+
+    func noteUnauthorized() {
+        unauthorizedCount += 1
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {

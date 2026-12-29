@@ -1,14 +1,79 @@
 import { randomUUID } from 'node:crypto'
 import { today } from '@internationalized/date'
-import type { Locator } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { db } from '../server/db'
 import { chats, messages } from '../server/db/schema'
 import { applyPlan, changeEntries } from '../server/engine'
-import { noteText, openNote } from './entries'
+import { parallelPhrase, parallelReply } from './chat-scenario'
+import { noteText, openNote, title } from './entries'
 import { expect, openApp, openChat, openSection, test } from './server'
 
 const timeZone = 'Europe/Moscow'
 test.use({ viewport: { width: 390, height: 844 } })
+
+// Так iPhone сообщает о сдвиге видимой области.
+function shiftViewport(page: Page, offsetTop: number, height: number) {
+  return page.evaluate(([top, size]) => {
+    const viewport = window.visualViewport!
+    Object.defineProperty(viewport, 'offsetTop', { configurable: true, get: () => top })
+    Object.defineProperty(viewport, 'height', { configurable: true, get: () => size })
+    viewport.dispatchEvent(new Event('scroll'))
+  }, [offsetTop, height])
+}
+
+test('кнопка над клавиатурой остаётся под пальцем до отправки сообщения @touch', async ({ app, page }) => {
+  await openApp(page, app)
+  await openChat(page)
+  const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
+  const send = page.getByTestId('composer').getByRole('button', { name: 'Отправить', exact: true })
+  const workspace = page.locator('.workspace')
+  await input.fill(parallelPhrase)
+  await expect(input).toBeFocused()
+  await shiftViewport(page, 120, 500)
+  await expect(workspace).toHaveCSS('top', '120px')
+  await send.click({ trial: true })
+  const box = (await send.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  try {
+    await expect(input).not.toBeFocused()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect(await send.boundingBox()).toEqual(box)
+    // Клавиатура уже закрывается, хотя кнопку ещё не отпустили.
+    await shiftViewport(page, 120, 844)
+    expect(await send.boundingBox()).toEqual(box)
+  }
+  finally {
+    await page.mouse.up()
+  }
+  const feed = page.getByRole('region', { name: 'Сообщения чата', exact: true })
+  await expect(page.getByTestId('chat-title')).toHaveText(parallelPhrase)
+  await expect(feed.getByText(parallelPhrase, { exact: true })).toHaveCount(1)
+  await expect(feed.getByText(parallelReply, { exact: true })).toBeVisible()
+  await expect(input).toHaveValue('')
+  await expect(workspace).toHaveCSS('top', '0px')
+  await expect(workspace).toHaveCSS('height', '844px')
+})
+
+test('после пропущенного pointerup следующее касание возвращает экран на место @touch', async ({ app, page }) => {
+  await openApp(page, app)
+  await openChat(page)
+  await page.getByRole('textbox', { name: 'Сообщение', exact: true }).focus()
+  await shiftViewport(page, 120, 500)
+  const workspace = page.locator('.workspace')
+  await expect(workspace).toHaveCSS('top', '120px')
+  await page.evaluate(() => {
+    const button = document.body.appendChild(document.createElement('button'))
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', pointerId: 41, isPrimary: true }))
+    button.focus()
+    button.remove() // pointerup не дошёл до окна
+  })
+  await shiftViewport(page, 120, 844)
+  await expect(workspace).toHaveCSS('top', '120px')
+  await page.getByTestId('chat-title').tap()
+  await expect(workspace).toHaveCSS('top', '0px')
+  await expect(workspace).toHaveCSS('height', '844px')
+})
 
 test('край прокрутки не сдвигает экран, над клавиатурой экран следует за видимой областью', async ({ app, page }) => {
   const { refs } = await changeEntries([
@@ -23,15 +88,8 @@ test('край прокрутки не сдвигает экран, над кл�
   await expect(grid).toHaveCSS('overscroll-behavior-y', 'contain')
   await expect(page.locator('body')).toHaveCSS('overflow-y', 'hidden')
 
-  // Так iPhone сообщает о сдвиге видимой области.
-  const shift = (offsetTop: number, height: number) => page.evaluate(([top, size]) => {
-    const viewport = window.visualViewport!
-    Object.defineProperty(viewport, 'offsetTop', { configurable: true, get: () => top })
-    Object.defineProperty(viewport, 'height', { configurable: true, get: () => size })
-    viewport.dispatchEvent(new Event('scroll'))
-  }, [offsetTop, height])
   const workspace = page.locator('.workspace')
-  await shift(90, 844)
+  await shiftViewport(page, 90, 844)
   await expect(workspace).toHaveCSS('top', '0px')
 
   await openChat(page)
@@ -39,12 +97,12 @@ test('край прокрутки не сдвигает экран, над кл�
   const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
   await input.focus()
   await expect(composer).toHaveCSS('padding-bottom', '34px')
-  await shift(120, 500)
+  await shiftViewport(page, 120, 500)
   await expect(workspace).toHaveCSS('top', '120px')
   await expect(workspace).toHaveCSS('height', '500px')
   await expect(composer).toHaveCSS('padding-bottom', '14px')
   // Клавиатура закрылась, но фокус и прежний сдвиг остались.
-  await shift(120, 844)
+  await shiftViewport(page, 120, 844)
   await expect(input).toBeFocused()
   await expect(composer).toHaveCSS('padding-bottom', '34px')
   await page.evaluate(() => (document.activeElement as HTMLElement).blur())
@@ -55,9 +113,12 @@ test('край прокрутки не сдвигает экран, над кл�
   await expect(editor).toHaveCSS('padding-bottom', '34px')
   await noteText(page).focus()
   await expect(editor.getByRole('toolbar', { name: 'Оформление' })).toBeVisible()
-  await shift(0, 500)
+  await shiftViewport(page, 0, 500)
   await expect(editor).toHaveCSS('padding-bottom', '0px')
-  await shift(0, 844)
+  await shiftViewport(page, 120, 500)
+  await title(page).focus()
+  await expect(workspace).toHaveCSS('top', '120px')
+  await shiftViewport(page, 0, 844)
   await expect(editor).toHaveCSS('padding-bottom', '34px')
 })
 

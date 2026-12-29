@@ -246,7 +246,7 @@ function startVoice() {
         </header>
 
         <div
-          :key="state?.key" ref="list" data-testid="chat-messages"
+          :key="state?.key" ref="list" data-testid="chat-messages" role="region" aria-label="Сообщения чата"
           class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
           :class="{ 'fade-top': state && state.scrollTop > 1 }" @scroll.passive="readScroll"
         >

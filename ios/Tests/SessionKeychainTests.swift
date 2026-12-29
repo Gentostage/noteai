@@ -56,6 +56,38 @@ final class SessionKeychainTests: XCTestCase {
         XCTAssertNil(afterCleanup)
     }
 
+    func testRemovesMatchingTokenOnlyForRequestedStore() async throws {
+        let keys = SessionKeychain(service: "test." + UUID().uuidString)
+        addTeardownBlock { try await keys.removeUnused(keeping: nil) }
+        let storeID = UUID(), otherStoreID = UUID()
+        let session = WebSession(token: "revoked", expiresAt: Date().addingTimeInterval(300))
+        try await keys.update(session, for: storeID)
+        try await keys.update(session, for: otherStoreID)
+
+        try await keys.removeToken(ifMatching: session.token, for: storeID)
+
+        let removed = try await keys.token(for: storeID)
+        let other = try await keys.token(for: otherStoreID)
+        XCTAssertNil(removed)
+        XCTAssertEqual(other, session.token)
+    }
+
+    func testKeepsNewTokenWhenOldRequestIsRejected() async throws {
+        let keys = SessionKeychain(service: "test." + UUID().uuidString)
+        addTeardownBlock { try await keys.removeUnused(keeping: nil) }
+        let storeID = UUID()
+        let expires = Date().addingTimeInterval(300)
+        try await keys.update(WebSession(token: "old", expiresAt: expires), for: storeID)
+        let initial = try await keys.token(for: storeID)
+        let requestToken = try XCTUnwrap(initial)
+        try await keys.update(WebSession(token: "new", expiresAt: expires), for: storeID)
+
+        try await keys.removeToken(ifMatching: requestToken, for: storeID)
+
+        let current = try await keys.token(for: storeID)
+        XCTAssertEqual(current, "new")
+    }
+
     func testChangeOfProfileAndFirstLaunchWithoutProfile() async throws {
         let keys = SessionKeychain(service: "test." + UUID().uuidString)
         addTeardownBlock { try await keys.removeUnused(keeping: nil) }

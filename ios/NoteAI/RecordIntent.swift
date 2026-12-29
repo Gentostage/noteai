@@ -26,16 +26,24 @@ struct RecordIntent: AppIntent {
     static func record(_ text: String, profile: ServerProfile?) async -> String {
         guard let profile else { return "Сначала укажите адрес сервера в NoteAI." }
         let deadline = ContinuousClock().now.advanced(by: .seconds(20))
+        let storeID = profile.storeID
         let token: String?
         do {
-            token = try await SessionKeychain.shared.token(for: profile.storeID)
+            token = try await SessionKeychain.shared.token(for: storeID)
         } catch {
             return "Не удалось проверить вход в NoteAI."
         }
         guard let token, profile == ServerProfile.load() else {
             return "Войдите в NoteAI и повторите команду."
         }
-        return await ChatRecorder(origin: profile.origin, token: token).send(text, deadline: deadline)
+        let recorder = ChatRecorder(origin: profile.origin, token: token) {
+            do {
+                try await SessionKeychain.shared.removeToken(ifMatching: token, for: storeID)
+            } catch {
+                NSLog("NoteAI: не удалось удалить отозванный токен команды из Keychain.")
+            }
+        }
+        return await recorder.send(text, deadline: deadline)
     }
 }
 

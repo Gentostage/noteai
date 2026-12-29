@@ -6,17 +6,25 @@ struct ChatRecorder {
     private let origin: ServerOrigin
     private let token: String
     private let fetch: Fetch
+    private let onUnauthorized: @Sendable () async -> Void
     private let clock = ContinuousClock()
 
-    init(origin: ServerOrigin, token: String) {
+    init(origin: ServerOrigin, token: String, onUnauthorized: @escaping @Sendable () async -> Void) {
         let network = OriginSession(origin: origin)
-        self.init(origin: origin, token: token, fetch: { try await network.data(for: $0) })
+        self.init(
+            origin: origin, token: token, fetch: { try await network.data(for: $0) },
+            onUnauthorized: onUnauthorized
+        )
     }
 
-    init(origin: ServerOrigin, token: String, fetch: @escaping Fetch) {
+    init(
+        origin: ServerOrigin, token: String, fetch: @escaping Fetch,
+        onUnauthorized: @escaping @Sendable () async -> Void
+    ) {
         self.origin = origin
         self.token = token
         self.fetch = fetch
+        self.onUnauthorized = onUnauthorized
     }
 
     func send(_ text: String, deadline: ContinuousClock.Instant) async -> String {
@@ -143,6 +151,7 @@ struct ChatRecorder {
             return result
         }
         guard (200..<300).contains(response.statusCode) else {
+            if response.statusCode == 401 { await onUnauthorized() }
             let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error.code
             throw Rejection(status: response.statusCode, code: code)
         }

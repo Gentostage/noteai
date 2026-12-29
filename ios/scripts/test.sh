@@ -190,9 +190,12 @@ def iphone(device):
 sdk = version(sys.argv[1], ".")
 runtimes = []
 for key in devices:
-    match = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(26-\d+(?:-\d+)?)", key)
-    if match and version(match[1], "-") <= sdk:
-        runtimes.append((version(match[1], "-"), key, match[1].replace("-", ".")))
+    match = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+-\d+(?:-\d+)?)", key)
+    if not match:
+        continue
+    runtime = version(match[1], "-")
+    if (17, 0, 0) <= runtime <= sdk:
+        runtimes.append((runtime, key, match[1].replace("-", ".")))
 for _, key, ios in sorted(runtimes, reverse=True):
     phones = [d for d in devices[key] if d.get("isAvailable") and iphone(d)]
     if phones:
@@ -202,7 +205,7 @@ for _, key, ios in sorted(runtimes, reverse=True):
         print(phone["udid"])
         break
 ' "$sdk") || fail 'Не удалось прочитать список симуляторов Xcode.'
-[[ -n "$device" ]] || fail "Нет доступного симулятора iPhone с iOS 26.x не новее SDK $sdk."
+[[ -n "$device" ]] || fail "Нет доступного симулятора iPhone с iOS от 17.0 до версии SDK $sdk."
 
 if [[ -n "$source_fixture" ]]; then
   run_tests

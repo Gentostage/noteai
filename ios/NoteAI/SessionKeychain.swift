@@ -28,19 +28,31 @@ actor SessionKeychain {
     }
 
     func token(for id: UUID, now: Date = Date()) throws -> String? {
-        var request = query(id)
-        request[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        try check(status)
-        guard let data = result as? Data,
+        guard let item = try storedItem(for: id) else { return nil }
+        guard let data = item as? Data,
               let session = try? JSONDecoder().decode(WebSession.self, from: data),
               session.expiresAt > now, !session.token.isEmpty else {
             try remove(id)
             return nil
         }
         return session.token
+    }
+
+    func removeToken(ifMatching token: String, for id: UUID) throws {
+        guard let data = try storedItem(for: id) as? Data,
+              let session = try? JSONDecoder().decode(WebSession.self, from: data),
+              session.token == token else { return }
+        try remove(id)
+    }
+
+    private func storedItem(for id: UUID) throws -> CFTypeRef? {
+        var request = query(id)
+        request[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        return result
     }
 
     func update(_ session: WebSession?, for id: UUID) throws {

@@ -6,13 +6,20 @@ export function useWorkspaceViewport(pages: Pick<ReturnType<typeof usePlannerPag
   const viewport = window.visualViewport
   const size = ref<{ height: string, top: string }>()
   const keyboardOpen = ref(false)
+  const editable = 'input, textarea, [contenteditable="true"]'
+  const listeners = new AbortController()
+  let pressed: number | undefined
+  let frame: number | undefined
 
   function resize() {
     wide.value = desktop.matches
     if (wide.value && (overlay.value === 'sidebar' || overlay.value === 'chat')) pages.back()
+    const typing = document.activeElement?.matches(editable)
+    // Между нажатием и отпусканием кнопки поле теряет фокус. Если сдвинуть
+    // экран в focusout, focusin или при прокрутке viewport, click потеряется.
+    if (!wide.value && !typing && (pressed !== undefined || frame !== undefined)) return
     // Сдвиг нужен только над клавиатурой. На краю прокрутки iOS сообщает такой же offsetTop
     // и не всегда возвращает ноль, тогда экран остаётся смещённым.
-    const typing = !!document.activeElement?.matches('input, textarea, [contenteditable="true"]')
     const mobileViewport = !wide.value && viewport?.scale === 1 ? viewport : undefined
     // На iOS клавиатура уменьшает видимую область, но нижний safe area может остаться прежним.
     keyboardOpen.value = !!(typing && mobileViewport && window.innerHeight - mobileViewport.height > 100)
@@ -22,20 +29,44 @@ export function useWorkspaceViewport(pages: Pick<ReturnType<typeof usePlannerPag
     if (size.value && !typing && window.scrollY) window.scrollTo(0, 0)
   }
 
+  function deferResize() {
+    if (wide.value || pressed !== undefined || frame !== undefined) return
+    // За это время фокус может перейти прямо в другое поле.
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      resize()
+    })
+  }
+
+  function press(event: PointerEvent) {
+    if (!event.isPrimary) return
+    // Удалённая кнопка могла не передать pointerup. Дождёмся конца уже нового нажатия.
+    const holdPosition = pressed !== undefined || document.activeElement?.matches(editable)
+    pressed = !wide.value && holdPosition ? event.pointerId : undefined
+  }
+
+  function release(event: PointerEvent | FocusEvent) {
+    if (pressed === undefined || ('pointerId' in event && event.pointerId !== pressed)) return
+    pressed = undefined
+    deferResize()
+  }
+
   onMounted(() => {
+    const { signal } = listeners
     resize()
-    desktop.addEventListener('change', resize)
-    viewport?.addEventListener('resize', resize)
-    viewport?.addEventListener('scroll', resize)
-    window.addEventListener('focusin', resize)
-    window.addEventListener('focusout', resize)
+    desktop.addEventListener('change', resize, { signal })
+    viewport?.addEventListener('resize', resize, { signal })
+    viewport?.addEventListener('scroll', resize, { signal })
+    window.addEventListener('focusin', resize, { signal })
+    window.addEventListener('focusout', deferResize, { signal })
+    window.addEventListener('pointerdown', press, { signal, capture: true })
+    window.addEventListener('pointerup', release, { signal, capture: true })
+    window.addEventListener('pointercancel', release, { signal, capture: true })
+    window.addEventListener('blur', release, { signal })
   })
   onBeforeUnmount(() => {
-    desktop.removeEventListener('change', resize)
-    viewport?.removeEventListener('resize', resize)
-    viewport?.removeEventListener('scroll', resize)
-    window.removeEventListener('focusin', resize)
-    window.removeEventListener('focusout', resize)
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    listeners.abort()
   })
 
   return { wide, reducedMotion, size, keyboardOpen }

@@ -40,7 +40,7 @@ final class NoteAIUITests: XCTestCase {
         web.buttons["Новый чат"].tap()
         assertReady(chatInput, message: "Поле нового чата недоступно.")
         waitUntil("Новый чат открылся с чужой историей.") {
-            !self.web.staticTexts[self.chatAnswer].exists
+            self.messageCount(self.chatAnswer) == 0
         }
 
         paste(chatQuestion, into: chatInput)
@@ -203,7 +203,9 @@ final class NoteAIUITests: XCTestCase {
     }
 
     private func messageCount(_ text: String) -> Int {
-        web.staticTexts.matching(NSPredicate(format: "label == %@", text)).count
+        // Заголовок тоже содержит первую фразу. У пустой ленты может ещё не быть элементов.
+        web.descendants(matching: .any).matching(identifier: "Сообщения чата")
+            .staticTexts.matching(NSPredicate(format: "label == %@", text)).count
     }
 
     private func expectExchange(
