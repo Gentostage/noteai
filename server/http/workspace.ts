@@ -1,0 +1,86 @@
+import { getQuery, type H3Event } from 'h3'
+import { z } from 'zod'
+import { removeChartSchema, saveChartSchema } from '../../shared/charts'
+import { messageSchema, planSchema } from '../../shared/commands'
+import { widgetPlanSchema } from '../../shared/widgets'
+import {
+  applyPlan, changeWidgets, describeCatalog, listCharts, readGoal, readOverview, removeChart, runQuery,
+  saveChart, undoGroup, undoMessage, upcoming,
+} from '../engine'
+import { parse } from '../engine/errors'
+import { readSidebar, renameSidebarGroup } from '../engine/sidebar'
+import type { ApiContext, ApiRequest } from './api'
+import { readJson } from './body'
+
+const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
+const plan = mutation.extend({ commands: planSchema })
+const widgets = mutation.extend({ commands: widgetPlanSchema })
+const undo = z.union([
+  mutation.extend({ groupId: z.uuid() }),
+  mutation.extend({ messageId: z.uuid().optional() }),
+])
+const save = saveChartSchema.extend(mutation.shape)
+const remove = removeChartSchema.extend(mutation.shape)
+
+export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
+  function context(request: z.infer<typeof mutation>, label: string, onCommit: ApiRequest['onCommit']) {
+    return {
+      pool, timeZone, onCommit, source: request.source ?? label, clientId: request.clientId,
+      expectedSchemaVersion: request.expectedSchemaVersion,
+    }
+  }
+
+  async function renameGroup({ event, onCommit }: ApiRequest) {
+    await checkQuota()
+    const result = await renameSidebarGroup(pool, await readJson(event))
+    onCommit({ targets: ['sidebar'] })
+    return result
+  }
+
+  function overview(event: H3Event) {
+    const sectionId = parse(z.uuid().optional(), getQuery(event).sectionId)
+    return readOverview({ pool, sectionId, timeZone })
+  }
+
+  async function editWidgets({ event, onCommit }: ApiRequest) {
+    const request = parse(widgets, await readJson(event))
+    await checkQuota(request.commands)
+    return changeWidgets(request.commands, context(request, 'Настройка обзора', onCommit))
+  }
+
+  async function editData({ event, onCommit }: ApiRequest) {
+    const request = parse(plan, await readJson(event))
+    await checkQuota(request.commands)
+    return applyPlan(request.commands, context(request, 'Ручная правка', onCommit))
+  }
+
+  async function undoChanges({ event, onCommit }: ApiRequest) {
+    const input = await readJson(event)
+    await checkQuota()
+    const request = parse(undo, input)
+    const ctx = context(request, 'Отмена изменений', onCommit)
+    return 'groupId' in request ? undoGroup(request.groupId, ctx) : undoMessage(request.messageId, ctx)
+  }
+
+  async function saveChartConfig({ event, onCommit }: ApiRequest) {
+    const input = await readJson(event)
+    await checkQuota()
+    const { clientId, source, expectedSchemaVersion, ...chart } = parse(save, input)
+    return saveChart(chart, context({ clientId, source, expectedSchemaVersion }, 'Сохранение графика', onCommit))
+  }
+
+  async function removeChartConfig({ event, onCommit }: ApiRequest) {
+    const { clientId, source, expectedSchemaVersion, ...chart } = parse(remove, await readJson(event))
+    return removeChart(chart, context({ clientId, source, expectedSchemaVersion }, 'Удаление графика', onCommit))
+  }
+
+  return {
+    renameGroup, overview, editWidgets, editData, undoChanges, saveChartConfig, removeChartConfig,
+    sidebar: () => readSidebar(pool),
+    catalog: () => describeCatalog({ pool }),
+    charts: () => listCharts({ pool }),
+    query: async (event: H3Event) => runQuery(await readJson(event), { pool, timeZone }),
+    goalDetail: async (event: H3Event) => readGoal(await readJson(event), { pool, timeZone }),
+    upcoming: async (event: H3Event) => upcoming(await readJson(event), { pool, timeZone }),
+  }
+}

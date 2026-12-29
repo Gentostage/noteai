@@ -1,5 +1,7 @@
 import { fromDate, parseDate, toCalendarDate } from '@internationalized/date'
-import type { EntryCommand, EntryPeriod } from '../../shared/planner'
+import type { EntryArea, EntryCommand, EntryPeriod } from '../../shared/planner'
+import { effectiveReminder, reminderOptions } from '../../shared/reminders'
+import type { PlannerEntry } from '../db/schema'
 import { entryTime } from './entry-life'
 import { EngineError } from './errors'
 
@@ -116,4 +118,22 @@ export function entryPeriod(cmd: Content, before: EntryPeriod | null, timeZone: 
     invalid('Конец периода не может быть раньше начала.')
   }
   return { period: { startDate, endDate, startAt, endAt }, shift }
+}
+
+export function reminderFor(cmd: Content, period: EntryPeriod, area: EntryArea, before?: PlannerEntry) {
+  const setting = cmd.reminder === undefined ? before?.reminder : cmd.reminder
+  if (!setting) return null
+  if (area === 'notes') invalid('Напоминание можно установить только у записи ежедневника.')
+  if (setting === 'off') return setting
+  if ((period.startAt || period.startDate) && reminderOptions(!!period.startAt).includes(setting)) return setting
+  if (cmd.reminder === undefined) return null
+  if (!period.startAt && !period.startDate) invalid('Для напоминания укажите дату записи.')
+  invalid(period.startAt ? 'Для записи со временем выберите срок относительно начала.'
+    : 'Для записи без времени выберите утро этого дня или вечер накануне.')
+}
+
+export function rescheduled(before: PlannerEntry, after: PlannerEntry) {
+  return before.startDate !== after.startDate
+    || (before.startAt && Date.parse(before.startAt)) !== (after.startAt && Date.parse(after.startAt))
+    || effectiveReminder(before.reminder, !!before.startAt) !== effectiveReminder(after.reminder, !!after.startAt)
 }

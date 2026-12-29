@@ -8,10 +8,10 @@ import { checkVersion, getCollection, getCustomSection, type CatalogLookup } fro
 import type { CommandContext } from './commands'
 import { EngineError } from './errors'
 import { goalPeriods } from './goal-period'
+import { prepareAggregate } from './query/aggregates'
 import { goalRows } from './query/computed'
 import { compileFilter } from './query/filters'
 import { QuerySource } from './query/source'
-import { prepareAggregate } from './query'
 import { ChatAccess } from './scope'
 
 type Create = Extract<Command, { op: 'createGoal' }>

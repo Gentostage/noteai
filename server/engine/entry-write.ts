@@ -1,14 +1,13 @@
 import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
-import { entryFileTokens } from '../../shared/entry-links'
-import { entryCheckedLines, entryLines, type EntryArea, type EntryCommand, type EntryPeriod } from '../../shared/planner'
-import { effectiveReminder, reminderOptions } from '../../shared/reminders'
+import type { EntryArea, EntryCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
+import { checkArea, checkAttachments, entryValues, invalidEntry, keptNote } from './entry-content'
 import { quickExpiry } from './entry-life'
 import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
 import { linkTitle, syncEntryLinks } from './entry-links'
-import { entryPeriod, shiftedPeriod, type EntryShift } from './entry-time'
+import { entryPeriod, reminderFor, rescheduled, shiftedPeriod, type EntryShift } from './entry-time'
 import { checkEntryTree } from './entry-tree'
 import { activeEntry, archiveUntil } from './entry-read'
 import { EngineError } from './errors'
@@ -16,27 +15,6 @@ import { scopeViolation, type ChatAccess } from './scope'
 
 type Clock = { now: Date, timeZone: string, photoNames?: string[] }
 type Row = PlannerEntry
-type Content = Extract<EntryCommand, { op: 'create' | 'update' }>
-
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
-}
-
-function checkAttachments(before: string, after: string, photoNames: string[] = []) {
-  if (!before.includes('![[') && !after.includes('![[') && !photoNames.length) return
-  const available = new Map<string, number>()
-  for (const { name } of entryFileTokens(after)) available.set(name, (available.get(name) ?? 0) + 1)
-  for (const { name } of entryFileTokens(before)) {
-    const count = available.get(name)
-    if (!count) invalid('Сохраните вложения ![[…]] без изменений. Убрать файл можно в самой записи.')
-    available.set(name, count - 1)
-  }
-  for (const name of photoNames) {
-    if (available.get(name) !== 1) invalid('Не удалось вставить фото. Проверьте разметку в конце записи.')
-    available.delete(name)
-  }
-  if ([...available.values()].some(count => count > 0)) invalid('Добавляйте только фото сообщения через photos:true, без имён файлов.')
-}
 
 async function current(tx: Tx, id: string, access?: ChatAccess) {
   const [row] = await tx.select().from(entries).where(and(eq(entries.id, id), access?.entryFilter()))
@@ -52,7 +30,7 @@ async function writable(tx: Tx, id: string, { now, timeZone }: Clock, access?: C
   const entry = await current(tx, id, access)
   if (entry.archived) throw new EngineError('NOT_FOUND', 'Запись уже удалена.')
   const expired = entry.expiresAt !== null && Date.parse(entry.expiresAt) <= now.getTime()
-  if (expired !== restore) invalid(expired ? 'Сначала верните быструю заметку из архива.' : 'Запись не в архиве.')
+  if (expired !== restore) invalidEntry(expired ? 'Сначала верните быструю заметку из архива.' : 'Запись не в архиве.')
   if (restore) {
     const [available] = await tx.select({ id: entries.id }).from(entries).where(and(
       eq(entries.id, id), sql`${archiveUntil(timeZone)} > ${now.toISOString()}::timestamptz`,
@@ -60,66 +38,6 @@ async function writable(tx: Tx, id: string, { now, timeZone }: Clock, access?: C
     if (!available) throw new EngineError('CONFLICT', 'Срок хранения быстрой заметки истёк.')
   }
   return entry
-}
-
-function values(cmd: Content, before: Row | null) {
-  const title = cmd.title ?? before?.title ?? ''
-  let body = cmd.body ?? before?.body ?? ''
-  if (cmd.op === 'update' && (cmd.append !== undefined || cmd.replace)) {
-    if (cmd.replace) {
-      const { from, to } = cmd.replace
-      const start = body.indexOf(from)
-      if (start < 0 || body.indexOf(from, start + 1) !== -1) {
-        invalid('Нужен один точный фрагмент. Перечитайте запись и укажите текст вместе с соседними словами.')
-      }
-      body = body.slice(0, start) + to + body.slice(start + from.length)
-    }
-    else {
-      const lineBreak = body.match(/\r\n?|\n/)?.[0] ?? '\n'
-      body += (body && !/[\r\n]$/.test(body) && !/^[\r\n]/.test(cmd.append!) ? lineBreak : '') + cmd.append
-    }
-    if (Array.from(body).length > 100000) invalid('Текст записи должен содержать не более 100 000 символов.')
-  }
-  if (!title && !body.trim()) invalid('Укажите заголовок или текст записи.')
-  const done = cmd.done === undefined ? before?.done ?? null : cmd.done
-  const lines = entryLines(body)
-  const quick = cmd.op === 'create' ? cmd.quick : !!before?.expiresAt
-  let checkedLines = cmd.checkedLines === undefined ? before?.checkedLines ?? null : cmd.checkedLines
-  if (cmd.checkedLines === undefined && before?.checkedLines && body !== before.body) {
-    checkedLines = entryCheckedLines(before.body, lines, before.checkedLines)
-  }
-  if (quick && lines.length > 1 && checkedLines === null) checkedLines = []
-  if (checkedLines && (checkedLines.some(index => index >= lines.length) || new Set(checkedLines).size !== checkedLines.length)) {
-    invalid('В списке нет такого пункта или галочка указана дважды.')
-  }
-  return { title, body, done, checkedLines }
-}
-
-function checkArea(area: EntryArea, row: Partial<Row>) {
-  if (row.folder && area !== 'notes') invalid('Папка может быть только в «Заметках». В ежедневник можно перенести отдельную заметку.')
-  if (row.folder && (!row.title?.trim() || row.body)) invalid('Для папки нужно название без текста и ссылок.')
-  if (area === 'notes' && (row.startDate || row.startAt || row.endDate || row.endAt
-    || row.done != null || row.checkedLines || row.expiresAt)) {
-    invalid('В заметках нет дат, дел и сроков хранения. Сначала уберите их у записи и её подзаписей или оставьте ветку в ежедневнике.')
-  }
-}
-
-function reminderFor(cmd: Content, period: EntryPeriod, area: EntryArea, before?: Row) {
-  const setting = cmd.reminder === undefined ? before?.reminder : cmd.reminder
-  if (!setting) return null
-  if (area === 'notes') invalid('Напоминание можно установить только у записи ежедневника.')
-  if (setting === 'off') return setting
-  if ((period.startAt || period.startDate) && reminderOptions(!!period.startAt).includes(setting)) return setting
-  if (cmd.reminder === undefined) return null
-  if (!period.startAt && !period.startDate) invalid('Для напоминания укажите дату записи.')
-  invalid(period.startAt ? 'Для записи со временем выберите срок относительно начала.'
-    : 'Для записи без времени выберите утро этого дня или вечер накануне.')
-}
-
-function rescheduled(before: Row, after: Row) {
-  return before.startDate !== after.startDate
-    || (before.startAt && Date.parse(before.startAt)) !== (after.startAt && Date.parse(after.startAt))
-    || effectiveReminder(before.reminder, !!before.startAt) !== effectiveReminder(after.reminder, !!after.startAt)
 }
 
 async function save(tx: Tx, before: Row, patch: Partial<Row>, now: Date) {
@@ -150,8 +68,8 @@ async function labelFor(tx: Tx, requested: string | null | undefined, parent: Ro
   if (requested !== undefined) access?.entryLabel(requested)
   const label = parent ? parent.labelSectionId : requested === undefined ? fallback : requested
   access?.entryLabel(label)
-  if (parent && requested !== undefined && requested !== label) invalid('Подзаписи наследуют метку родителя. Измените метку корня или перенесите запись.')
-  if (label && label !== fallback && (await getSection(tx, label)).builtin) invalid('Выберите метку пользовательского раздела.')
+  if (parent && requested !== undefined && requested !== label) invalidEntry('Подзаписи наследуют метку родителя. Измените метку корня или перенесите запись.')
+  if (label && label !== fallback && (await getSection(tx, label)).builtin) invalidEntry('Выберите метку пользовательского раздела.')
   return label
 }
 
@@ -206,7 +124,7 @@ async function reposition(tx: Tx, section: string, area: EntryArea, row: Row, pa
   )).orderBy(entries.position, entries.id)
   const others = rows.filter(r => r.id !== row.id)
   const index = others.findIndex(r => r.id === beforeId)
-  if (index < 0) invalid('Укажите соседнюю запись у выбранного родителя.')
+  if (index < 0) invalidEntry('Укажите соседнюю запись у выбранного родителя.')
   // Берём существующие позиции, не меняя относительный порядок остальных записей.
   const places = [...others.map(r => r.position), row.position].sort((a, b) => a - b)
   const shifted = others.flatMap((item, i) => {
@@ -236,7 +154,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
   function resolve(value: string) {
     if (!value.startsWith('$')) return value
     const id = refs.get(value.slice(1))
-    if (!id) invalid('Локальная ссылка ещё не объявлена.')
+    if (!id) invalidEntry('Локальная ссылка ещё не объявлена.')
     return id
   }
   async function run(cmd: EntryCommand) {
@@ -248,28 +166,28 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     const folder = cmd.op === 'create' ? !!cmd.folder : before!.folder
     if (clock.photoNames?.length && (before?.expiresAt || before?.checkedLines
       || (cmd.op === 'create' && (cmd.quick || cmd.checkedLines)))) {
-      invalid('Фото можно прикрепить к обычной заметке или делу. Для новой записи укажите quick:false без checkedLines.')
+      invalidEntry('Фото можно прикрепить к обычной заметке или делу. Для новой записи укажите quick:false без checkedLines.')
     }
     const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area ?? (folder ? 'notes' : parent?.area ?? access?.entryArea ?? 'planner')
     access?.requireArea(area)
-    if (parent && parent.area !== area) invalid('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
-    if (parent?.area === 'notes' && !parent.folder) invalid('В «Заметках» можно положить запись только в папку. Выберите папку или корень.')
+    if (parent && parent.area !== area) invalidEntry('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
+    if (parent?.area === 'notes' && !parent.folder) invalidEntry('В «Заметках» можно положить запись только в папку. Выберите папку или корень.')
     if (folder && (cmd.op === 'create' || cmd.op === 'update')) {
       if (cmd.links?.length || (cmd.op === 'update' && (cmd.append || cmd.replace || cmd.linkTo))) {
-        invalid('В папке нет текста и ссылок. Сохраните их в отдельной заметке.')
+        invalidEntry('В папке нет текста и ссылок. Сохраните их в отдельной заметке.')
       }
-      if (!(cmd.title ?? before?.title)) invalid('Укажите название папки.')
+      if (!(cmd.title ?? before?.title)) invalidEntry('Укажите название папки.')
     }
     const section = builtin.find(row => row.area === area)?.id
     if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
-    if (parent?.expiresAt) invalid('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.')
+    if (parent?.expiresAt) invalidEntry('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)
     let links = 'links' in cmd ? cmd.links?.map(link => ({ ...link, targetId: resolve(link.targetId) })) : undefined
     if (cmd.op === 'create') {
-      if (cmd.ref && refs.has(cmd.ref)) invalid('Имя локальной ссылки уже занято.')
-      if (cmd.quick && area === 'notes') invalid('Быстрые записи со сроком хранения доступны только в ежедневнике.')
-      const data = { folder, ...values(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
+      if (cmd.ref && refs.has(cmd.ref)) invalidEntry('Имя локальной ссылки уже занято.')
+      if (cmd.quick && area === 'notes') invalidEntry('Быстрые записи со сроком хранения доступны только в ежедневнике.')
+      const data = { folder, ...entryValues(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
       if (access) checkAttachments('', data.body, clock.photoNames)
       checkArea(area, data)
       const [after] = await tx.insert(entries).values({
@@ -283,18 +201,18 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       changes.push(journalRow(section, null, after!))
       return
     }
-    if (!before) invalid('Выберите запись.')
+    if (!before) invalidEntry('Выберите запись.')
     let patch: Partial<Row> = {}
     let shift: EntryShift | undefined
     const extra: Change[] = []
     if (cmd.op === 'move') {
       if (parentId === before.id || (parentId && (await descendants(tx, before.id)).includes(parentId))) {
-        invalid('Нельзя перенести запись в саму себя или в её подзапись.')
+        invalidEntry('Нельзя перенести запись в саму себя или в её подзапись.')
       }
       checkArea(area, before)
       if (area === 'notes' && cmd.beforeId) {
         await access?.entry(resolve(cmd.beforeId), 'beforeId')
-        invalid('В «Заметках» порядок определяется названием. Укажите только папку или корень.')
+        invalidEntry('В «Заметках» порядок определяется названием. Укажите только папку или корень.')
       }
       patch = { area, parentId, labelSectionId: label }
       if (area === 'planner') {
@@ -304,12 +222,12 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       }
     }
     if (cmd.op === 'update') {
-      if (!Object.keys(cmd).some(key => !['op', 'id', 'expectedVersion'].includes(key))) invalid('Укажите, что изменить.')
+      if (!Object.keys(cmd).some(key => !['op', 'id', 'expectedVersion'].includes(key))) invalidEntry('Укажите, что изменить.')
       if ([cmd.body, cmd.append, cmd.replace, cmd.linkTo].filter(value => value !== undefined).length > 1) {
-        invalid('Для текста выберите одно действие: append, replace, linkTo или body.')
+        invalidEntry('Для текста выберите одно действие: append, replace, linkTo или body.')
       }
       if (access && area === 'notes' && cmd.body !== undefined) {
-        invalid('Сохраните остальной текст заметки. Для дополнения используйте append, для замены фрагмента — replace:{from,to}.')
+        invalidEntry('Сохраните остальной текст заметки. Для дополнения используйте append, для замены фрагмента — replace:{from,to}.')
       }
       let data = cmd
       if (cmd.linkTo) {
@@ -321,26 +239,15 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       }
       const timing = entryPeriod(cmd, before, timeZone)
       shift = timing.shift
-      patch = { ...values(data, before), ...timing.period, labelSectionId: label,
+      patch = { ...entryValues(data, before), ...timing.period, labelSectionId: label,
         reminder: reminderFor(cmd, timing.period, area, before) }
       if (access && patch.body !== undefined) checkAttachments(before.body, patch.body, clock.photoNames)
     }
     if (cmd.op === 'mark') patch.done = cmd.done
     if (cmd.op === 'delete') patch.archived = true
-    if ((cmd.op === 'keep' || cmd.op === 'archiveQuick') && !before.expiresAt) invalid('Эта запись уже хранится без срока.')
+    if ((cmd.op === 'keep' || cmd.op === 'archiveQuick') && !before.expiresAt) invalidEntry('Эта запись уже хранится без срока.')
     if (cmd.op === 'keep' && cmd.area === 'planner') patch.done = before.done ?? false
-    if (cmd.op === 'keep' && cmd.area === 'notes') {
-      patch.area = area
-      if (!before.title) patch.title = Array.from(entryLines(before.body)[0] ?? '').slice(0, 300).join('')
-      if (before.checkedLines) {
-        const checked = new Set(before.checkedLines)
-        let line = 0
-        patch.body = before.body.replace(/[^\r\n]+/g, text =>
-          text.trim() ? `- [${checked.has(line++) ? 'x' : ' '}] ${text}` : text)
-        if (Array.from(patch.body).length > 100000) invalid('После добавления галочек текст длиннее 100 000 знаков. Разделите список.')
-        patch.checkedLines = null
-      }
-    }
+    if (cmd.op === 'keep' && cmd.area === 'notes') patch = keptNote(before)
     if (patch.done !== undefined) patch.doneAt = patch.done ? before.doneAt ?? at : null
     if (before.expiresAt && !patch.archived) {
       if (cmd.op === 'archiveQuick') patch.expiresAt = at
