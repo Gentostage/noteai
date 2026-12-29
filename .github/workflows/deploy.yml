@@ -61,8 +61,8 @@ jobs:
       - *checkout
       - *node
       - *install
-      # Скачивание иногда зависает. Две попытки по три минуты.
-      - run: timeout -k 10 180 npx playwright install --with-deps chromium || timeout -k 10 180 npx playwright install --with-deps chromium
+      # Без --with-deps: библиотеки для Chromium в образе ubuntu-latest уже есть, а apt иногда зависает.
+      - run: timeout -k 10 180 npx playwright install chromium || timeout -k 10 180 npx playwright install chromium
       - run: npm run build
       - run: npx playwright test --shard=${{ matrix.part }}/6
       - uses: actions/upload-artifact@v7
