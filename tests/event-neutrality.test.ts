@@ -29,6 +29,12 @@ const exactWords = new Set([
 // в app.goals. Запрет тематической справки topic:goal проверяет recipes.test.ts.
 // Остальные технические омонимы допустимы только в указанных файлах.
 const allowed: Record<string, readonly string[]> = {
+  // Subscription — браузерная подписка Web Push и её идентификатор в реестре.
+  'app/composables/useReminderNotifications.ts': ['subscription'],
+  'server/accounts/registry.ts': ['subscription'],
+  'server/push/subscriptions.ts': ['subscription'],
+  'server/push/scheduler.ts': ['subscription'],
+  'server/push/transport.ts': ['subscription'],
   'server/auth/index.ts': ['account'], // прежний вход и данные до перехода на реестр
   'server/assistant/spending.ts': ['spending'], // фактическая стоимость запросов к модели
   'server/assistant/feed.ts': ['spending'], // импорт того же расчёта для журнала
@@ -46,6 +52,8 @@ const allowed: Record<string, readonly string[]> = {
 // Account — учётная запись NoteAI. Допуск только в реестре и там, где
 // проверяется сессия или выбирается персональное хранилище и его квота.
 const identityFiles = new Set([
+  'server/push/subscriptions.ts', 'server/push/scheduler.ts', 'server/push/transport.ts',
+  'app/composables/useReminders.ts', 'app/utils/reminderAddress.ts',
   'server/accounts/auth.ts', 'server/accounts/databases.ts', 'server/accounts/instances.ts', 'server/accounts/keys.ts',
   'server/accounts/model.ts', 'server/accounts/quota.ts', 'server/accounts/registry.ts', 'server/accounts/settings.ts',
   'server/accounts/spend.ts', 'server/runtime.ts', 'server/http/accounts.ts', 'server/http/events.ts', 'server/http/api.ts',

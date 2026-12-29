@@ -33,6 +33,7 @@ type Turn = {
   currency: string
   now?: Date
   originalTime?: Date
+  hasPush?: () => Promise<boolean>
   forwarded?: (parts: Forwarded[]) => void
   offer?: OfferRule
   signal: AbortSignal
@@ -80,10 +81,11 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
   const { pool, provider, history, message, signal, timeZone, scope } = turn
   const now = turn.now ?? turn.originalTime ?? new Date()
   const context = { pool, scope }
-  const [catalog, charts, visibleRules, proposalId, previous, declined, photos] = await Promise.all([
+  const [catalog, charts, visibleRules, proposalId, previous, declined, photos, hasPush] = await Promise.all([
     describeCatalog(context), listCharts(context), listRules({ ...context, onlyEnabled: true }), confirmationId(pool, scope, message),
     previousAttempts(pool, scope.chatId, message.clientId), declinedRules(pool, scope),
     chatPhotos(pool, message.id, turn.photoHistory, signal, message.text),
+    turn.hasPush?.(),
   ])
   const rules = ruleContext(visibleRules)
   const builtin = scope.sectionId ? (catalog.planner ?? catalog.notes)?.builtin ?? undefined : undefined
@@ -109,7 +111,7 @@ export async function runTurn(turn: Turn): Promise<ModelReply & { photoPlan?: Ph
   } : {
     catalog: compactCatalog(catalog), rules, declinedRules: declined, proposalId, alreadyApplied,
     charts: charts.map(({ id, title, sectionId }) => ({ id, title, sectionId })),
-  })
+  }, hasPush)
   // До появления usage используем верхнюю оценку по байтам UTF-8. Новый чат поможет
   // только тогда, когда данные и последнее сообщение помещаются сами по себе.
   const baseSize = staticSize(area) + Buffer.byteLength(data)

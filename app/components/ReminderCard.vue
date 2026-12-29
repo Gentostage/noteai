@@ -29,7 +29,7 @@ function snooze(item: DueReminder) {
           type="button" class="block w-full rounded-md pt-0.5 text-start" :class="index === 0 ? 'pe-14' : 'pe-2'"
           :disabled="card.busy" @click="card.open(item)"
         >
-          <span class="block leading-snug font-semibold wrap-anywhere text-highlighted">{{ item.title }}</span>
+          <InlineText :text="item.title" class="block leading-snug font-semibold wrap-anywhere text-highlighted" />
           <span class="text-[13.5px] text-muted">{{ card.caption(item) }}</span>
         </button>
         <div class="-ms-2.5 mt-1.5 flex gap-0.5">

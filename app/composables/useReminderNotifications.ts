@@ -1,121 +1,158 @@
-import type { DueReminder } from '#shared/reminders'
+type PushState = { publicKey: string | null, subscriptionId: string | null, subscriptionHash: string | null }
 
-// Только окна одного браузера. В хранилище не остаётся текста напоминаний.
-export function useReminderNotifications(open: (item: DueReminder) => void) {
-  const storage = useAccountStorage()
-  const preferenceKey = storage.key('desktop-reminders')
-  const shownKey = storage.key('shown-reminders')
-  const lockName = storage.key('visible-window')
-  function allowedHere() {
-    try { return (localStorage.getItem(preferenceKey) ?? (storage.legacy ? localStorage.getItem('noteai:desktop-reminders') : null)) === '1' }
-    catch { return false }
-  }
-  const available = typeof window.Notification !== 'undefined' && !!navigator.locks
-  const allowed = ref(allowedHere())
-  const permission = ref(available ? Notification.permission : undefined)
-  const enabled = computed(() => allowed.value && permission.value === 'granted')
+function applicationKey(publicKey: string) {
+  return Uint8Array.from(atob(publicKey.replaceAll('-', '+').replaceAll('_', '/')), character => character.charCodeAt(0))
+}
+
+async function subscriptionHash(device: PushSubscription) {
+  // При смене ключей браузер может оставить прежний адрес.
+  const { endpoint, keys } = device.toJSON()
+  const identity = [endpoint, keys?.p256dh, keys?.auth].join('\n')
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function usableSubscription(subscription: PushSubscription, key: Uint8Array) {
+  if (subscription.expirationTime !== null && subscription.expirationTime <= Date.now()) return false
+  const serverKey = subscription.options.applicationServerKey
+  return !!serverKey && serverKey.byteLength === key.length && new Uint8Array(serverKey).every((byte, i) => byte === key[i])
+}
+
+export function useReminderNotifications() {
+  const api = useNoteApi()
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone || window.matchMedia('(display-mode: standalone)').matches
+  const needsHomeScreen = ios && !standalone
+  const supported = !needsHomeScreen && 'Notification' in window && 'PushManager' in window
+    && 'serviceWorker' in navigator && !!window.crypto?.subtle
+
+  const permission = ref(supported ? Notification.permission : undefined)
+  const state = shallowRef<PushState>()
+  const prepared = shallowRef<{ registration: ServiceWorkerRegistration, key: Uint8Array<ArrayBuffer> }>()
+  const confirmed = ref(false)
+  const enabled = computed(() => confirmed.value && permission.value === 'granted')
   const requesting = ref(false)
-  const error = ref('')
+  const canRetry = ref(false)
+  const notice = ref('')
+  const available = computed(() => !!state.value?.publicKey && !!prepared.value && permission.value !== 'denied')
   const description = computed(() => {
-    if (!available) return 'Этот браузер не поддерживает уведомления на компьютере.'
-    if (permission.value === 'denied') return 'Уведомления запрещены. Разрешите их в настройках браузера.'
-    return error.value || 'Напоминания поверх других окон, пока NoteAI открыт'
+    if (needsHomeScreen) return 'Для уведомлений нажмите «Поделиться» → «На экран Домой» и запустите NoteAI с иконки.'
+    if (!supported) return 'Этот браузер не поддерживает уведомления.'
+    if (state.value?.publicKey === null) return 'Уведомления на этой установке не настроены.'
+    if (permission.value === 'denied') return ios
+      ? 'Уведомления запрещены. Разрешите их в настройках уведомлений для этого приложения.'
+      : 'Уведомления запрещены. Разрешите их в настройках браузера.'
+    if (notice.value) return notice.value
+    if (!prepared.value && requesting.value) return 'Проверяем уведомления на этом устройстве…'
+    return 'Напоминания на этом устройстве'
   })
-  let current: Notification | undefined
-  let showing: string[] = []
-  let release: (() => void) | undefined
+  let registration: ServiceWorkerRegistration | undefined
   let active = true
 
-  function close() {
-    current?.close()
-    current = undefined
-    showing = []
+  function remove(subscriptionId: string) {
+    return api<PushState>('/push', { method: 'DELETE', body: { subscriptionId } })
   }
 
-  // Пока есть видимое окно, его общая блокировка не даёт фоновым вкладкам вывести уведомление.
-  // Эксклюзивная блокировка и квитанция защищают от одновременного и запоздалого повтора.
-  function visibility() {
-    release?.()
-    release = undefined
-    if (!available) return
-    permission.value = Notification.permission
-    if (!enabled.value || !document.hidden) close()
-    if (!enabled.value || document.hidden) return
-    const visible = new Promise<void>((resolve) => { release = resolve })
-    void navigator.locks.request(lockName, { mode: 'shared' }, () => visible)
-  }
-
-  async function toggle(wanted: boolean) {
-    if (!available || requesting.value) return
-    error.value = ''
+  async function refresh() {
+    if (!supported || !active || document.hidden || requesting.value) return
+    const wasEnabled = enabled.value
     requesting.value = true
+    canRetry.value = false
+    permission.value = Notification.permission
     try {
-      if (wanted) {
-        permission.value = await Notification.requestPermission()
-        if (permission.value !== 'granted') return
+      const current = await api<PushState>('/push')
+      if (!active) return
+      state.value = current
+      if (!current.publicKey) {
+        confirmed.value = false
+        prepared.value = undefined
+        return
       }
-      localStorage.setItem(preferenceKey, wanted ? '1' : '0')
-      allowed.value = wanted
-      visibility()
+
+      if (!registration) {
+        await navigator.serviceWorker.register('/push-sw.js', { updateViaCache: 'none' })
+        registration = await navigator.serviceWorker.ready
+      }
+      const key = applicationKey(current.publicKey)
+      const existing = await registration.pushManager.getSubscription()
+      const usable = !!existing && usableSubscription(existing, key)
+      const matches = !!current.subscriptionId && !!existing && current.subscriptionHash === await subscriptionHash(existing)
+      if (!active) return
+      permission.value = Notification.permission
+      confirmed.value = usable && matches
+      if (!enabled.value && current.subscriptionId) {
+        state.value = await remove(current.subscriptionId)
+        confirmed.value = false
+      }
+      // Ключ этой установки сменился или срок подписки истёк. Подготовим браузер
+      // заранее, чтобы на iPhone вызов subscribe был первым действием по нажатию.
+      if (existing && !usable) await existing.unsubscribe()
+      if (enabled.value) notice.value = ''
+      else if (wasEnabled || current.subscriptionId || existing) notice.value = 'Подписка больше не действует. Включите уведомления снова.'
+      else if (!prepared.value) notice.value = ''
+      prepared.value = { registration, key }
     }
-    catch { error.value = 'Не удалось сохранить настройку. Проверьте разрешения браузера.' }
+    catch {
+      prepared.value = undefined
+      canRetry.value = true
+      notice.value = 'Не удалось проверить уведомления. Проверьте подключение и повторите.'
+    }
     finally { requesting.value = false }
   }
 
-  function notify(incoming: DueReminder[], all: DueReminder[], describe: (item: DueReminder) => string) {
-    if (showing.some(id => !all.some(item => item.clientId === id))) close()
-    if (!incoming.length || !enabled.value || !document.hidden) return
-    void navigator.locks.request(lockName, { ifAvailable: true }, (lock) => {
-      if (!lock || !active || !enabled.value || !document.hidden) return
-      const seen = new Set<string>(JSON.parse(localStorage.getItem(shownKey) ?? (storage.legacy ? localStorage.getItem('noteai:shown-reminders') : null) ?? '[]'))
-      const fresh = incoming.filter(item => !seen.has(item.clientId))
-      const [first] = fresh
-      if (!first) return
-      const single = fresh.length === 1
-      close()
-      current = new Notification(single ? first.title : 'Напоминания', {
-        tag: storage.key('reminder'), body: single ? describe(first) : fresh.map(item => item.title).join(' · '),
-      })
-      showing = fresh.map(item => item.clientId)
-      localStorage.setItem(shownKey, JSON.stringify(all.map(item => item.clientId)))
-      current.onclick = () => {
-        window.focus()
-        if (single) open(first)
-        close()
+  async function toggle(wanted: boolean) {
+    const deviceSettings = prepared.value
+    if (!deviceSettings || !available.value || requesting.value || wanted === enabled.value) return
+    requesting.value = true
+    notice.value = ''
+    try {
+      if (wanted) {
+        // Safari разрешает запрос подписки только непосредственно после жеста.
+        const device = await deviceSettings.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: deviceSettings.key })
+        if (!active) return
+        const current = await api<PushState>('/push', { method: 'POST', body: device.toJSON() })
+        state.value = current
+        confirmed.value = !!current.subscriptionId && current.subscriptionHash === await subscriptionHash(device)
+        if (current.publicKey && !confirmed.value) notice.value = 'Не удалось сохранить подписку. Включите уведомления снова.'
       }
-    }).catch(() => {
-      error.value = 'Системные уведомления недоступны. Напоминания останутся в приложении.'
-      allowed.value = false
-      close()
-    })
+      else {
+        const previous = state.value
+        if (!previous?.subscriptionId) return
+        const device = await deviceSettings.registration.pushManager.getSubscription()
+        const same = device && previous.subscriptionHash === await subscriptionHash(device)
+        if (!active) return
+        const current = await remove(previous.subscriptionId)
+        state.value = current
+        confirmed.value = !!current.subscriptionId && !!same && current.subscriptionHash === previous.subscriptionHash
+        if (!current.subscriptionId && same) await device.unsubscribe()
+      }
+    }
+    catch {
+      notice.value = wanted
+        ? 'Не удалось включить уведомления. Проверьте разрешения браузера и подключение.'
+        : 'Не удалось выключить уведомления полностью. Проверьте подключение.'
+    }
+    finally {
+      permission.value = Notification.permission
+      requesting.value = false
+    }
   }
 
-  function sync(event: StorageEvent) {
-    if (event.key !== preferenceKey) return
-    allowed.value = allowedHere()
-    visibility()
-  }
-  function suspend() {
-    release?.()
-    release = undefined
-    close()
-  }
   onMounted(() => {
-    document.addEventListener('visibilitychange', visibility)
-    window.addEventListener('pageshow', visibility)
-    window.addEventListener('focus', visibility)
-    window.addEventListener('pagehide', suspend)
-    window.addEventListener('storage', sync)
-    visibility()
+    if (!supported) return
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('pageshow', refresh)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    void refresh()
   })
   onBeforeUnmount(() => {
     active = false
-    document.removeEventListener('visibilitychange', visibility)
-    window.removeEventListener('pageshow', visibility)
-    window.removeEventListener('focus', visibility)
-    window.removeEventListener('pagehide', suspend)
-    window.removeEventListener('storage', sync)
-    suspend()
+    document.removeEventListener('visibilitychange', refresh)
+    window.removeEventListener('pageshow', refresh)
+    window.removeEventListener('focus', refresh)
+    window.removeEventListener('online', refresh)
   })
-  return { enabled, notify, settings: reactive({ enabled, description, requesting, available, toggle }) }
+
+  return reactive({ enabled, description, requesting, available, needsHomeScreen, canRetry, toggle, refresh })
 }

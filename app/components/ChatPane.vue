@@ -367,7 +367,7 @@ function startVoice() {
               <div v-if="state.pending" class="ms-auto grid max-w-[89%] justify-items-end gap-1.5">
                 <ChatPhotos v-if="state.pending.photos?.length" :photos="state.pending.photos" />
                 <p v-if="state.pending.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap text-muted">
-                  {{ state.pending.text }}
+                  <InlineText :text="state.pending.text" />
                 </p>
               </div>
             </div>
@@ -383,7 +383,7 @@ function startVoice() {
 
     <div
       ref="composerBox" data-testid="composer"
-      class="chat-composer relative mx-auto w-full max-w-[752px] shrink-0 px-3.5 pt-2 pb-[max(14px,env(safe-area-inset-bottom))]"
+      class="chat-composer relative mx-auto w-full max-w-[752px] shrink-0 px-3.5 pt-2 pb-[max(14px,var(--workspace-bottom-inset))]"
       :class="{ 'px-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary': compact }"
       :tabindex="compact ? -1 : undefined" @focusin="revealFromComposer" @click="compact && emit('reveal', !state)"
     >

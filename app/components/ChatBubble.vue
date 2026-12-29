@@ -124,7 +124,7 @@ async function undo() {
     <template v-if="user" #body>
       <div class="grid justify-items-end gap-1.5">
         <ChatPhotos v-if="message.photos?.length" :photos="message.photos" />
-        <p v-if="message.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap">{{ message.text }}</p>
+        <p v-if="message.text" class="rounded-[18px] bg-elevated px-4 py-3 wrap-anywhere whitespace-pre-wrap"><InlineText :text="message.text" /></p>
       </div>
     </template>
     <template v-else #body>
@@ -132,15 +132,18 @@ async function undo() {
         {{ message.steps.at(-1)?.label ?? (text ? 'Пишу ответ…' : 'Обрабатываю…') }}
       </p>
       <p v-if="text" class="wrap-anywhere whitespace-pre-wrap">
-        <template v-for="(part, index) in parts" :key="index"><strong v-if="index % 2" class="font-semibold">{{ part.slice(2, -2) }}</strong><template v-else>{{ part }}</template></template>
+        <template v-for="(part, index) in parts" :key="index">
+          <strong v-if="index % 2" class="font-semibold"><InlineText :text="part.slice(2, -2)" /></strong>
+          <InlineText v-else :text="part" />
+        </template>
       </p>
       <div v-if="report?.length" data-testid="chat-period-report" class="mt-3 space-y-3 text-sm">
         <section v-for="(group, index) in report" :key="index" :aria-labelledby="`${reportId}-${index}`">
-          <h3 :id="`${reportId}-${index}`" class="text-[13px] font-medium wrap-anywhere text-muted">{{ group.heading }}</h3>
+          <h3 :id="`${reportId}-${index}`" class="text-[13px] font-medium wrap-anywhere text-muted"><InlineText :text="group.heading" /></h3>
           <dl class="divide-y divide-default border-b border-default">
             <div v-for="(row, rowIndex) in group.rows" :key="rowIndex" class="flex items-baseline justify-between gap-3 py-1.5">
-              <dt class="min-w-0 wrap-anywhere">{{ row.label }}</dt>
-              <dd class="max-w-[65%] shrink-0 wrap-anywhere text-end text-muted tabular-nums">{{ row.value }}</dd>
+              <dt class="min-w-0 wrap-anywhere"><InlineText :text="row.label" /></dt>
+              <dd class="max-w-[65%] shrink-0 wrap-anywhere text-end text-muted tabular-nums"><InlineText :text="row.value" /></dd>
             </div>
           </dl>
         </section>
@@ -149,7 +152,7 @@ async function undo() {
         <ChatPhotos v-if="message.photos?.length" :photos="message.photos" />
         <ul aria-live="polite" class="space-y-1">
           <li v-for="part in message.proposal.parts" :key="part.sectionId" class="wrap-anywhere" data-testid="chat-proposal-part">
-            <span class="whitespace-pre-wrap">{{ part.name }}: {{ partText(part) }}</span>
+            <InlineText :text="`${part.name}: ${partText(part)}`" class="whitespace-pre-wrap" />
             <template v-if="part.chatId">
               <span aria-hidden="true"> · </span>
               <UButton
@@ -172,7 +175,7 @@ async function undo() {
           class="min-h-11 whitespace-normal px-0 text-start wrap-anywhere"
           @click="emit('openTransition', target)"
         >
-          {{ target.sectionId === null ? 'На главную' : `Открыть «${target.name}»` }}
+          <InlineText :text="target.sectionId === null ? 'На главную' : `Открыть «${target.name}»`" />
         </UButton>
       </div>
       <template v-if="!processing && message.photoPlan">
@@ -182,8 +185,8 @@ async function undo() {
         >
           <dl class="grid grid-cols-[fit-content(48%)_1fr] gap-x-4 gap-y-1.5 whitespace-pre-wrap">
             <template v-for="(detail, index) in message.photoPlan.details" :key="index">
-              <dt class="min-w-0 wrap-anywhere text-muted" :class="{ 'col-span-2': detail.value === undefined }">{{ detail.label }}</dt>
-              <dd v-if="detail.value !== undefined" class="min-w-0 wrap-anywhere text-end text-highlighted">{{ detail.value }}</dd>
+              <dt class="min-w-0 wrap-anywhere text-muted" :class="{ 'col-span-2': detail.value === undefined }"><InlineText :text="detail.label" /></dt>
+              <dd v-if="detail.value !== undefined" class="min-w-0 wrap-anywhere text-end text-highlighted"><InlineText :text="detail.value" /></dd>
             </template>
           </dl>
           <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -225,7 +228,7 @@ async function undo() {
         class="mt-2 max-w-md rounded-xl border border-default px-3.5 pt-3 pb-1.5 text-sm"
       >
         <p class="mb-0.5 text-[13px] text-muted">{{ rulePrompt }}</p>
-        <p class="wrap-anywhere whitespace-pre-wrap text-highlighted">{{ message.ruleSuggestion!.text }}</p>
+        <p class="wrap-anywhere whitespace-pre-wrap text-highlighted"><InlineText :text="message.ruleSuggestion!.text" /></p>
         <div class="mt-1 flex flex-wrap gap-x-4">
           <UButton
             type="button" variant="link" class="min-h-11 px-0"

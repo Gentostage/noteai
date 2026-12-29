@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Session } from '#shared/model'
+import { takeReminderAddress } from '~/utils/reminderAddress'
 
 const api = useNoteApi()
 const session = useSession()
@@ -35,6 +36,7 @@ async function checkSession(initial = false) {
   catch (failure) {
     if (controller.signal.aborted) return
     if (failure instanceof RequestError && failure.status === 401) {
+      if (initial) takeReminderAddress()
       oldSession.value = initial && failure.code === 'SESSION_EXPIRED'
       expired.value ||= oldSession.value
       session.value = null

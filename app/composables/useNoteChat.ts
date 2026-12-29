@@ -91,9 +91,7 @@ export function forgetPending(storage: ReturnType<typeof useAccountStorage>) {
   catch { /* Хранилище недоступно. */ }
 }
 
-export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminders: {
-  enabled: Readonly<Ref<boolean>>, refresh: () => void,
-}, refreshAccount: () => void, highlightChange: (change: DataChange, local: boolean) => void) {
+export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refreshAccount: () => void, highlightChange: (change: DataChange, local: boolean) => void) {
   const api = useNoteApi()
   const windowId = useWindowId()
   const generation = useSession().value!.generation
@@ -526,10 +524,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   }
 
   function dispatch(event: ChatEvent) {
-    if (document.hidden) {
-      if (event.type === 'data_changed' && event.change.targets.some(t => t === 'planner' || t === 'reminders')) reminders.refresh()
-      return
-    }
+    if (document.hidden) return
     const state = event.chatId ? chats.get(event.chatId) : undefined
     if (event.type === 'data_changed') {
       const selected = active?.selected
@@ -567,7 +562,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
 
   function connect() {
     disconnect()
-    if (!alive || !navigator.onLine || (document.hidden && !reminders.enabled.value)) return
+    if (!alive || !navigator.onLine || document.hidden) return
     const source = new EventSource(url, { withCredentials: true })
     stream = source
     function heartbeat() {
@@ -595,7 +590,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
       }
       connected.value = true
       refreshAccount()
-      if (document.hidden) return reminders.refresh()
+      if (document.hidden) return
       // Подписка уже действует. Даже после перезапуска процесса обычные чтения
       // покрывают весь разрыв, не требуя хранить или воспроизводить события.
       onChanged()
@@ -614,7 +609,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
     source.onerror = () => {
       if (source !== stream) return
       disconnect()
-      if (!navigator.onLine || (document.hidden && !reminders.enabled.value)) return
+      if (!navigator.onLine || document.hidden) return
       // Обычное чтение обнаружит истечение сессии, EventSource не отдаёт HTTP-статус.
       refreshAccount()
       reconnectTimer = setTimeout(connect, 2000)
@@ -622,13 +617,10 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, reminde
   }
 
   function resume() {
-    // В фоне подписка нужна только при включённых системных уведомлениях.
-    // При возврате ready обновит также пропущенные части чата.
-    if (!document.hidden) connect()
-    else if (!reminders.enabled.value) disconnect()
-    else if (!stream) connect()
+    // При возврате ready обновит пропущенные части чата.
+    if (document.hidden) disconnect()
+    else connect()
   }
-  watch(reminders.enabled, () => { if (document.hidden) resume() })
   function restore(event: PageTransitionEvent) { if (event.persisted) connect() }
   onMounted(() => {
     window.addEventListener('online', connect)

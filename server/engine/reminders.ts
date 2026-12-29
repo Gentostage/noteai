@@ -6,7 +6,7 @@ import { entryPreview } from '../../shared/entry-links'
 import type { DataChange } from '../../shared/live'
 import { entryTitle } from '../../shared/planner'
 import { reminderActionSchema, type ReminderPage } from '../../shared/reminders'
-import { withTransaction, type Tx } from '../db'
+import { db, withTransaction, type Tx } from '../db'
 import { entryReminders } from '../db/schema'
 import { parse } from './errors'
 import { scopeViolation } from './scope'
@@ -18,7 +18,7 @@ type Row = {
 }
 
 // Минута и час — прошедшее время. За день — то же местное время накануне, в том числе при переводе часов.
-async function scheduled(tx: Tx, now: Date, zone: string) {
+async function scheduled(tx: Tx, now: Date, zone: string, since?: Date) {
   const at = sql`${now.toISOString()}::timestamptz`
   const { rows } = await tx.execute<Row>(sql`
     with planned as (
@@ -51,7 +51,7 @@ async function scheduled(tx: Tx, now: Date, zone: string) {
       where due_at is not null and (handled_at is null or due_at > handled_at) and (expires_at is null or due_at < expires_at)
         and not exists (select 1 from app.restorations where created_at >= due_at)
     ), page as (
-      select * from pending where due_at <= ${at}
+      select * from pending where due_at <= ${at} ${since ? sql`and due_at >= ${since.toISOString()}::timestamptz` : sql``}
       union all
       (select * from pending where due_at > ${at} order by due_at limit 1)
     )
@@ -74,8 +74,14 @@ async function scheduled(tx: Tx, now: Date, zone: string) {
 }
 
 // Карточки объединяют все метки. Из чата доступна только настройка через changeEntries.
-export async function readReminders({ pool, timeZone, now, scope }: Context): Promise<ReminderPage> {
+export async function readReminders({ pool, timeZone, now, scope, since }: Context & { since?: Date }): Promise<ReminderPage> {
   if (scope) scopeViolation()
+  // Фоновому чтению хватает снимка одного SELECT. FOR SHARE на каталоге
+  // мог бы помешать восстановлению архива с FOR UPDATE NOWAIT.
+  if (since) return db(pool).transaction(async tx => {
+    await tx.execute(sql`set local statement_timeout = '5s'`)
+    return scheduled(tx, now ?? new Date(), timeZone, since)
+  }, { accessMode: 'read only' })
   return withTransaction(pool, tx => scheduled(tx, now ?? new Date(), timeZone), 'read')
 }
 

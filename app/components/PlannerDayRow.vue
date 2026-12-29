@@ -37,8 +37,8 @@ function open(event: MouseEvent) {
       :class="{ 'ps-2': accent && entry.done === null }" @click="open"
     >
       <span class="min-w-0 wrap-anywhere">
-        <span :class="entry.done ? 'text-muted line-through' : 'text-highlighted'">{{ title }}</span>
-        <span v-if="context" class="block text-xs text-muted">{{ context }}</span>
+        <InlineText :text="title" :class="entry.done ? 'text-muted line-through' : 'text-highlighted'" />
+        <InlineText v-if="context" :text="context" class="block text-xs text-muted" />
       </span>
       <span v-if="when || entry.taskCount" class="max-w-[46%] flex-none text-end text-xs text-muted tabular-nums">
         <span v-if="when" class="block">{{ when }}</span>

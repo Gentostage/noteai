@@ -139,7 +139,10 @@ export function accountSettings(registry: Registry, instances: UserInstances, op
           where id=$1 and password_hash=$2 and enabled and status='ready'`, [id, user.password_hash, password])
         if (!rowCount) throw expired()
         await client.query('delete from sessions where account_id=$1 and token_hash is distinct from $2', [id, tokenHash])
+        // Текущий сеанс остаётся в приложении, но доставка на устройство требует нового согласия.
+        await client.query('delete from push_subscriptions where session_hash=$1', [tokenHash])
       })
+      instances.push.changed(id)
       current?.disconnect(tokenHash, true)
     }
     instances.get(id)?.api.accountChanged()

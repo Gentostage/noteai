@@ -432,7 +432,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
 
 <template>
   <main
-    ref="editor" class="flex min-h-0 min-w-0 flex-col bg-default pb-[env(safe-area-inset-bottom)] outline-none"
+    ref="editor" class="flex min-h-0 min-w-0 flex-col bg-default pb-[var(--workspace-bottom-inset)] outline-none"
     :aria-label="notebook ? 'Заметка' : 'Запись ежедневника'" tabindex="-1"
     @paste.capture="attachable && markdown?.paste($event)"
     @dragover.capture="attachable && markdown?.drag($event)" @dragleave.capture="attachable && markdown?.drag($event)"

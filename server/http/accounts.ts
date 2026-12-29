@@ -1,9 +1,10 @@
-import { defineEventHandler, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
+import { defineEventHandler, getRequestHeader, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 import { acceptInvitation, identify, revalidate, showInvitation, signIn, signOut, type Identity } from '../accounts/auth'
 import { userInstances, type ServerOptions } from '../accounts/instances'
 import type { Registry } from '../accounts/registry'
 import { accountSettings } from '../accounts/settings'
 import { browserCheck, peerResolver, type Peer } from '../auth/peer'
+import { pushStatus, subscribe, unsubscribe } from '../push/subscriptions'
 import { failure, route } from './api'
 import { readJson } from './body'
 import { HttpError } from './errors'
@@ -56,8 +57,21 @@ export function usersApi(registry: Registry, options: ServerOptions) {
       switch (path) {
         case 'POST /api/auth/logout':
           await signOut(pool, event, peer, session)
+          instances.push.changed(user.id)
           instances.get(user.id)?.disconnect(session.tokenHash)
           return { ok: true }
+        case 'GET /api/push':
+        case 'POST /api/push':
+        case 'DELETE /api/push': {
+          const { push } = instances
+          if (event.method === 'POST') {
+            if (!push.publicKey) throw new HttpError(503, 'PUSH_UNAVAILABLE', 'Уведомления на этой установке не настроены.')
+            await subscribe(pool, session, await readJson(event, 4), getRequestHeader(event, 'host'))
+          }
+          if (event.method === 'DELETE') await unsubscribe(pool, session, await readJson(event, 1))
+          if (event.method !== 'GET') push.changed(user.id)
+          return await pushStatus(pool, session, push.publicKey)
+        }
         case 'GET /api/users':
         case 'PATCH /api/users':
         case 'POST /api/users':
@@ -74,6 +88,7 @@ export function usersApi(registry: Registry, options: ServerOptions) {
         case 'DELETE /api/account': return await settings.remove(event, peer, session, await readJson(event, 8))
         default: {
           const result = await instances.serve(user, event)
+          if (path === 'POST /api/restore/apply' || path === 'POST /api/restore/undo') instances.push.changed(user.id)
           if (path === 'POST /api/account/cleanup' && event.node.res.statusCode === 200) return await settings.info(user)
           return result
         }

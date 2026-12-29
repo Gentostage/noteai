@@ -44,10 +44,10 @@ watch(expanded, (open) => {
         class="min-h-11 min-w-11 gap-1.5 px-0 py-2 text-start text-[13px] leading-5 font-normal text-muted outline-primary hover:text-highlighted"
         :aria-expanded="expanded" :aria-controls="detailsId" @click="expanded = !expanded"
       >
-        <span class="min-w-0 wrap-anywhere">{{ outcome.label }}</span>
+        <InlineText :text="outcome.label" class="min-w-0 wrap-anywhere" />
         <UIcon :name="expanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" class="size-3.5 shrink-0" aria-hidden="true" />
       </UButton>
-      <p v-else class="flex min-h-11 items-center wrap-anywhere">{{ outcome.label }}</p>
+      <p v-else class="flex min-h-11 items-center wrap-anywhere"><InlineText :text="outcome.label" /></p>
       <div v-if="$slots.actions" class="ms-auto shrink-0 ps-3">
         <slot name="actions" />
       </div>
@@ -56,8 +56,8 @@ watch(expanded, (open) => {
       <div v-if="expanded && outcome.details.length" data-testid="outcome-details">
         <dl :id="rowsId" class="divide-y divide-default border-b border-default text-default">
           <div v-for="(detail, index) in shownDetails" :key="index" class="flex items-baseline justify-between gap-3 py-1.5">
-            <dt class="min-w-0 wrap-anywhere">{{ detail.label }}</dt>
-            <dd class="max-w-[65%] shrink-0 wrap-anywhere text-end tabular-nums">{{ detail.value }}</dd>
+            <dt class="min-w-0 wrap-anywhere"><InlineText :text="detail.label" /></dt>
+            <dd v-if="detail.value" class="max-w-[65%] shrink-0 wrap-anywhere text-end tabular-nums"><InlineText :text="detail.value" /></dd>
           </div>
         </dl>
         <UButton

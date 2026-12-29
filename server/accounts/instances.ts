@@ -4,11 +4,15 @@ import { createChat } from '../assistant/chat'
 import { openAIProvider } from '../assistant/openai'
 import type { ModelProvider } from '../assistant/provider'
 import { openAITranscriber, type Transcriber } from '../assistant/transcription'
+import { maintenanceActive } from '../db/maintenance'
 import { clearExpiredEntries } from '../engine/entry-life'
 import { indexLegacyLinks } from '../engine/entry-links'
+import { readReminders } from '../engine/reminders'
 import { createApi } from '../http/api'
 import { HttpError } from '../http/errors'
 import { logFailure } from '../log'
+import { createPushScheduler } from '../push/scheduler'
+import type { PushFetch } from '../push/transport'
 import { availableBackups } from '../restore/backups'
 import { openPool } from './databases'
 import { accountFiles, type Account } from './model'
@@ -27,6 +31,7 @@ export type ServerOptions = {
   effort?: 'low' | 'none'
   provider?: (id: string) => ModelProvider
   transcriber?: (id: string) => Transcriber
+  pushFetch?: PushFetch
 }
 
 // Один выделенный слот PostgreSQL на владельца очереди и ещё четыре на
@@ -73,7 +78,8 @@ function boundPool(registry: Registry, user: Account, max: number) {
   return pool
 }
 
-function openInstance(registry: Registry, user: Account, options: ServerOptions, runTurnSlot: ReturnType<typeof turnSlots>) {
+function openInstance(registry: Registry, user: Account, options: ServerOptions, runTurnSlot: ReturnType<typeof turnSlots>,
+  push: ReturnType<typeof createPushScheduler>) {
   const { id, time_zone: timeZone } = user
   const access = requestAccess(registry.pool, id, options)
   const common = { requestAccess: access, proxyUrl: options.proxyUrl }
@@ -83,7 +89,10 @@ function openInstance(registry: Registry, user: Account, options: ServerOptions,
   })
   const transcriber = options.transcriber?.(id) ?? openAITranscriber({ ...common, model: options.transcriptionModel })
   const pool = boundPool(registry, user, poolSize)
-  const chat = createChat({ pool, provider, timeZone, currency: options.currency, runTurnSlot })
+  const chat = createChat({ pool, provider, timeZone, currency: options.currency, runTurnSlot, hasPush: () => push.hasDevice(id) })
+  chat.subscribe(event => {
+    if (event.type === 'data_changed' && event.change.targets.some(t => t === 'planner' || t === 'reminders')) push.changed(id)
+  })
   const api = createApi(pool, chat, timeZone, options.currency, transcriber, event => event.context.revalidateSession())
   const requests = new Map<H3Event, Promise<unknown>>()
   let started = false
@@ -145,6 +154,13 @@ export function userInstances(registry: Registry, options: ServerOptions) {
   const retry = new Set<string>()
   let ending = false
   let maintenance = Promise.resolve()
+  // Короткое чтение через имеющийся слот обхода. Для спящего аккаунта не открываем очередь чата.
+  const push = createPushScheduler(registry.pool, options,
+    (user, since) => inspect(user, pool => readReminders({ pool, timeZone: user.time_zone, since })),
+    (id) => {
+      const current = servers.get(id)
+      return !!current && maintenanceActive(current.pool)
+    })
 
   async function retire(server: Instance, revoke: boolean) {
     try { await server.close(revoke) }
@@ -168,7 +184,7 @@ export function userInstances(registry: Registry, options: ServerOptions) {
         await retire(idle, false)
         return acquire(user)
       }
-      server = openInstance(registry, user, options, slots)
+      server = openInstance(registry, user, options, slots, push)
       servers.set(user.id, server)
     }
     try { await server.ready }
@@ -229,6 +245,8 @@ export function userInstances(registry: Registry, options: ServerOptions) {
       }
     }
     await registry.pool.query(`delete from sessions where expires_at <= now();
+      delete from push_subscriptions where expires_at <= now();
+      delete from push_deliveries where due_at < now() - interval '1 day';
       delete from login_attempts where window_start <= now() - interval '15 minutes'`)
   }
 
@@ -263,12 +281,17 @@ export function userInstances(registry: Registry, options: ServerOptions) {
   clean.unref()
   function beginShutdown() {
     ending = true
+    void push.stop()
     clearInterval(reap)
     clearInterval(clean)
     for (const server of servers.values()) void retire(server, false).catch(warn)
   }
   return {
-    start: () => sweep(true),
+    push,
+    async start() {
+      await push.start()
+      await sweep(true)
+    },
     ready: () => !ending && !retry.size,
     get: (id: string) => servers.get(id),
     async serve(user: Account, event: H3Event) {
@@ -281,6 +304,7 @@ export function userInstances(registry: Registry, options: ServerOptions) {
       return current?.chat.isReady() ? storageUsage(current.pool) : inspect(user, storageUsage)
     },
     async stop(id: string, revoke = true) {
+      push.changed(id)
       retry.delete(id)
       const server = servers.get(id)
       if (server) await retire(server, revoke)
@@ -288,6 +312,7 @@ export function userInstances(registry: Registry, options: ServerOptions) {
     beginShutdown,
     async close() {
       beginShutdown()
+      await push.stop()
       await Promise.allSettled([...servers.values()].map(server => server.close(false)))
       await maintenance
     },

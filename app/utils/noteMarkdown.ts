@@ -1,5 +1,6 @@
 import { h } from 'vue'
 import type { VNode } from 'vue'
+import { isGroupedNumber, renderInlineText } from './inlineText'
 
 const headings = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const
 const headingSizes = ['text-xl', 'text-lg', 'text-base', 'text-base', 'text-sm', 'text-sm']
@@ -34,7 +35,7 @@ function* phoneLinks(text: string) {
   for (const match of text.matchAll(phoneMarker)) {
     const [label] = match
     const digits = label.replace(/\D/g, '')
-    if (digits.length >= 10 && digits.length <= 15) {
+    if (digits.length >= 10 && digits.length <= 15 && !isGroupedNumber(label)) {
       yield { index: match.index, label, href: 'tel:' + (label.startsWith('+') ? '+' : '') + digits }
     }
   }
@@ -48,7 +49,7 @@ export function renderPhoneText(text: string): (string | VNode)[] {
   const children: (string | VNode)[] = []
   let offset = 0
   for (const { index, label, href } of phoneLinks(text)) {
-    if (offset < index) children.push(text.slice(offset, index))
+    if (offset < index) children.push(...renderInlineText(text.slice(offset, index)))
     children.push(h('a', {
       href,
       class: 'relative z-10 rounded-sm font-medium text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-primary',
@@ -56,14 +57,14 @@ export function renderPhoneText(text: string): (string | VNode)[] {
     }, label))
     offset = index + label.length
   }
-  if (offset < text.length) children.push(text.slice(offset))
+  if (offset < text.length) children.push(...renderInlineText(text.slice(offset)))
   return children
 }
 
 function renderInline(text: string, phones: boolean): (string | VNode)[] {
   const children: (string | VNode)[] = []
   let offset = 0
-  const plain = (value: string) => phones ? renderPhoneText(value) : [value]
+  const plain = phones ? renderPhoneText : renderInlineText
 
   for (const match of text.matchAll(inlineMarker)) {
     const [marker, label, address, bold] = match
@@ -77,7 +78,7 @@ function renderInline(text: string, phones: boolean): (string | VNode)[] {
           rel: 'noopener noreferrer',
           class: 'text-primary underline underline-offset-2',
           onClick: stopLinkClick,
-        }, label)
+        }, renderInlineText(label!))
       }
     }
     else {

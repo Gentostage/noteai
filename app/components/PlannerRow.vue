@@ -45,7 +45,7 @@ const period = computed(() => calendarPeriod(props.entry, calendarTime(props.tim
       :data-open-entry="entry.id" @click="emit('open', entry.id)"
     >
       <span class="min-w-0 text-[15px] wrap-anywhere">
-        <span class="line-clamp-2 text-highlighted"><span class="task-title" :data-done="done">{{ title }}</span></span>
+        <span class="line-clamp-2 text-highlighted"><InlineText :text="title" class="task-title" :data-done="done" /></span>
         <span v-if="label" class="block truncate text-[13px] text-muted">{{ label }}</span>
       </span>
       <span v-if="period || entry.taskCount" class="max-w-[40%] shrink-0 text-end text-[13px] text-muted tabular-nums">

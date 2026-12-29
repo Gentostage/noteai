@@ -646,7 +646,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
     >
       <template v-for="field in tableFields" :key="field.id" #[`${field.id}-header`]>
         <span v-if="field.computed" class="flex min-h-11 items-center justify-end px-2 text-end font-semibold wrap-anywhere whitespace-normal">
-          {{ field.name }}
+          <InlineText :text="field.name" />
         </span>
         <UButton
           v-else
@@ -657,7 +657,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
           :ui="{ trailingIcon: 'size-3.5 shrink-0 text-muted' }"
           @click="toggleSort(field.id)"
         >
-          <span class="line-clamp-2 min-w-0 max-w-48 wrap-anywhere">{{ field.name }}</span>
+          <InlineText :text="field.name" class="line-clamp-2 min-w-0 max-w-48 wrap-anywhere" />
         </UButton>
       </template>
       <template v-for="(field, index) in tableFields" :key="field.id" #[`${field.id}-cell`]="{ row }">
@@ -678,7 +678,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
             v-chat-number="recordNumber(row.original, field, displayTableCell(row.original, field))"
             :class="{ 'line-clamp-2': !isSingleLineValue(row.original, field) }"
           >
-            {{ hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '—' }}
+            <InlineText :text="hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '—'" />
           </span>
           <PlannedMark v-if="isPlannedDate(row.original, field.id)" />
         </UButton>
@@ -686,7 +686,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
           v-else v-chat-number="recordNumber(row.original, field, displayTableCell(row.original, field))"
           :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'line-clamp-2'"
         >
-          {{ field.computed || hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '' }}
+          <InlineText :text="field.computed || hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : ''" />
           <PlannedMark v-if="isPlannedDate(row.original, field.id)" class="ms-1" />
         </span>
       </template>
@@ -712,7 +712,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
       >
         <span v-if="event" class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
           <span class="min-w-0 font-medium wrap-anywhere whitespace-normal">
-            {{ title }}
+            <InlineText :text="title" />
             <PlannedMark v-if="titlePlanned" class="ms-1" />
           </span>
           <span v-if="facts.length" class="ms-auto flex min-w-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-1 text-end text-muted tabular-nums">
@@ -723,7 +723,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
         </span>
         <span v-else class="flex min-w-0 items-center gap-3">
           <span class="flex min-w-0 flex-1 items-center gap-1 font-medium">
-            <span class="truncate">{{ title }}</span>
+            <InlineText :text="title" class="truncate" />
             <PlannedMark v-if="titlePlanned" />
           </span>
           <span v-if="number" v-chat-number="{ snapshot: row, value: number }" class="flex max-w-[80%] shrink-0 text-end tabular-nums">
@@ -744,7 +744,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
         </span>
         <span v-if="computedFacts.length" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)] gap-x-3 gap-y-1 wrap-anywhere whitespace-normal">
           <template v-for="fact in computedFacts" :key="fact.id">
-            <span class="text-muted">{{ fact.name }}</span>
+            <InlineText :text="fact.name" class="text-muted" />
             <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" class="text-end tabular-nums" />
           </template>
         </span>

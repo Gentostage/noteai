@@ -5,7 +5,8 @@ export default defineConfig({
     environment: 'node',
     fileParallelism: true,
     maxWorkers: 4,
-    testTimeout: 15_000,
+    // При параллельной работе DROP DATABASE может ждать контрольной точки PostgreSQL.
+    testTimeout: 45_000,
     include: ['tests/**/*.test.ts'],
   },
 })

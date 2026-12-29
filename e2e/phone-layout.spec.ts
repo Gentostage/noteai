@@ -1,17 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { today } from '@internationalized/date'
+import type { Locator } from '@playwright/test'
 import { db } from '../server/db'
 import { chats, messages } from '../server/db/schema'
 import { applyPlan, changeEntries } from '../server/engine'
+import { noteText, openNote } from './entries'
 import { expect, openApp, openChat, openSection, test } from './server'
 
 const timeZone = 'Europe/Moscow'
 test.use({ viewport: { width: 390, height: 844 } })
 
 test('край прокрутки не сдвигает экран, над клавиатурой экран следует за видимой областью', async ({ app, page }) => {
-  await changeEntries([{ op: 'create', title: 'Репетиция', startAt: today(timeZone) + 'T18:30', durationMinutes: 60 }],
-    { pool: app.pool, timeZone, source: 'Пример', clientId: randomUUID() })
+  const { refs } = await changeEntries([
+    { op: 'create', title: 'Репетиция', startAt: today(timeZone) + 'T18:30', durationMinutes: 60 },
+    { op: 'create', area: 'notes', title: 'Заметка о свете', body: 'Проверить фильтры', ref: 'note' },
+  ], { pool: app.pool, timeZone, source: 'Пример', clientId: randomUUID() })
   await openApp(page, app)
+  await page.evaluate(() => document.documentElement.style.setProperty('--workspace-bottom-inset', '34px'))
   await openSection(page, 'Ежедневник')
   const grid = page.getByTestId('planner-day-grid')
   await expect(grid).toBeVisible()
@@ -30,13 +35,30 @@ test('край прокрутки не сдвигает экран, над кл�
   await expect(workspace).toHaveCSS('top', '0px')
 
   await openChat(page)
-  await page.getByRole('textbox', { name: 'Сообщение', exact: true }).focus()
+  const composer = page.getByTestId('composer')
+  const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
+  await input.focus()
+  await expect(composer).toHaveCSS('padding-bottom', '34px')
   await shift(120, 500)
   await expect(workspace).toHaveCSS('top', '120px')
   await expect(workspace).toHaveCSS('height', '500px')
-  // Клавиатура закрылась, но браузер оставил прежний сдвиг.
+  await expect(composer).toHaveCSS('padding-bottom', '14px')
+  // Клавиатура закрылась, но фокус и прежний сдвиг остались.
+  await shift(120, 844)
+  await expect(input).toBeFocused()
+  await expect(composer).toHaveCSS('padding-bottom', '34px')
   await page.evaluate(() => (document.activeElement as HTMLElement).blur())
   await expect(workspace).toHaveCSS('top', '0px')
+
+  await openNote(page, refs.note!, 'Заметка о свете')
+  const editor = page.getByRole('main', { name: 'Заметка', exact: true })
+  await expect(editor).toHaveCSS('padding-bottom', '34px')
+  await noteText(page).focus()
+  await expect(editor.getByRole('toolbar', { name: 'Оформление' })).toBeVisible()
+  await shift(0, 500)
+  await expect(editor).toHaveCSS('padding-bottom', '0px')
+  await shift(0, 844)
+  await expect(editor).toHaveCSS('padding-bottom', '34px')
 })
 
 test('стрелка и кнопка браузера «Назад» закрывают мобильный чат и возвращают фокус', async ({ app, page }) => {
@@ -64,6 +86,58 @@ test('стрелка и кнопка браузера «Назад» закры�
   await expect(opener).toBeFocused()
   await expect(chat).toBeHidden()
   await expect(profile).toBeVisible()
+})
+
+async function expectAmountOnOneLine(scope: Locator, amount: string) {
+  const fragment = scope.getByText(amount, { exact: true })
+  await expect(fragment).toBeVisible()
+  const rects = await fragment.evaluate((node) => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    return range.getClientRects().length
+  })
+  expect(rects).toBe(1)
+}
+
+test('суммы в написанном тексте сохраняются целиком на мобильном экране', async ({ app, page }) => {
+  const amount = '12 500 ₽'
+  const task = `Забрать недостающие декорации для вечернего показа за ${amount}`
+  const description = `Расход ткани на ширму и запасные полотна на ${amount}`
+  const date = today(timeZone).toString()
+  const context = { pool: app.pool, timeZone, source: 'Пример', clientId: randomUUID() }
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Мастерская', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Расходы', ref: 'c' },
+    { op: 'addField', collectionId: '$c', name: 'Описание', type: 'text', ref: 'name' },
+    { op: 'setTitleField', collectionId: '$c', fieldId: '$name' },
+    { op: 'addField', collectionId: '$c', name: 'Дата', type: 'date', ref: 'date' },
+    { op: 'setEvent', collectionId: '$c', event: { dateFieldId: '$date' } },
+    { op: 'createRecord', collectionId: '$c', values: { $name: description, $date: date } },
+  ], context)
+  await changeEntries([{ op: 'create', title: task, startDate: date, done: false }], { ...context, clientId: randomUUID() })
+  const database = db(app.pool)
+  const [chat] = await database.insert(chats).values({ sectionId: refs.s!, title: 'Проверка материалов' }).returning()
+  const [question] = await database.insert(messages).values({
+    chatId: chat!.id, clientId: randomUUID(), role: 'user', text: description, status: 'done',
+  }).returning()
+  await database.insert(messages).values({
+    chatId: chat!.id, replyTo: question!.id, role: 'assistant', text: `Материалы обойдутся в **${amount}**.`, status: 'done', resultKind: 'answer',
+  })
+
+  await openApp(page, app)
+  await expectAmountOnOneLine(page.getByTestId('home-upcoming-item').filter({ hasText: task }), amount)
+  await openSection(page, 'Ежедневник')
+  const plannerRow = page.getByTestId('planner-calendar-entry').filter({ hasText: task })
+  await expectAmountOnOneLine(plannerRow, amount)
+  await plannerRow.click()
+  await expect(page.getByRole('textbox', { name: 'Заголовок', exact: true })).toHaveValue(task)
+
+  await openSection(page, 'Мастерская')
+  await page.getByRole('tab', { name: 'Расходы', exact: true }).click()
+  await expectAmountOnOneLine(page.getByTestId('record'), amount)
+  await openChat(page)
+  await expectAmountOnOneLine(page.getByTestId('user-message'), amount)
+  await expectAmountOnOneLine(page.getByTestId('assistant-message'), amount)
 })
 
 test('сумма рядом с длинным описанием остаётся в одну строку', async ({ app, page }) => {

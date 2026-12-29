@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { createApp, eventHandler, toWebHandler } from 'h3'
 import { Pool } from 'pg'
-import { expect, test, vi } from 'vitest'
+import { expect, test } from 'vitest'
 import { migrateDatabase } from '../server/accounts/databases'
 import { accountFiles, type Account } from '../server/accounts/model'
 import { openRegistry } from '../server/accounts/registry'
@@ -14,9 +14,6 @@ import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
 import { client, cookie, testSession, withHttp } from './users-http'
 import { withAccountDatabases, withAccounts } from './users-fixture'
-
-// При параллельной работе DROP DATABASE может ждать контрольной точки PostgreSQL дольше обычного предела теста.
-vi.setConfig({ testTimeout: 45_000 })
 
 const newUser = (name: string) => ({
   name, sharedKey: false, monthlyLimit: null, quotaMb: 500, inviteHash: `приглашение:${name}`,

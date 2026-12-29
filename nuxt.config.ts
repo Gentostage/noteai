@@ -24,6 +24,9 @@ export default defineNuxtConfig({
   nitro: {
     preset: 'node-server',
   },
+  routeRules: {
+    '/push-sw.js': { headers: { 'cache-control': 'no-cache, must-revalidate', 'content-security-policy': "default-src 'none'; img-src 'self'" } },
+  },
   typescript: {
     strict: true,
     nodeTsConfig: {

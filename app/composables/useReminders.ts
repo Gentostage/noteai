@@ -1,5 +1,6 @@
 import { formatCell } from '#shared/format'
 import type { DueReminder, ReminderAction, ReminderPage } from '#shared/reminders'
+import { takeReminderAddress } from '~/utils/reminderAddress'
 import { RequestError } from './useNoteApi'
 
 const path = '/planner/reminders'
@@ -7,10 +8,17 @@ const relative = new Intl.RelativeTimeFormat('ru-RU')
 const batchSize = 1000
 export const postponements = { '10m': 'На 10 минут', '1h': 'На час', tomorrow: 'До завтра, 9:00' }
 
-export function useReminders(timeZone: string, openEntry: (id: string) => boolean, changed: () => void) {
+export function useReminders(timeZone: string, openEntry: (id: string) => boolean, changed: () => void, plannerReady: () => boolean) {
   const api = useNoteApi()
   const toast = useToast()
-  const notifications = useReminderNotifications(open)
+  const session = useSession()
+  const settings = useReminderNotifications()
+  const pushEntryId = ref<string>()
+  watch([pushEntryId, plannerReady], ([id, ready]) => {
+    if (!id || !ready) return
+    pushEntryId.value = undefined
+    openEntry(id)
+  })
   const { send, pending: marking } = useEntryAction(changed)
   const answering = ref(false)
   const busy = computed(() => answering.value || marking.value)
@@ -37,7 +45,7 @@ export function useReminders(timeZone: string, openEntry: (id: string) => boolea
   }
 
   async function load() {
-    if (!alive || (document.hidden && !notifications.enabled.value) || !navigator.onLine) return
+    if (!alive || document.hidden || !navigator.onLine) return
     const controller = new AbortController()
     request = controller
     try {
@@ -51,7 +59,6 @@ export function useReminders(timeZone: string, openEntry: (id: string) => boolea
       }))
       clock(time - Date.now())
       loaded = true
-      notifications.notify(page.items.filter(item => !previous.has(item.clientId)), page.items, caption)
       if (page.nextAt) {
         const delay = Math.min(2_147_000_000, Math.max(50, Date.parse(page.nextAt) - time))
         wake = setTimeout(load, delay)
@@ -117,11 +124,12 @@ export function useReminders(timeZone: string, openEntry: (id: string) => boolea
     request?.abort()
   }
   function resume() {
-    if (document.hidden && !notifications.enabled.value) suspend()
+    if (document.hidden) suspend()
     else refresh()
   }
-  watch(notifications.enabled, resume)
   onMounted(() => {
+    const target = takeReminderAddress()
+    if (target && target.accountId === session.value?.account.id) pushEntryId.value = target.entryId
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('pageshow', resume)
     window.addEventListener('pagehide', suspend)
@@ -139,7 +147,7 @@ export function useReminders(timeZone: string, openEntry: (id: string) => boolea
     suspend()
   })
   return {
-    refresh, enabled: notifications.enabled, settings: notifications.settings,
+    refresh, settings,
     card: reactive({ items, busy, caption, respond, open, complete }),
   }
 }

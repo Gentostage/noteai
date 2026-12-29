@@ -12,7 +12,7 @@ const props = defineProps<{
   revision: number
   store: ReturnType<typeof useNoteDrafts>
   profile: boolean
-  notifications: ReturnType<typeof useReminderNotifications>['settings']
+  notifications: ReturnType<typeof useReminderNotifications>
   account?: AccountInfo
   accountError: string
   accountLoading: boolean
@@ -28,12 +28,12 @@ const emit = defineEmits<{
 const screenName = computed(() => props.profile ? 'Профиль' : 'Память')
 const mode = useColorMode()
 const profileSwitchUi = {
-  root: 'min-h-11 items-center justify-between gap-3 py-1',
+  root: 'min-h-11 items-center justify-between gap-3 py-1 opacity-100',
   container: 'order-2 h-11',
   wrapper: 'order-1 ms-0',
   label: 'text-[15px] font-normal text-default',
   description: 'text-[13px] leading-5 text-muted',
-  base: 'relative isolate size-11 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
+  base: 'relative isolate size-11 disabled:opacity-70 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
 }
 const exportUrl = useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/export/'
 const resourceUrl = useAccountResourceUrl()
@@ -409,12 +409,18 @@ async function undoEdit() {
           <UButton v-if="items.length < total" type="button" variant="link" :loading="loading" @click="load(true)">Показать ещё</UButton>
           <section v-if="profile" class="mt-7">
             <h2 class="mb-3 font-semibold text-highlighted">Приложение</h2>
+            <p v-if="notifications.needsHomeScreen" class="py-2 text-[13px] leading-5 text-muted">
+              {{ notifications.description }}
+            </p>
             <USwitch
-              label="Уведомления на компьютере" size="lg" :description="notifications.description"
+              v-else label="Уведомления" size="lg" :description="notifications.description"
               :model-value="notifications.enabled" :disabled="!notifications.available || notifications.requesting"
               :ui="profileSwitchUi"
               @update:model-value="notifications.toggle($event === true)"
             />
+            <UButton v-if="notifications.canRetry" type="button" variant="link" @click="notifications.refresh()">
+              Повторить
+            </UButton>
             <UButton
               variant="ghost" color="neutral" aria-label="Журнал" class="setting"
               @click="emit('journal', $event.currentTarget as HTMLElement)"
@@ -489,7 +495,7 @@ async function undoEdit() {
             wrapper: 'order-1 ms-0',
             label: 'font-medium text-highlighted',
             description: 'text-[13px] leading-5 text-muted',
-            base: 'relative isolate size-11 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
+            base: 'relative isolate size-11 disabled:opacity-70 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-[var(--ui-text-dimmed)] data-[state=checked]:before:bg-primary',
           }"
           @update:model-value="edit({ enabled: $event === true })"
         >

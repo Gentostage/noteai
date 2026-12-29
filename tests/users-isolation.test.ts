@@ -14,14 +14,14 @@ import { client, createGuest, testSession, withHttp, type Client } from './users
 
 const publicRoutes = ['GET /health', 'POST /auth/login', 'POST /auth/invite', 'POST /auth/invite/preview']
 const readers = [
-  'GET /auth/session', 'GET /account', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
+  'GET /auth/session', 'GET /account', 'GET /push', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
   'GET /overview', 'GET /planner/calendar', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
   'GET /planner/links', 'GET /chats', 'GET /messages', 'GET /notes', 'GET /restore',
 ]
 const admins = ['GET /users', 'POST /users', 'POST /users/invite', 'PATCH /users']
 const endpoints = [
   ...readers, ...admins, 'GET /events', 'POST /auth/logout', 'DELETE /account', 'PATCH /account', 'POST /account/cleanup',
-  'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
+  'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
   'POST /widgets', 'POST /goals/detail', 'POST /query', 'POST /undo', 'POST /plan', 'POST /upcoming',

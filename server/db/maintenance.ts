@@ -7,6 +7,9 @@ const requests = new WeakMap<Pool, number>()
 const claimed = new WeakSet<Pool>()
 const blocked = new WeakSet<Pool>()
 
+// Фоновое чтение может подождать. Оно не занимает место запроса, мешающего восстановлению.
+export const maintenanceActive = (pool: Pool) => claimed.has(pool)
+
 function busy(): never {
   throw new EngineError('BUSY', 'Идёт восстановление архива. Дождитесь окончания и обновите страницу.')
 }

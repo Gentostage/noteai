@@ -12,7 +12,7 @@ const newNote = '«Запиши заметку» — area:notes, title, досл
 const newTask = 'Дата, дело или «напомни» — area:planner.'
 const quickList = 'Список/пометка без даты: quick:true, пункты строками без маркеров.'
 const dates = `Дело done:false, выполнено true. now/timeZone: startDate/endDate YYYY-MM-DD, startAt/endAt ISO. durationMinutes, extendMinutes, shiftDays/shiftMinutes для ветки. Вне границ предложи продление, меняй вместе после согласия.
-- «Напомни через…/в…» или до дела ≤15 мин без иного срока → startAt и reminder:start. Нужна дата. Скажи, что напоминание придёт, пока NoteAI открыт.`
+- «Напомни через…/в…» или до дела ≤15 мин без иного срока → startAt и reminder:start. Нужна дата. Только при hasPush:false уточни, что напоминание придёт, пока NoteAI открыт.`
 const folders = `- В notes родитель — папка (create, folder:true, title). Папку и перенос — одним changeEntries: ref без $, parentId:"$имя". Удаление папки — после согласия.`
 const editing = `- Правка: findEntries, readEntry, expectedVersion. append в конец, replace по уникальному фрагменту, linkTo по ID из list:titles. Сохраняй ![[…]]. При ошибке сверь alreadyApplied и БД.`
 const bothTrees = `- changeEntries сразу. ${newNote} ${newTask} ${oneEntry} ${quickList} ${dates}
@@ -91,7 +91,7 @@ export function turnData(timeZone: string, now: Date, currency: string, sectionI
   directories?: unknown
   proposalId?: string
   alreadyApplied?: unknown
-}) {
+}, hasPush = false) {
   const local = new Intl.DateTimeFormat('ru-RU', { timeZone, dateStyle: 'full', timeStyle: 'short' }).format(now)
-  return JSON.stringify({ sectionId, now: local, timeZone, currency, ...state })
+  return JSON.stringify({ sectionId, now: local, timeZone, currency, hasPush, ...state })
 }

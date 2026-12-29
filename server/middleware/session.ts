@@ -2,7 +2,7 @@ import { defineEventHandler, getRequestURL } from 'h3'
 import { getRuntime } from '../runtime'
 
 const publicFiles = new Set([
-  '/', '/manifest.webmanifest', '/noteai.svg', '/apple-touch-icon.png',
+  '/', '/manifest.webmanifest', '/push-sw.js', '/noteai.svg', '/apple-touch-icon.png',
   '/icon-192.png', '/icon-512.png', '/maskable-512.png',
 ])
 

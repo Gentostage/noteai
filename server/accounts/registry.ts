@@ -56,6 +56,31 @@ create table if not exists public.sessions (
   expires_at timestamptz not null
 );
 create index if not exists account_sessions on public.sessions(account_id);
+create table if not exists public.push_vapid (
+  singleton boolean primary key default true check (singleton),
+  public_key text not null,
+  private_cipher text not null
+);
+-- Сеанс определяет владельца. Отзыв убирает и устройство, и его квитанции.
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  session_hash text unique not null references public.sessions(token_hash) on delete cascade,
+  endpoint text unique not null,
+  p256dh text not null,
+  auth text not null,
+  subject text not null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz
+);
+create table if not exists public.push_deliveries (
+  subscription_id uuid not null references public.push_subscriptions(id) on delete cascade,
+  topic text not null,
+  due_at timestamptz not null,
+  attempts integer not null,
+  retry_at timestamptz,
+  primary key (subscription_id, topic)
+);
+create index if not exists push_delivery_expiry on public.push_deliveries(due_at);
 create table if not exists public.login_attempts (
   bucket text primary key,
   attempts integer not null default 0,

@@ -129,6 +129,7 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const wide = ref(desktop.matches)
 const viewport = window.visualViewport
 const size = ref<{ height: string, top: string }>()
+const keyboardOpen = ref(false)
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes' : tableScreen.value ? 'tables' : 'other')
@@ -189,7 +190,10 @@ function togglePanel() {
 function openMemory(view: MemoryPage['view'], id = sectionId.value) {
   searchOpen.value = false
   pages.go({ sectionId: view === 'profile' ? null : id, memory: { view } })
-  if (view === 'profile') void refreshAccount()
+  if (view === 'profile') {
+    void refreshAccount()
+    void reminders.settings.refresh()
+  }
   void nextTick(() => notesPane.value?.focusHeading())
 }
 
@@ -228,8 +232,11 @@ function resize() {
   // Сдвиг нужен только над клавиатурой. На краю прокрутки iOS сообщает такой же offsetTop
   // и не всегда возвращает ноль, тогда экран остаётся смещённым.
   const typing = !!document.activeElement?.matches('input, textarea, [contenteditable="true"]')
-  size.value = viewport && !wide.value && viewport.scale === 1
-    ? { height: viewport.height + 'px', top: (typing ? viewport.offsetTop : 0) + 'px' }
+  const mobileViewport = !wide.value && viewport?.scale === 1 ? viewport : undefined
+  // На iOS клавиатура уменьшает видимую область, но нижний safe area может остаться прежним.
+  keyboardOpen.value = !!(typing && mobileViewport && window.innerHeight - mobileViewport.height > 100)
+  size.value = mobileViewport
+    ? { height: mobileViewport.height + 'px', top: (typing ? mobileViewport.offsetTop : 0) + 'px' }
     : undefined
   if (size.value && !typing && window.scrollY) window.scrollTo(0, 0)
 }
@@ -377,7 +384,7 @@ const reminders = useReminders(props.session.timeZone, (id) => {
 }, () => {
   entryUpdates.value = []
   plannerChanged()
-})
+}, () => !!catalog.value?.planner)
 
 const chatHighlights = provideChatHighlights(
   () => pageKey.value === 'planner:calendar' ? `${pageKey.value}:${plannerDay.value}` : pageKey.value,
@@ -409,7 +416,10 @@ const chatStore = useNoteChat((changes) => {
     if (rows) revision.value++
     if (rows || affects('widgets', sectionId.value) || affects('goals', sectionId.value)) invalidateOverview()
   }
-}, reminders, refreshAccount, chatHighlights.changed)
+}, () => {
+  void refreshAccount()
+  if (profileOpen.value) void reminders.settings.refresh()
+}, chatHighlights.changed)
 const area = computed(() => chatStore.areaFor(sectionId.value))
 const draft = computed({
   get: () => area.value.selected?.draft ?? '',
@@ -672,7 +682,7 @@ const sidebarEvents = {
     ref="workspace"
     class="workspace workspace-main fixed inset-x-0 top-0 grid h-dvh bg-default"
     :style="{ ...size, '--panel': hasPanel ? layout.width + 'px' : '0px' }"
-    :class="{ 'chat-open': chatOpen }"
+    :class="{ 'chat-open': chatOpen, 'keyboard-open': keyboardOpen }"
   >
     <aside v-if="wide" v-show="hasPanel" class="relative col-start-1 row-start-1 row-end-3 min-h-0 min-w-0">
       <WorkspaceSidebar ref="sidebar" v-bind="sidebarProps" v-on="sidebarEvents" />
@@ -848,6 +858,7 @@ const sidebarEvents = {
   grid-template-columns: min(var(--panel), max(200px, 100% - var(--right) - 380px)) minmax(0, 1fr) var(--right);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
+.workspace.keyboard-open { --workspace-bottom-inset: 0px; }
 .workspace-page {
   display: flex;
   flex-direction: column;

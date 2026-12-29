@@ -257,8 +257,8 @@ const sections = computed(() => {
                     <span v-if="item.status === 'overdue'" class="block text-xs">Просрочено</span>
                   </span>
                   <span class="col-start-3 min-w-0 wrap-anywhere">
-                    <span class="task-title" :data-done="done">{{ item.label }}</span>
-                    <span v-if="context && context !== item.label" class="block text-[13px] text-muted">{{ context }}</span>
+                    <InlineText :text="item.label" class="task-title" :data-done="done" />
+                    <InlineText v-if="context && context !== item.label" :text="context" class="block text-[13px] text-muted" />
                   </span>
                   <span v-if="measure !== null || time" class="col-start-4 min-w-0 max-w-36 text-end text-sm text-muted tabular-nums">
                     <FormattedValue v-if="measure !== null" v-chat-number="{ snapshot: item, value: measure }" :value="measure" />
@@ -283,7 +283,7 @@ const sections = computed(() => {
                 class="flex min-h-11 w-full min-w-0 items-baseline justify-between gap-3 rounded-sm text-start focus-visible:outline-2 focus-visible:outline-primary"
                 @click="emit('openSection', section.id)"
               >
-                <span class="min-w-0 text-[17px] font-semibold wrap-anywhere text-highlighted hover:underline">{{ section.name }}</span>
+                <InlineText :text="section.name" class="min-w-0 text-[17px] font-semibold wrap-anywhere text-highlighted hover:underline" />
                 <span
                   v-if="section.latest" :id="`${section.id}-latest`" v-chat-row="section.latest" data-testid="home-latest"
                   class="min-w-0 max-w-[72%] truncate text-[13px] text-muted" :title="section.latest.text"

@@ -25,12 +25,13 @@ export type { ChatEvent } from '../../shared/chat'
 type ChatMessage = typeof messages.$inferSelect
 type Settings = {
   pool: Pool, provider: ModelProvider, timeZone: string, currency?: string, timeoutMs?: number, requestTimeoutMs?: number, now?: Date,
+  hasPush?: () => Promise<boolean>
   runTurnSlot?: (action: () => Promise<void>, signal: AbortSignal) => Promise<void>
 }
 const pending = and(eq(messages.role, 'user'), eq(messages.status, 'processing'))
 
 export function createChat({
-  pool, provider, timeZone, currency = 'RUB', timeoutMs = 300_000, requestTimeoutMs, now, runTurnSlot = action => action(),
+  pool, provider, timeZone, currency = 'RUB', timeoutMs = 300_000, requestTimeoutMs, now, hasPush, runTurnSlot = action => action(),
 }: Settings) {
   const database = db(pool)
   const listeners = new Set<(event: ChatEvent) => void>()
@@ -129,7 +130,7 @@ export function createChat({
     try {
       const result = await runTurn({
         pool, provider, message, history, photoHistory, timeZone, currency, signal, requestTimeoutMs, scope: { chatId, sectionId: reply.sectionId },
-        now, originalTime: originalTime ?? undefined,
+        now, originalTime: originalTime ?? undefined, hasPush,
         forwarded: parts => notifyForwarded(chatId, parts),
         offer(candidate) {
           if (suggestion) return false
