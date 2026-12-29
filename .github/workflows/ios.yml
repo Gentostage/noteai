@@ -1,0 +1,58 @@
+# Пробная сборка для iPhone без подписи: ios/README.md. На сервер не влияет.
+name: Приложение iOS
+
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', .github/workflows/ios.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: {group: ios, cancel-in-progress: true}
+
+jobs:
+  app:
+    name: Сборка
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - &xcodegen
+        run: brew install --quiet xcodegen
+      - run: bash ios/scripts/build.sh
+      - uses: actions/upload-artifact@v7
+        with: {name: NoteAI-ipa, path: ios/build/NoteAI.ipa, if-no-files-found: error, retention-days: 30}
+
+  tests:
+    name: Проверка на симуляторе
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      TEST_DATABASE_URL: postgresql://noteai:noteai_local@127.0.0.1:15433/noteai_test
+    steps:
+      - *checkout
+      - uses: actions/setup-node@v7
+        with: {node-version: 24, cache: npm}
+      - *xcodegen
+      - name: PostgreSQL
+        run: |
+          brew install --quiet postgresql@17
+          bin=$(brew --prefix postgresql@17)/bin
+          echo "$bin" >> "$GITHUB_PATH"
+          printf noteai_local > "$RUNNER_TEMP/pw"
+          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U noteai -A scram-sha-256 --pwfile="$RUNNER_TEMP/pw" -E UTF8 --locale=C > /dev/null
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -o '-p 15433 -c listen_addresses=127.0.0.1' -l "$RUNNER_TEMP/pg.log" -w start
+          PGPASSWORD=noteai_local "$bin/createdb" -h 127.0.0.1 -p 15433 -U noteai noteai
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: bash ios/scripts/test.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: снимки, path: ios/build/screens, if-no-files-found: ignore, retention-days: 7}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with: {name: отчёт, path: 'ios/build/*.xcresult', if-no-files-found: ignore, retention-days: 7}

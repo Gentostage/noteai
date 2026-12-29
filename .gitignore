@@ -8,3 +8,6 @@ coverage/
 .env.*
 !.env.example
 test-results/
+ios/*.xcodeproj/
+ios/build/
+ios/UITests/Server.json

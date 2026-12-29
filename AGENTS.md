@@ -68,6 +68,7 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 | `tests/`, `e2e/` | Vitest на настоящем PostgreSQL, Playwright с подставной моделью |
 | `scripts/eval/` | Проверка фраз на модели, вход `index.ts` |
 | `scripts/migrate.ts`, `scripts/password.ts` | Миграции и пароль администратора. `npm run build:tools` собирает их в `.output/tools` для сервера |
+| [`ios/`](ios/README.md) | Пробное приложение для iPhone. Проект собирает XcodeGen из `project.yml`. Веб-страница и команда Siri используют одно хранилище WebKit для выбранного сервера |
 | `deploy/` | Образ, Compose, выкладка и ежедневная копия. Меняешь скрипт, проверь его на отдельном проекте Docker |
 
 ### Как хранятся данные
