@@ -32,21 +32,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
-      - run: brew install --quiet xcodegen postgresql@17
+      # Готовые файлы, а не Homebrew: на Intel он собирает их из исходников почти час.
+      - name: XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - run: bash ios/scripts/build.sh
       - uses: actions/upload-artifact@v7
         with: {name: "NoteAI-ipa-${{ matrix.mac }}", path: ios/build/NoteAI.ipa, if-no-files-found: error, retention-days: 30}
       - uses: actions/setup-node@v7
         with: {node-version: 24, cache: npm}
+      - run: npm ci --no-audit --no-fund
       - name: PostgreSQL
         run: |
-          bin=$(brew --prefix postgresql@17)/bin
-          echo "$bin" >> "$GITHUB_PATH"
+          package=@embedded-postgres/darwin-$(node -p process.arch)
+          npm install --prefix "$RUNNER_TEMP/pgsql" --no-audit --no-fund "$package@17.12.0-beta.19"
+          bin=$RUNNER_TEMP/pgsql/node_modules/$package/native/bin
           printf noteai_local > "$RUNNER_TEMP/pw"
           "$bin/initdb" -D "$RUNNER_TEMP/pg" -U noteai -A scram-sha-256 --pwfile="$RUNNER_TEMP/pw" -E UTF8 --locale=C > /dev/null
           "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -o '-p 15433 -c listen_addresses=127.0.0.1' -l "$RUNNER_TEMP/pg.log" -w start
-          PGPASSWORD=noteai_local "$bin/createdb" -h 127.0.0.1 -p 15433 -U noteai noteai
-      - run: npm ci --no-audit --no-fund
+          node -e '
+            const client = new (require("pg").Client)(process.env.TEST_DATABASE_URL.replace(/[^/]+$/, "postgres"))
+            client.connect().then(() => client.query("create database noteai")).then(() => client.end())'
       - run: npm run build
       - run: bash ios/scripts/test.sh
       - uses: actions/upload-artifact@v7
