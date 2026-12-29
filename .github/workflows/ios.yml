@@ -25,7 +25,7 @@ jobs:
           - {mac: macos-26-intel, xcode: '26.6'}
           - {mac: macos-15, xcode: '26.3'}
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       TEST_DATABASE_URL: postgresql://noteai:noteai_local@127.0.0.1:15433/noteai_test

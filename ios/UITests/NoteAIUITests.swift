@@ -11,6 +11,14 @@ final class NoteAIUITests: XCTestCase {
         let silentOrigin: String
     }
 
+    // Запуск симулятора и WebKit на Intel может занять больше минуты.
+    private enum Wait {
+        static let page: TimeInterval = 120
+        static let launch: TimeInterval = 60
+        static let response: TimeInterval = 60
+        static let input: TimeInterval = 15
+    }
+
     private let app = XCUIApplication()
     private let chatQuestion = "Как я могу использовать раздел «Спорт»?"
     private let chatAnswer = "Здесь можно отслеживать тренировки."
@@ -37,7 +45,7 @@ final class NoteAIUITests: XCTestCase {
 
         paste(chatQuestion, into: chatInput)
         assertReady(web.buttons["Отправить"], message: "Чат не принял набранный текст.")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Не открылась экранная клавиатура.")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: Wait.input), "Не открылась экранная клавиатура.")
         XCTAssertEqual(chatInput.value as? String, chatQuestion)
         capture("chat")
         tapSend()
@@ -53,21 +61,22 @@ final class NoteAIUITests: XCTestCase {
     func testRecordUsesExistingWebSession() throws {
         try signIn()
         openChat()
-        XCTAssertFalse(web.staticTexts[recordRequest].exists, "Фраза команды уже была в чате до её запуска.")
+        // При отладке на одном сервере в чате могут оставаться предыдущие прогоны.
+        let previous = (questions: messageCount(recordRequest), answers: messageCount(recordAnswer))
 
         launch(["NOTEAI_UI_RECORD": recordRequest])
         let reply = app.staticTexts["recordReply"]
-        XCTAssertTrue(reply.waitForExistence(timeout: 35), "Команда не вернула ответ.")
+        XCTAssertTrue(reply.waitForExistence(timeout: Wait.launch), "Команда не вернула ответ.")
         XCTAssertEqual(reply.label, recordAnswer, "Ответ команды до загрузки веб-страницы.")
         expectHome()
         openChat()
-        expectExchange(question: recordRequest, answer: recordAnswer)
+        expectExchange(question: recordRequest, answer: recordAnswer, previous: previous)
 
         // Повторное чтение истории проверяет единственную сохранённую запись.
         launch()
         expectHome()
         openChat()
-        expectExchange(question: recordRequest, answer: recordAnswer)
+        expectExchange(question: recordRequest, answer: recordAnswer, previous: previous)
     }
 
     func testUnavailableServerAndAddressChange() throws {
@@ -75,26 +84,26 @@ final class NoteAIUITests: XCTestCase {
         launch(["NOTEAI_UI_RESET": "1"])
         connect(to: unavailableOrigin)
         XCTAssertTrue(
-            app.staticTexts["serverError"].waitForExistence(timeout: 15),
+            app.staticTexts["serverError"].waitForExistence(timeout: Wait.response),
             "Проверка недоступного адреса не показала ошибку."
         )
 
         launch(["NOTEAI_UI_RESET": "1", "NOTEAI_UI_OFFLINE": unavailableOrigin])
         let retry = app.buttons["retryServer"]
         let change = app.buttons["changeServer"]
-        assertReady(retry, timeout: 60, message: "Экран ошибки загрузки не появился.")
+        assertReady(retry, timeout: Wait.page, message: "Экран ошибки загрузки не появился.")
         assertReady(change, message: "С экрана ошибки загрузки нельзя изменить адрес.")
         capture("offline")
         retry.tap()
-        assertReady(change, timeout: 30, message: "После повтора недоступный сервер не вернул экран ошибки.")
+        assertReady(change, timeout: Wait.response, message: "После повтора недоступный сервер не вернул экран ошибки.")
         change.tap()
-        assertReady(app.textFields["serverAddress"], timeout: 30, message: "После смены адреса не открылась форма.")
+        assertReady(app.textFields["serverAddress"], timeout: Wait.launch, message: "После смены адреса не открылась форма.")
     }
 
     func testServerAcceptsConnectionWithoutResponding() throws {
         let server = try loadServer()
         launch(["NOTEAI_UI_RESET": "1", "NOTEAI_UI_OFFLINE": server.silentOrigin])
-        assertReady(app.buttons["retryServer"], timeout: 30, message: "Сервер молчит, но экран ошибки не появился.")
+        assertReady(app.buttons["retryServer"], timeout: Wait.response, message: "Сервер молчит, но экран ошибки не появился.")
         app.buttons["changeServer"].tap()
         assertReady(app.textFields["serverAddress"], message: "После таймаута нельзя изменить адрес.")
     }
@@ -102,12 +111,12 @@ final class NoteAIUITests: XCTestCase {
     func testChangeServerOnLaunchWithExistingProfile() throws {
         let server = try loadServer()
         launch(["NOTEAI_UI_RESET": "1", "NOTEAI_UI_OFFLINE": server.unavailableOrigin])
-        assertReady(app.buttons["retryServer"], timeout: 60, message: "Не открылся прежний адрес.")
+        assertReady(app.buttons["retryServer"], timeout: Wait.page, message: "Не открылся прежний адрес.")
 
         // На новом запуске до смены адреса приложение не создаёт WKWebView.
         launch(["NOTEAI_UI_CHANGE_SERVER": "1"])
         let address = app.textFields["serverAddress"]
-        assertReady(address, timeout: 30, message: "Настройка смены адреса не открыла форму при запуске.")
+        assertReady(address, timeout: Wait.launch, message: "Настройка смены адреса не открыла форму при запуске.")
         XCTAssertEqual(address.value as? String, server.unavailableOrigin)
         connect(to: server.origin)
         expectLogin()
@@ -130,7 +139,7 @@ final class NoteAIUITests: XCTestCase {
     private func signIn(captureScreens: Bool = false) throws {
         let server = try loadServer()
         launch(["NOTEAI_UI_RESET": "1"])
-        assertReady(app.textFields["serverAddress"], timeout: 30, message: "Форма адреса не открылась.")
+        assertReady(app.textFields["serverAddress"], timeout: Wait.launch, message: "Форма адреса не открылась.")
         if captureScreens { capture("setup") }
         connect(to: server.origin)
 
@@ -158,7 +167,7 @@ final class NoteAIUITests: XCTestCase {
 
     private func connect(to origin: String) {
         let address = app.textFields["serverAddress"]
-        assertReady(address, timeout: 30, message: "Поле адреса недоступно.")
+        assertReady(address, timeout: Wait.launch, message: "Поле адреса недоступно.")
         paste(origin, into: address, replacing: true)
         let connect = app.buttons["connectServer"]
         assertReady(connect, message: "Кнопка подключения недоступна.")
@@ -166,13 +175,13 @@ final class NoteAIUITests: XCTestCase {
     }
 
     private func expectLogin() {
-        assertReady(web.textFields["Имя"], timeout: 60, message: "Страница входа NoteAI не загрузилась.")
+        assertReady(web.textFields["Имя"], timeout: Wait.page, message: "Страница входа NoteAI не загрузилась.")
         assertReady(web.secureTextFields["Пароль"], message: "На странице входа отсутствует поле пароля.")
     }
 
     private func expectHome() {
         XCTAssertTrue(
-            web.textViews["Быстрая заметка"].waitForExistence(timeout: 60),
+            web.textViews["Быстрая заметка"].waitForExistence(timeout: Wait.page),
             "Не загрузилась Главная."
         )
     }
@@ -193,12 +202,18 @@ final class NoteAIUITests: XCTestCase {
         send.tap()
     }
 
-    private func expectExchange(question: String, answer: String) {
-        XCTAssertTrue(web.staticTexts[answer].waitForExistence(timeout: 20), "В чате не появился ответ.")
-        XCTAssertEqual(
-            web.staticTexts.matching(NSPredicate(format: "label == %@", question)).count, 1,
-            "В истории должна быть ровно одна отправленная фраза."
-        )
+    private func messageCount(_ text: String) -> Int {
+        web.staticTexts.matching(NSPredicate(format: "label == %@", text)).count
+    }
+
+    private func expectExchange(
+        question: String, answer: String, previous: (questions: Int, answers: Int) = (0, 0)
+    ) {
+        waitUntil("В чате не появился новый ответ.", timeout: Wait.response) {
+            self.messageCount(answer) > previous.answers
+        }
+        XCTAssertEqual(messageCount(question), previous.questions + 1, "Должна добавиться ровно одна фраза.")
+        XCTAssertEqual(messageCount(answer), previous.answers + 1, "Должен добавиться ровно один ответ.")
     }
 
     private func dismissTypingTip() {
@@ -206,21 +221,33 @@ final class NoteAIUITests: XCTestCase {
         if button.exists && button.isHittable { button.tap() }
     }
 
+    private func focus(_ field: XCUIElement) -> Bool {
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.waitForExistence(timeout: 5) {
+            dismissTypingTip()
+            if field.elementType == .textView { app.typeKey(.downArrow, modifierFlags: []) }
+            else { field.tap() }
+            guard keyboard.waitForExistence(timeout: Wait.input) else {
+                XCTFail("После нажатия на поле не появилась клавиатура.")
+                return false
+            }
+        }
+        if field.elementType == .textView { dismissTypingTip() }
+        return true
+    }
+
     private func paste(_ text: String, into field: XCUIElement, replacing: Bool = false) {
         // XCTest журналирует сочетания клавиш, но не содержимое буфера.
-        field.tap()
+        guard focus(field) else { return }
         let secure = field.elementType == .secureTextField
-        if field.elementType == .textView {
-            dismissTypingTip()
-            if !app.keyboards.firstMatch.exists { app.typeKey(.downArrow, modifierFlags: []) }
-        }
         if replacing, let value = field.value as? String, !value.isEmpty, value != field.placeholderValue {
             app.typeKey("a", modifierFlags: .command)
         }
         let clipboard = UIPasteboard.general
         clipboard.setItems([["public.utf8-plain-text": text]], options: [
             .localOnly: true,
-            .expirationDate: Date().addingTimeInterval(30),
+            .expirationDate: Date().addingTimeInterval(60),
         ])
         defer { clipboard.items = [] }
         app.typeKey("v", modifierFlags: .command)
@@ -229,14 +256,13 @@ final class NoteAIUITests: XCTestCase {
             guard let value = field.value as? String else { return false }
             return secure ? !value.isEmpty && value != field.placeholderValue : value == text
         }
-        if !waitFor(timeout: 5, condition: matches) {
-            dismissTypingTip()
-            if !app.keyboards.firstMatch.exists { field.tap() }
+        if !waitFor(timeout: Wait.input, condition: matches) {
+            guard focus(field) else { return }
             app.typeKey("a", modifierFlags: .command)
             // Секреты не передаём в typeText: XCTest записывает аргумент в лог.
             if secure { app.typeKey("v", modifierFlags: .command) }
             else { field.typeText(text) }
-            waitUntil("Поле не приняло текст после повторного ввода.", timeout: 5, condition: matches)
+            waitUntil("Поле не приняло текст после повторного ввода.", timeout: Wait.input, condition: matches)
         }
     }
 

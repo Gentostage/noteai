@@ -12,14 +12,15 @@ import { modelKey } from '../../e2e/model-config'
 const bundle = '.output/server/index.mjs'
 const [configPath, executable, ...args] = process.argv.slice(2)
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+const checkTimeout = 20_000
 const stopTimeout = 7000
 type StopSignal = typeof signals[number]
 
 class FixtureError extends Error {}
 
-function observe(child: ChildProcess) {
+function observe(child: ChildProcess, completion: 'exit' | 'close' = 'exit') {
   const closed = new Promise<{ code: number | null, signal: NodeJS.Signals | null, spawnError?: string }>((resolve) => {
-    child.once('exit', (code, signal) => resolve({ code, signal }))
+    child.once(completion, (code: number | null, signal: NodeJS.Signals | null) => resolve({ code, signal }))
     child.on('error', (error: NodeJS.ErrnoException) => {
       if (!child.pid) resolve({ code: null, signal: null, spawnError: error.code ?? 'SPAWN_FAILED' })
     })
@@ -40,7 +41,7 @@ async function waitFor<T>(work: Promise<T>, signal: AbortSignal, message: string
   try {
     return await Promise.race([
       work,
-      deadline(20_000, undefined, { signal: AbortSignal.any([signal, timer.signal]) })
+      deadline(checkTimeout, undefined, { signal: AbortSignal.any([signal, timer.signal]) })
         .then(() => { throw new FixtureError(message) }),
     ])
   }
@@ -97,6 +98,74 @@ async function checkHealth(origin: string, signal: AbortSignal) {
     }
     catch { signal.throwIfAborted() }
     await deadline(100, undefined, { signal })
+  }
+}
+
+async function checkLogin(origin: string, name: string, password: string, shutdown: AbortSignal) {
+  const start = performance.now()
+  const elapsed = () => Math.round(performance.now() - start)
+  const timeout = AbortSignal.timeout(checkTimeout)
+  const signal = AbortSignal.any([shutdown, timeout])
+  const headers = { 'Origin': origin, 'X-NoteAI': '1' }
+  let step = 'POST /api/auth/login'
+  try {
+    const login = await fetch(origin + '/api/auth/login', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, password, mode: 'cookie' }), signal, redirect: 'error',
+    })
+    const loginResult = await login.json() as { expiresAt?: string } | null
+    const cookie = login.headers.getSetCookie().find(value => /^noteai_session=[^;]/.test(value))?.split(';', 1)[0]
+    if (!login.ok) throw new FixtureError(`HTTP ${login.status}`)
+    if (typeof loginResult?.expiresAt !== 'string' || Number.isNaN(Date.parse(loginResult.expiresAt))) {
+      throw new FixtureError('сервер не указал корректный срок действия сессии')
+    }
+    if (!cookie) throw new FixtureError('сервер не выдал cookie сессии')
+    console.log(`iOS: ${step} вернул ответ и cookie сессии за ${elapsed()} мс.`)
+
+    // Маршрут выхода проверяет cookie и отзывает эту сессию в реестре.
+    step = 'POST /api/auth/logout'
+    const authenticated = { ...headers, Cookie: cookie }
+    const logout = await fetch(origin + '/api/auth/logout', {
+      method: 'POST', headers: authenticated, signal, redirect: 'error',
+    })
+    const logoutResult = await logout.json() as { ok?: boolean } | null
+    if (!logout.ok) throw new FixtureError(`HTTP ${logout.status}`)
+    if (logoutResult?.ok !== true) throw new FixtureError('сервер не подтвердил выход')
+
+    step = 'Проверка завершения сессии'
+    const session = await fetch(origin + '/api/auth/session', { headers: authenticated, signal, redirect: 'error' })
+    if (session.status !== 401) {
+      await session.body?.cancel()
+      throw new FixtureError(`завершение сессии не подтверждено, HTTP ${session.status}`)
+    }
+    const status = await session.json() as { error?: { code?: string } } | null
+    if (status?.error?.code !== 'SESSION_EXPIRED') throw new FixtureError('сервер не подтвердил отзыв сессии')
+    console.log(`iOS: вход и отзыв сессии проверены за ${elapsed()} мс.`)
+  }
+  catch (error) {
+    const detail = timeout.aborted ? 'истёк общий предел 20 секунд'
+      : error instanceof FixtureError ? error.message
+        : error instanceof SyntaxError ? 'сервер вернул некорректный JSON' : 'не удалось получить ответ сервера'
+    throw new FixtureError(`${step}: ${detail} (${elapsed()} мс).`)
+  }
+}
+
+function safeNitroLine(line: string) {
+  // Выводим только заранее известные этапы и коды. Текст исключения и stack могут содержать данные.
+  if (/^Listening on http:\/\/127\.0\.0\.1:[1-9]\d*\s*$/.test(line)) return 'Nitro открыл порт.'
+  const place = /^NoteAI: \{.*?"place":"(запуск|миграция базы аккаунта|открытие базы аккаунта|проверка базы аккаунта|ход чата|очередь сообщений|POST \/api\/auth\/login|POST \/api\/auth\/logout|GET \/api\/auth\/session)"/.exec(line)?.[1]
+  const code = /\b(EACCES|EADDRINUSE|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENOTFOUND|ENOENT|EPERM|ETIMEDOUT|ERR_MODULE_NOT_FOUND|28P01|3D000|42501|42P01|53300|57P01)\b/.exec(line)?.[1]
+  return [place, code].filter(Boolean).join(' · ')
+}
+
+function printNitroTail(output: { stdout: string, stderr: string }) {
+  console.error('iOS: хвост вывода Nitro')
+  for (const [stream, value] of Object.entries(output)) {
+    const lines = value.trim().split('\n').filter(Boolean).slice(-8)
+    const safe = lines.map(safeNitroLine).filter(Boolean)
+    const hidden = lines.length - safe.length
+    const items = [...safe, ...(hidden ? [`строк без безопасных сведений: ${hidden}`] : [])]
+    console.error(`  ${stream} — ${items.join(' | ') || 'пусто'}`)
   }
 }
 
@@ -158,7 +227,7 @@ async function cleanup(action: () => Promise<unknown>, message: string) {
   }
 }
 
-async function run(path: string, command: string, testDatabaseUrl: string) {
+async function run(path: string, command: string | undefined, testDatabaseUrl: string) {
   const shutdown = new AbortController()
   let signal: StopSignal | undefined
   const interrupt = (received: StopSignal) => {
@@ -171,6 +240,7 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
   let database: Running | undefined
   let nitro: Running | undefined
   let tests: Running | undefined
+  const output = { stdout: '', stderr: '' }
   let createdConfig = false
   let failure = 'Не удалось запустить процесс подготовки базы.'
   try {
@@ -189,7 +259,7 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
     nitro = observe(fork(bundle, [], {
       detached: true,
       execArgv: ['--import', 'tsx', '--import', './e2e/mock.ts'],
-      stdio: ['ignore', 'pipe', 'ignore', 'ipc'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: {
         NODE_ENV: 'production',
         NITRO_HOST: '127.0.0.1',
@@ -207,20 +277,24 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
         OPENAI_MODEL: 'gpt-6.1-terra',
         AI_PROXY_URL: '',
       },
-    }))
-    let output = ''
-    const listening = new Promise<string>((resolve) => {
-      nitro!.child.stdout!.setEncoding('utf8').on('data', (text: string) => {
-        output = (output + text).slice(-4096)
-        const origin = /Listening on (http:\/\/127\.0\.0\.1:[1-9]\d*)\s/.exec(output)?.[1]
-        if (origin) resolve(origin)
-      })
+    }), 'close')
+    const listening = Promise.withResolvers<string>()
+    nitro.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      output.stdout = (output.stdout + chunk).slice(-4096)
+      const origin = /Listening on (http:\/\/127\.0\.0\.1:[1-9]\d*)\s/.exec(output.stdout)?.[1]
+      if (origin) listening.resolve(origin)
+    })
+    nitro.child.stderr!.setEncoding('utf8').on('data', (chunk: string) => {
+      output.stderr = (output.stderr + chunk).slice(-4096)
     })
     const serviceExited = Promise.race([exited(nitro, 'Тестовый сервер'), exited(database, 'Процесс временной базы')])
-    const origin = await waitFor(Promise.race([listening, serviceExited]), shutdown.signal,
+    const origin = await waitFor(Promise.race([listening.promise, serviceExited]), shutdown.signal,
       'Тестовый сервер не открыл порт за 20 секунд.')
     failure = 'Тестовый сервер не ответил на /api/health за 20 секунд.'
-    await Promise.race([checkHealth(origin, AbortSignal.any([shutdown.signal, AbortSignal.timeout(20_000)])), serviceExited])
+    await Promise.race([checkHealth(origin, AbortSignal.any([shutdown.signal, AbortSignal.timeout(checkTimeout)])), serviceExited])
+    shutdown.signal.throwIfAborted()
+
+    await Promise.race([checkLogin(origin, config.adminName, password, shutdown.signal), serviceExited])
     shutdown.signal.throwIfAborted()
 
     failure = 'Не удалось подготовить адреса для проверки недоступного сервера.'
@@ -235,11 +309,17 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
     finally { await file.close() }
     shutdown.signal.throwIfAborted()
 
+    const interrupted = new Promise<undefined>(resolve => shutdown.signal.addEventListener('abort', () => resolve(undefined), { once: true }))
+    if (command === undefined) {
+      console.log('iOS: тестовый сервер и Server.json готовы. Для остановки нажмите Ctrl+C.')
+      await Promise.race([serviceExited, network.failed, interrupted])
+      return
+    }
+
     failure = 'Не удалось запустить команду проверки.'
     const env = { ...process.env }
     delete env.TEST_DATABASE_URL
     tests = observe(spawn(command, args, { detached: true, stdio: 'inherit', env }))
-    const interrupted = new Promise<undefined>(resolve => shutdown.signal.addEventListener('abort', () => resolve(undefined), { once: true }))
     const result = await Promise.race([tests.closed, serviceExited, network.failed, interrupted])
     if (result?.spawnError) throw new FixtureError(`${failure} (${result.spawnError})`)
     if (result) process.exitCode = result.code ?? (128 + constants.signals[result.signal ?? 'SIGTERM'])
@@ -259,6 +339,7 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
     await cleanup(async () => {
       if (nitro) await stopServer(nitro)
     }, 'Не удалось остановить тестовый сервер.')
+    if (nitro && !signal && process.exitCode) printNitroTail(output)
     await cleanup(async () => {
       if (!database) return
       if (database.child.connected) database.child.disconnect()
@@ -273,8 +354,8 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
 }
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL
-if (!configPath || !isAbsolute(configPath) || !executable) {
-  console.error('Использование: node --import tsx ios/scripts/server.ts /путь/к/Server.json команда [аргументы...]')
+if (!configPath || !isAbsolute(configPath) || executable === '') {
+  console.error('Использование: node --import tsx ios/scripts/server.ts /путь/к/Server.json [команда [аргументы...]]')
   process.exitCode = 1
 }
 else if (!testDatabaseUrl) {

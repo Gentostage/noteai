@@ -18,13 +18,12 @@ struct Website: UIViewControllerRepresentable {
     }
 }
 
-final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     private enum Page { case initial, loading, visible, failed, stopped }
 
     private let profile: ServerProfile
     private var origin: ServerOrigin { profile.origin }
     private let web: WKWebView
-    private let cookies: WKHTTPCookieStore
     private let onFailure: () -> Void
     private lazy var downloads = FileDownloads(origin: origin, presenter: self)
     private var page = Page.initial
@@ -36,7 +35,6 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
         self.onFailure = onFailure
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile.storeID)
-        cookies = config.websiteDataStore.httpCookieStore
         config.allowsInlineMediaPlayback = true
         config.ignoresViewportScaleLimits = false
         let content = config.userContentController
@@ -71,17 +69,13 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if page == .initial {
-            cookies.add(self)
-            loadServer()
-        }
+        if page == .initial { loadServer() }
         downloads.showNext()
     }
 
     func stop() {
         page = .stopped
         loadTimeout?.cancel()
-        cookies.remove(self)
         cookieRead?.cancel()
         web.navigationDelegate = nil
         web.uiDelegate = nil
@@ -114,24 +108,16 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate,
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if page == .visible { syncSession() }
-    }
-
-    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
-        if page == .visible || page == .loading { syncSession() }
-    }
-
-    private func syncSession() {
-        // До появления страницы пустой ответ WebKit не означает выход из аккаунта.
-        let canClear = page == .visible
+        // Вход и выход перезагружают страницу. До её загрузки пустой ответ
+        // WebKit не означает выход, а во время записи cookie читать их не нужно.
+        guard page == .visible, origin.contains(webView.url) else { return }
         cookieRead?.cancel()
+        let cookies = webView.configuration.websiteDataStore.httpCookieStore
         cookieRead = Task { [cookies, profile] in
             let snapshot = await cookies.allCookies()
             guard !Task.isCancelled, profile == ServerProfile.load() else { return }
-            let session = profile.session(in: snapshot)
-            guard session != nil || canClear else { return }
             do {
-                try await SessionKeychain.shared.update(session, for: profile.storeID)
+                try await SessionKeychain.shared.update(profile.session(in: snapshot), for: profile.storeID)
             } catch {
                 NSLog("NoteAI: не удалось обновить сессию команды в Keychain.")
             }
