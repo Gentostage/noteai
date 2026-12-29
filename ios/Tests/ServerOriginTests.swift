@@ -85,11 +85,16 @@ final class ServerOriginTests: XCTestCase {
             ], for: host)
         }
         let other = try XCTUnwrap(URL(string: "https://other.invalid"))
-        let wrong = cookies(other, attributes: "HttpOnly") + cookies(origin.url, attributes: "Max-Age=60")
-        XCTAssertNil(profile.sessionToken(in: wrong))
-        let matching = cookies(origin.url, attributes: "HttpOnly; Max-Age=60")
-        XCTAssertEqual(profile.sessionToken(in: wrong + matching), "example")
-        XCTAssertNil(profile.sessionToken(in: matching, now: .distantFuture))
+        let expiry = "Expires=Wed, 01 Jan 2042 00:00:00 GMT"
+        let wrong = cookies(other, attributes: "HttpOnly; " + expiry) + cookies(origin.url, attributes: expiry)
+        XCTAssertNil(profile.session(in: wrong))
+        XCTAssertNil(profile.session(in: cookies(origin.url, attributes: "HttpOnly")))
+        let matching = cookies(origin.url, attributes: "HttpOnly; " + expiry)
+        let session = try XCTUnwrap(profile.session(in: wrong + matching))
+        XCTAssertEqual(session.token, "example")
+        XCTAssertEqual(session.expiresAt, matching.first?.expiresDate)
+        XCTAssertNil(profile.session(in: matching, now: session.expiresAt))
+        XCTAssertNil(profile.session(in: matching, now: .distantFuture))
     }
 
     func testNoConfiguredServer() async {

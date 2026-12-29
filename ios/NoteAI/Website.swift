@@ -18,17 +18,25 @@ struct Website: UIViewControllerRepresentable {
     }
 }
 
-final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate {
-    private let origin: ServerOrigin
+final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+    private enum Page { case initial, loading, visible, failed, stopped }
+
+    private let profile: ServerProfile
+    private var origin: ServerOrigin { profile.origin }
     private let web: WKWebView
+    private let cookies: WKHTTPCookieStore
     private let onFailure: () -> Void
     private lazy var downloads = FileDownloads(origin: origin, presenter: self)
+    private var page = Page.initial
+    private var loadTimeout: Task<Void, Never>?
+    private var cookieRead: Task<Void, Never>?
 
     init(profile: ServerProfile, theme: Binding<ColorScheme?>, onFailure: @escaping () -> Void) {
-        self.origin = profile.origin
+        self.profile = profile
         self.onFailure = onFailure
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: profile.storeID)
+        cookies = config.websiteDataStore.httpCookieStore
         config.allowsInlineMediaPlayback = true
         config.ignoresViewportScaleLimits = false
         let content = config.userContentController
@@ -59,15 +67,22 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
         web.navigationDelegate = self
         web.uiDelegate = self
         view = web
-        loadServer()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if page == .initial {
+            cookies.add(self)
+            loadServer()
+        }
         downloads.showNext()
     }
 
     func stop() {
+        page = .stopped
+        loadTimeout?.cancel()
+        cookies.remove(self)
+        cookieRead?.cancel()
         web.navigationDelegate = nil
         web.uiDelegate = nil
         web.stopLoading()
@@ -75,7 +90,52 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
     }
 
     private func loadServer() {
-        web.load(URLRequest(url: origin.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
+        guard page != .stopped, page != .failed else { return }
+        page = .loading
+        // Перезапуск процесса до первого didCommit не продлевает ожидание.
+        if loadTimeout == nil {
+            let deadline = ContinuousClock().now.advanced(by: .seconds(20))
+            loadTimeout = Task { @MainActor [weak self] in
+                do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+                guard self?.page == .loading, !Task.isCancelled else { return }
+                self?.handle(URLError(.timedOut) as NSError)
+            }
+        }
+        if web.load(URLRequest(url: origin.url, cachePolicy: .reloadIgnoringLocalCacheData)) == nil {
+            handle(URLError(.cannotLoadFromNetwork) as NSError)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard page == .loading, origin.contains(webView.url) else { return }
+        page = .visible
+        loadTimeout?.cancel()
+        loadTimeout = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if page == .visible { syncSession() }
+    }
+
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        if page == .visible || page == .loading { syncSession() }
+    }
+
+    private func syncSession() {
+        // До появления страницы пустой ответ WebKit не означает выход из аккаунта.
+        let canClear = page == .visible
+        cookieRead?.cancel()
+        cookieRead = Task { [cookies, profile] in
+            let snapshot = await cookies.allCookies()
+            guard !Task.isCancelled, profile == ServerProfile.load() else { return }
+            let session = profile.session(in: snapshot)
+            guard session != nil || canClear else { return }
+            do {
+                try await SessionKeychain.shared.update(session, for: profile.storeID)
+            } catch {
+                NSLog("NoteAI: не удалось обновить сессию команды в Keychain.")
+            }
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -91,6 +151,8 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
     }
 
     private func handle(_ error: NSError) {
+        guard page != .failed, page != .stopped else { return }
+        NSLog("NoteAI: ошибка загрузки страницы (%@, %ld).", error.domain, error.code)
         // Отмена перехода и передача навигации WKDownload не означают потерю связи.
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
@@ -98,7 +160,13 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
             loadServer()
             return
         }
-        onFailure()
+        page = .failed
+        loadTimeout?.cancel()
+        // Даже синхронный отказ WebKit передаём SwiftUI после обновления view.
+        Task { @MainActor [weak self] in
+            guard let self, self.page == .failed else { return }
+            self.onFailure()
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -128,7 +196,7 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
         guard origin.contains(url) else { return .cancel }
         if let http = response as? HTTPURLResponse {
             if navigation.isForMainFrame && http.statusCode >= 500 {
-                onFailure()
+                handle(NSError(domain: "HTTP", code: http.statusCode))
                 return .cancel
             }
             let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()

@@ -3,6 +3,31 @@ import XCTest
 @testable import NoteAI
 
 final class ChatRecorderTests: XCTestCase {
+    func testResponsesFromFirstHomeTurn() async {
+        // Форма ответов временного NoteAI. В истории есть обе стороны хода,
+        // у пользователя replyTo пуст, у ответа до завершения пуст текст.
+        let transport = ChatTransport([
+            .sample(200, """
+                {"expiresAt":"2030-05-04T10:00:00.000Z","timeZone":"Etc/UTC","currency":"EUR",
+                 "generation":"initial","account":{"id":"a3052f40-02d8-470c-9d4e-9eef7bb51f85","name":"demo","admin":true}}
+                """),
+            .sample(202, """
+                {"id":"\(ChatTransport.userId)","chatId":"\(ChatTransport.chatId)","openSectionId":null,"openMain":false,
+                 "transitions":[],"needsNewChat":false,"position":1,"clientId":"$clientId","role":"user","text":"Создай заметку",
+                 "status":"processing","resultKind":null,"replyTo":null,"steps":[],
+                 "createdAt":"2030-04-04T10:01:00.000Z","startedAt":null,"completedAt":null}
+                """),
+            .sample(200, ChatTransport.homePage(done: false)),
+            .sample(200, ChatTransport.homePage(done: true)),
+        ])
+        let reply = await record(transport)
+        XCTAssertEqual(reply, "Создал заметку.")
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET", "POST", "GET", "GET"])
+        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "X-NoteAI-Generation"), "initial")
+        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "X-NoteAI-Account"), "a3052f40-02d8-470c-9d4e-9eef7bb51f85")
+    }
+
     func testContinuesHomeChatAndReadsOnlyMatchingAssistantReply() async throws {
         let transport = ChatTransport([.session, .receipt, .page(text: "**Добавил** [заметку](https://test.invalid/notes).")])
         let result = await record(transport)
@@ -162,6 +187,7 @@ final class ChatRecorderTests: XCTestCase {
 
 private actor ChatTransport {
     enum Step {
+        case sample(Int, String)
         case session
         case receipt
         case page(status: String = "done", text: String)
@@ -172,6 +198,23 @@ private actor ChatTransport {
 
     static let chatId = "d1d56d55-0032-40f3-bdd1-2db6ea872f25"
     static let userId = "c406c51e-334b-491b-94c9-307f0d668f23"
+
+    static func homePage(done: Bool) -> String {
+        let status = done ? "done" : "processing"
+        let text = done ? "Создал заметку." : ""
+        return """
+            {"chat":{"id":"\(chatId)","title":"Создай заметку","sectionId":null,"updatedAt":"2030-04-04T10:01:00.000Z",
+                     "longChat":false,"contextTokens":null,"totalCost":{"cost":null,"unknown":false}},
+             "items":[
+               {"id":"\(userId)","chatId":"\(chatId)","clientId":"$clientId","text":"Создай заметку","status":"\(status)",
+                "needsNewChat":false,"role":"user","replyTo":null,"position":1,"createdAt":"2030-04-04T10:01:00.000Z",
+                "steps":[],"changes":[],"undo":null},
+               {"id":"b4c85a93-c9fa-4e31-bfc6-9a7a5a558ae3","chatId":"\(chatId)","clientId":null,"text":"\(text)",
+                "status":"\(status)","needsNewChat":false,"role":"assistant","replyTo":"\(userId)","position":2,
+                "createdAt":"2030-04-04T10:01:00.000Z","steps":[],"changes":[],"undo":null}
+             ],"nextBefore":null}
+            """
+    }
 
     private var steps: [Step]
     private(set) var requests: [URLRequest] = []
@@ -184,6 +227,13 @@ private actor ChatTransport {
         requests.append(request)
         guard !steps.isEmpty else { throw URLError(.badServerResponse) }
         switch steps.removeFirst() {
+        case let .sample(status, json):
+            var sample = json
+            if let body = requests.first(where: { $0.httpMethod == "POST" })?.httpBody {
+                let fields = try JSONDecoder().decode([String: String].self, from: body)
+                sample = sample.replacingOccurrences(of: "$clientId", with: try XCTUnwrap(fields["clientId"]))
+            }
+            return try response(request, status, data: Data(sample.utf8))
         case .session:
             return try response(request, 200, ["account": ["id": "test-account"], "generation": "test-generation"])
         case .receipt:
@@ -220,10 +270,16 @@ private actor ChatTransport {
     private func response(
         _ request: URLRequest, _ status: Int, _ body: [String: Any]
     ) throws -> (Data, HTTPURLResponse) {
+        try response(request, status, data: JSONSerialization.data(withJSONObject: body))
+    }
+
+    private func response(
+        _ request: URLRequest, _ status: Int, data: Data
+    ) throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
         let response = try XCTUnwrap(HTTPURLResponse(
             url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil
         ))
-        return (try JSONSerialization.data(withJSONObject: body), response)
+        return (data, response)
     }
 }

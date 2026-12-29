@@ -46,6 +46,16 @@ private struct ServerScreen: View {
                 }
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay {
+            if ready, let reply = RecordIntent.testReply {
+                Text(verbatim: reply)
+                    .foregroundStyle(.clear)
+                    .accessibilityIdentifier("recordReply")
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
         .preferredColorScheme(webTheme)
         .task {
             guard !ready else { return }
@@ -84,6 +94,11 @@ private struct ServerScreen: View {
 
     @MainActor
     private static func removeUnusedStores() async {
+        do {
+            try await SessionKeychain.shared.removeUnused(keeping: ServerProfile.load()?.storeID)
+        } catch {
+            NSLog("NoteAI: очистка старых сессий будет повторена при следующем запуске.")
+        }
         // До первого WKWebView у WebKit может ещё не быть главного RunLoop.
         _ = WKWebsiteDataStore.default()
         let identifiers = await WKWebsiteDataStore.allDataStoreIdentifiers
@@ -109,7 +124,8 @@ private struct ServerScreen: View {
         if environment["NOTEAI_UI_CHANGE_SERVER"] == "1" {
             UserDefaults.standard.set(true, forKey: "changeServer")
         }
-        if environment["NOTEAI_UI_OFFLINE"] == "1", let offline = ServerOrigin("http://127.0.0.1:1") {
+        if let address = environment["NOTEAI_UI_OFFLINE"], let offline = ServerOrigin(address),
+           offline.url.host == "127.0.0.1" {
             _ = ServerProfile.select(offline)
         }
         if let text = environment["NOTEAI_UI_RECORD"] {

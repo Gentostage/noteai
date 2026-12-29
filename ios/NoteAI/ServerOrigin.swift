@@ -62,12 +62,14 @@ struct ServerProfile: Equatable, Sendable {
         return profile
     }
 
-    func sessionToken(in cookies: [HTTPCookie], now: Date = Date()) -> String? {
-        cookies.first {
-            $0.name == "noteai_session" && $0.isHTTPOnly && $0.path == "/"
-                && $0.domain.lowercased() == origin.url.host
-                && (!$0.isSecure || origin.url.scheme == "https")
-                && ($0.expiresDate ?? .distantFuture) > now
-        }?.value
+    func session(in cookies: [HTTPCookie], now: Date = Date()) -> WebSession? {
+        for cookie in cookies {
+            guard cookie.name == "noteai_session", cookie.isHTTPOnly, cookie.path == "/",
+                  cookie.domain.lowercased() == origin.url.host,
+                  !cookie.isSecure || origin.url.scheme == "https",
+                  let expiresAt = cookie.expiresDate, expiresAt > now, !cookie.value.isEmpty else { continue }
+            return WebSession(token: cookie.value, expiresAt: expiresAt)
+        }
+        return nil
     }
 }

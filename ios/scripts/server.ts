@@ -1,6 +1,8 @@
 import { fork, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { access, open, rm } from 'node:fs/promises'
+import { createConnection, createServer, type Socket } from 'node:net'
 import { constants } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { setTimeout as deadline } from 'node:timers/promises'
@@ -98,6 +100,54 @@ async function checkHealth(origin: string, signal: AbortSignal) {
   }
 }
 
+function testNetwork() {
+  const host = '127.0.0.1'
+  const lifetime = new AbortController()
+  const sockets = new Set<Socket>()
+  const failed = Promise.withResolvers<never>()
+  function track(socket: Socket) {
+    sockets.add(socket)
+    socket.on('error', () => socket.destroy())
+    socket.once('close', () => sockets.delete(socket))
+    return socket
+  }
+  const server = createServer(socket => track(socket).resume())
+  const fail = (error: NodeJS.ErrnoException) => {
+    failed.reject(new FixtureError(`Сбой тестового TCP-соединения (${error.code ?? 'TCP_ERROR'}).`))
+  }
+  server.on('error', fail)
+
+  async function start() {
+    const { signal } = lifetime
+    await once(server.listen({ port: 0, host, signal }), 'listening', { signal })
+    signal.throwIfAborted()
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new FixtureError('Не удалось получить адрес тестового TCP-сервера.')
+
+    // У открытого исходящего соединения есть выделенный ОС порт без слушателя.
+    const reservation = track(createConnection(address.port, host))
+    reservation.on('error', fail)
+    await once(reservation, 'connect', { signal })
+    if (!reservation.localPort) throw new FixtureError('Не удалось получить порт для отказа в соединении.')
+    return {
+      silentOrigin: `http://${host}:${address.port}`,
+      unavailableOrigin: `http://${host}:${reservation.localPort}`,
+    }
+  }
+
+  async function stop() {
+    const closed = server.listening ? once(server, 'close') : undefined
+    lifetime.abort()
+    const disconnected = Array.from(sockets, (socket) => {
+      const closed = new Promise<void>(resolve => socket.once('close', resolve))
+      socket.destroy()
+      return closed
+    })
+    await Promise.all([closed, ...disconnected])
+  }
+  return { start, stop, failed: failed.promise }
+}
+
 async function cleanup(action: () => Promise<unknown>, message: string) {
   try { await action() }
   catch (error) {
@@ -117,6 +167,7 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
   }
   for (const event of signals) process.on(event, interrupt)
 
+  const network = testNetwork()
   let database: Running | undefined
   let nitro: Running | undefined
   let tests: Running | undefined
@@ -172,10 +223,15 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
     await Promise.race([checkHealth(origin, AbortSignal.any([shutdown.signal, AbortSignal.timeout(20_000)])), serviceExited])
     shutdown.signal.throwIfAborted()
 
+    failure = 'Не удалось подготовить адреса для проверки недоступного сервера.'
+    const origins = await waitFor(Promise.race([network.start(), network.failed, serviceExited]), shutdown.signal,
+      'Не удалось подготовить адреса для проверки недоступного сервера за 20 секунд.')
+    shutdown.signal.throwIfAborted()
+
     failure = 'Не удалось создать временный Server.json. Проверьте каталог и наличие файла.'
     const file = await open(path, 'wx', 0o600)
     createdConfig = true
-    try { await file.writeFile(JSON.stringify({ origin, name: config.adminName, password })) }
+    try { await file.writeFile(JSON.stringify({ origin, name: config.adminName, password, ...origins })) }
     finally { await file.close() }
     shutdown.signal.throwIfAborted()
 
@@ -184,7 +240,7 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
     delete env.TEST_DATABASE_URL
     tests = observe(spawn(command, args, { detached: true, stdio: 'inherit', env }))
     const interrupted = new Promise<undefined>(resolve => shutdown.signal.addEventListener('abort', () => resolve(undefined), { once: true }))
-    const result = await Promise.race([tests.closed, serviceExited, interrupted])
+    const result = await Promise.race([tests.closed, serviceExited, network.failed, interrupted])
     if (result?.spawnError) throw new FixtureError(`${failure} (${result.spawnError})`)
     if (result) process.exitCode = result.code ?? (128 + constants.signals[result.signal ?? 'SIGTERM'])
   }
@@ -199,6 +255,7 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
     await cleanup(async () => {
       if (tests) await stopTests(tests, signal)
     }, 'Не удалось остановить команду проверки.')
+    await cleanup(network.stop, 'Не удалось закрыть тестовые TCP-сокеты.')
     await cleanup(async () => {
       if (nitro) await stopServer(nitro)
     }, 'Не удалось остановить тестовый сервер.')
