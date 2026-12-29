@@ -18,15 +18,15 @@ export function useWorkspaceViewport(pages: Pick<ReturnType<typeof usePlannerPag
     // Между нажатием и отпусканием кнопки поле теряет фокус. Если сдвинуть
     // экран в focusout, focusin или при прокрутке viewport, click потеряется.
     if (!wide.value && !typing && (pressed !== undefined || frame !== undefined)) return
-    // Сдвиг нужен только над клавиатурой. На краю прокрутки iOS сообщает такой же offsetTop
-    // и не всегда возвращает ноль, тогда экран остаётся смещённым.
     const mobileViewport = !wide.value && viewport?.scale === 1 ? viewport : undefined
     // На iOS клавиатура уменьшает видимую область, но нижний safe area может остаться прежним.
     keyboardOpen.value = !!(typing && mobileViewport && window.innerHeight - mobileViewport.height > 100)
-    size.value = mobileViewport
-      ? { height: mobileViewport.height + 'px', top: (typing ? mobileViewport.offsetTop : 0) + 'px' }
+    // После закрытия клавиатуры WebKit может сохранить прежнюю высоту без resize,
+    // а на краю прокрутки — ненулевой offsetTop. Без фокуса оставляем CSS (100dvh, top: 0).
+    size.value = typing && mobileViewport
+      ? { height: mobileViewport.height + 'px', top: mobileViewport.offsetTop + 'px' }
       : undefined
-    if (size.value && !typing && window.scrollY) window.scrollTo(0, 0)
+    if (mobileViewport && !typing && window.scrollY) window.scrollTo(0, 0)
   }
 
   function deferResize() {

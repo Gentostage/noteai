@@ -21,6 +21,25 @@ function shiftViewport(page: Page, offsetTop: number, height: number) {
   }, [offsetTop, height])
 }
 
+test('после входа устаревшая высота клавиатуры не оставляет полосу под чатом @touch', async ({ app, page }) => {
+  const { height } = page.viewportSize()!
+  await page.addInitScript((height) => {
+    // Страница загрузилась при закрытии клавиатуры. Нового resize от WebKit нет.
+    const viewport = window.visualViewport!
+    Object.defineProperty(viewport, 'height', { configurable: true, value: height - 68 })
+    viewport.addEventListener('resize', event => event.stopImmediatePropagation(), true)
+  }, height)
+  await openApp(page, app)
+  const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
+  await expect(input).toBeVisible()
+  await expect(input).not.toBeFocused()
+  expect(await page.locator('.workspace').boundingBox()).toMatchObject({ y: 0, height })
+  const field = (await input.boundingBox())!
+  const gap = height - field.y - field.height
+  expect(gap).toBeGreaterThanOrEqual(0)
+  expect(gap).toBeLessThan(field.height)
+})
+
 test('кнопка над клавиатурой остаётся под пальцем до отправки сообщения @touch', async ({ app, page }) => {
   await openApp(page, app)
   await openChat(page)
