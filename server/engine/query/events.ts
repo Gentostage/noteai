@@ -84,6 +84,7 @@ export async function timeSelection(
       samples: bounds?.map(bound => ({
         row: sql`${date.value} <= ${bound}`, marker: sql`${column(dateId)} <= ${bound}`,
       })),
+      markerDay: query.sinceLast && (day ? column(dateId) : sql`(${column(dateId)} AT TIME ZONE ${calendar.timeZone})::date`),
       planned: sql`FALSE`,
       markerFilter: sql`AND ${column(dateId)} <= ${end}`,
       filter: sql`${date.value} <= ${end}`,

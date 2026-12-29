@@ -57,18 +57,24 @@ export async function compileSinceLast(
   const markerRows = sql`
     FROM ${table(collectionId)}
     WHERE deleted = FALSE AND ${partitionColumn} IS NOT NULL AND ${column(marker.metadata.id)} = ${markerValue}
+      ${orderWithinDate || timing?.markerDay ? sql`AND ${dateColumn} IS NOT NULL` : sql``}
       ${timing?.markerFilter ?? sql``}
   `
+  // Для истории нужна и первая отметка в той же группе. При DISTINCT ON
+  // окно видит все её отметки до выбора последней строки.
+  const firstMarker = timing?.markerDay
+    ? sql`, min(${timing.markerDay})${orderWithinDate ? sql` OVER (PARTITION BY ${key})` : sql``} AS first_marker`
+    : sql``
   const markerDate = timing?.samples
     ? sql`ARRAY[${sql.join(timing.samples.map(({ marker }) => sql`max(${dateColumn}) FILTER (WHERE ${marker})`), sql`, `)}]`
     : sql`max(${dateColumn})`
   const start = orderWithinDate ? sql`
     SELECT DISTINCT ON (${key}) ${partitionColumn} AS partition_key ${projectedUnit}, ${dateColumn} AS marker_date,
-      created_at AS marker_created_at, id AS marker_id
-    ${markerRows} AND ${dateColumn} IS NOT NULL
+      created_at AS marker_created_at, id AS marker_id ${firstMarker}
+    ${markerRows}
     ORDER BY ${key}, ${dateColumn} DESC, created_at DESC, id DESC
   ` : sql`
-    SELECT ${partitionColumn} AS partition_key ${projectedUnit}, ${markerDate} AS marker_date
+    SELECT ${partitionColumn} AS partition_key ${projectedUnit}, ${markerDate} AS marker_date ${firstMarker}
     ${markerRows}
     GROUP BY ${key}
   `

@@ -3,7 +3,7 @@ import { Client, type QueryConfig } from 'pg'
 import { expect, it, vi } from 'vitest'
 import { db } from '../server/db'
 import { chats } from '../server/db/schema'
-import { applyPlan, changeWidgets, listWidgets, readHome, readOverview } from '../server/engine'
+import { applyPlan, changeWidgets, listWidgets, readHome, readOverview, runQuery } from '../server/engine'
 import { useTestDatabase } from './database'
 
 const pool = useTestDatabase()
@@ -123,6 +123,124 @@ it('считает сразу всех владельцев за восемь н
   expect(single!.sparkline).toHaveLength(8)
 })
 
+async function markedGroups(name: string, orderWithinDate = false) {
+  const { refs: r } = await applyPlan([
+    { op: 'createSection', name, ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Стенды', ref: 'owners' },
+    ...['a', 'b', 'c', 'd'].map(ref => ({ op: 'createRecord', collectionId: '$owners', ref, values: {} })),
+    { op: 'createCollection', sectionId: '$s', name: 'Замеры', ref: 'events' },
+    { op: 'addField', collectionId: '$events', name: 'Стенд', type: 'link', targetCollectionId: '$owners', ref: 'owner' },
+    { op: 'addField', collectionId: '$events', name: 'Группа стендов', type: 'link', targetCollectionId: '$owners', ref: 'region' },
+    { op: 'addField', collectionId: '$events', name: 'Момент', type: 'datetime', ref: 'at' },
+    { op: 'addField', collectionId: '$events', name: 'Отметка', type: 'boolean', ref: 'mark' },
+    { op: 'addField', collectionId: '$events', name: 'Уровень', type: 'decimal', ref: 'n' },
+    { op: 'addField', collectionId: '$events', name: 'Контроль', type: 'decimal', ref: 'extra' },
+    { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$at', valueFieldId: '$n' } },
+    ...([
+      ['a', '10T03:00', '3'], ['a', '11T08:30', '-1'],
+      // Первая отметка приходится уже на 12-е по местному времени, следующая не стирает эту точку.
+      ['a', '11T21:05', '20', true], ['a', '13T07:20', '24', true], ['a', '14T10:00', '-2'], ['a', '15T21:05', '5'],
+      // У второго стенда есть только будущая отметка (сегодня после момента чтения).
+      ['b', '10T10:00', '7'], ['b', '11T08:00', '4'], ['b', '14T09:00', '2'], ['b', '15T21:45', '56', true],
+      // До отметки по третьему стенду нет ни одной строки.
+      ['c', '14T05:30', '6', true], ['c', '15T21:20', '2'],
+      ['d', '10T09:00', '8'], ['d', '15T12:15', '17', true], ['d', '15T21:30', '1'],
+    ] as const).map(([owner, stamp, $n, $mark = false]) => ({
+      op: 'createRecord', collectionId: '$events',
+      values: {
+        $owner: '$' + owner, $region: owner === 'd' ? '$d' : '$a', $at: '2031-04-' + stamp + ':00Z',
+        $n, $mark, $extra: owner === 'a' ? $n : null,
+      },
+    })),
+  ], context())
+  const sinceLast = { dateFieldId: r.at, partitionFieldId: r.owner, markerFieldId: r.mark, markerValue: true, orderWithinDate }
+  const week = { field: { fieldId: r.at }, op: 'inDateRange', value: { kind: 'lastDays', days: 7 } }
+  return { r, sinceLast, week }
+}
+
+it.each([false, true])('отсекает неизвестное начало каждого свода и зависимой формулы, orderWithinDate=%s', async (ordered) => {
+  const { r, sinceLast, week } = await markedGroups(ordered ? 'С порядком' : 'По дате', ordered)
+  const { refs: f } = await applyPlan([
+    ...['owner', 'region'].map(ref => ({
+      op: 'addComputedField', collectionId: r.owners, name: ref === 'owner' ? 'Показатель' : 'Общий итог', ref,
+      computed: {
+        sourceCollectionId: r.events, linkFieldId: r[ref], fieldId: r.n, aggregate: 'sum',
+        timeline: 'current', filters: [week], sinceLast,
+      },
+    })),
+    { op: 'setFormula', collectionId: r.owners, name: 'Расчёт', ref: 'formula', formula: {
+      op: 'firstOf', items: [{ op: 'field', fieldId: '$owner' }, { op: 'value', value: '81' }],
+    } },
+  ], context())
+  const make = (name: string, id: string, fieldId = f.owner!) => card(r.s!, name, record(r.owners!, id, fieldId))
+  await changeWidgets([
+    make('Две отметки', r.a!), make('Без отметок на сегодня', r.b!), make('Две точки', r.d!),
+    make('С запасным значением', r.c!, f.formula), make('Вместе', r.a!, f.region),
+  ], context())
+  const [a, b, d, formula, combined] = await overview(r.s!)
+  expect.soft(a!.sparkline?.map(p => [p.date, p.value])).toEqual([
+    ['2031-04-12', '20'], ['2031-04-13', '24'], ['2031-04-14', '22'], ['2031-04-15', '22'], ['2031-04-16', '27'],
+  ])
+  expect(b!.sparkline?.map(p => p.value)).toEqual(['7', '11', '11', '11', '13', '13', '13'])
+  expect(d!.data.value!.rows[0]!.value).toBe('18')
+  expect.soft(d!.sparkline).toBeUndefined()
+  expect.soft(formula!.sparkline?.map(p => p.value)).toEqual(['6', '6', '8'])
+  expect.soft(combined!.sparkline?.map(p => p.value)).toEqual(['41', '41', '48'])
+  expect(combined!.data.value!.rows[0]!.value).toBe('48')
+})
+
+it('обычная сумма берёт самую позднюю первую отметку только у вошедших в неё групп', async () => {
+  const { r, sinceLast, week } = await markedGroups('Все стенды')
+  const source = total(r.events!, r.n!, { sinceLast, filters: [week, { field: { fieldId: r.region }, op: 'eq', value: r.a }] })
+  const query = {
+    ...source.query,
+    aggregates: [...source.query.aggregates, { key: 'extra', op: 'sum', field: { fieldId: r.extra } }],
+    ratios: [{ key: 'share', numerator: 'extra', denominator: 'total' }],
+  }
+  await changeWidgets([
+    card(r.s!, 'Три стенда', source),
+    card(r.s!, 'Контрольный столбец', { kind: 'query', query, key: 'extra' }),
+    card(r.s!, 'Доля', { kind: 'query', query, key: 'share' }),
+  ], context())
+  const [summary, extra, share] = await overview(r.s!)
+  expect(summary!.data.value!.rows).toEqual([{ total: '48' }])
+  // Отдельный запрос на прежнюю дату по-прежнему суммирует доступные тогда строки.
+  expect((await runQuery(source.query, { ...context(), now: new Date('2031-04-11T12:00Z') })).rows).toEqual([{ total: '13' }])
+  expect.soft(summary!.sparkline).toEqual([
+    { date: '2031-04-14', value: '41' }, { date: '2031-04-15', value: '41' }, { date: '2031-04-16', value: '48' },
+  ])
+  expect.soft(extra!.sparkline?.map(p => p.value)).toEqual(['20', '24', '22', '22', '27'])
+  expect(share!.sparkline?.map(p => p.date)).toEqual(['2031-04-14', '2031-04-15', '2031-04-16'])
+})
+
+it('срок известности у каждой валюты свой, включая валюту совсем без отметок', async () => {
+  const { refs: r } = await applyPlan([
+    { op: 'createSection', name: 'Единицы', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Объекты', ref: 'objects' },
+    { op: 'createRecord', collectionId: '$objects', values: {}, ref: 'one' },
+    { op: 'createCollection', sectionId: '$s', name: 'Изменения', ref: 'events' },
+    { op: 'addField', collectionId: '$events', name: 'Дата', type: 'date', ref: 'day' },
+    { op: 'addField', collectionId: '$events', name: 'Объект', type: 'link', targetCollectionId: '$objects', ref: 'owner' },
+    { op: 'addField', collectionId: '$events', name: 'Фиксация', type: 'boolean', ref: 'mark' },
+    { op: 'addField', collectionId: '$events', name: 'Величина', type: 'money', ref: 'n' },
+    { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$day', valueFieldId: '$n' } },
+    ...(['EUR', 'USD'] as const).flatMap(currency => ['10', '13', '15'].map(day => ({
+      op: 'createRecord', collectionId: '$events',
+      values: { $day: '2031-04-' + day, $owner: '$one', $n: money('2', currency), $mark: currency === 'EUR' && day === '13' },
+    }))),
+  ], context())
+  await changeWidgets(['EUR', 'USD'].map(currency => card(r.s!, currency, total(r.events!, r.n!, {
+    sinceLast: { dateFieldId: r.day, partitionFieldId: r.owner, markerFieldId: r.mark, markerValue: true },
+    filters: [
+      { field: { fieldId: r.day }, op: 'inDateRange', value: { kind: 'lastDays', days: 7 } },
+      { field: { fieldId: r.n }, op: 'gte', value: money('1', currency) },
+    ],
+  }))), context())
+  const [marked, unmarked] = await overview(r.s!)
+  expect(unmarked!.sparkline?.map(p => p.value)).toEqual(['2', '2', '2', '4', '4', '6', '6'])
+  expect(marked!.sparkline?.map(p => p.value)).toEqual(['2', '2', '4', '4'])
+})
+
 it('не продолжает ручную отметку в прошлое, после сверки берёт только известный отрезок', async () => {
   const { refs: r } = await applyPlan([
     { op: 'createSection', name: 'Отметки', ref: 's' },
@@ -222,6 +340,7 @@ it('учитывает обе стороны перемещения, поряд�
     { op: 'createRecord', collectionId: '$events', values: { $from: '$a', $to: '$b', $day: '2031-03-10', $n: '-3' } },
     { op: 'createRecord', collectionId: '$events', values: { $from: '$a', $day: '2031-04-04', $n: '15' } },
     { op: 'createRecord', collectionId: '$events', values: { $from: '$b', $day: '2031-04-04', $n: '1' } },
+    { op: 'createRecord', collectionId: '$events', values: { $from: '$a', $to: '$b', $day: '2031-04-10', $n: '-2' } },
   ], context())
   await applyPlan([{
     op: 'createRecord', collectionId: r.events, values: { [r.from!]: r.a, [r.day!]: '2031-04-04', [r.n!]: '9', [r.mark!]: true },
@@ -234,8 +353,8 @@ it('учитывает обе стороны перемещения, поряд�
     card(r.s!, 'Доля второй группы', record(r.owners!, r.b!, r.rate!)),
   ], context())
   const [a, b, ratio] = await overview(r.s!)
-  expect(a!.sparkline?.map(p => p.value)).toEqual(['8', '8', '5', '5', '5', '9', '9', '9'])
-  expect(b!.sparkline?.map(p => p.value)).toEqual(['0', '0', '3', '3', '3', '4', '4', '4'])
-  expect(Number(ratio!.data.value!.rows[0]!.value)).toBe(3)
+  expect(a!.sparkline?.map(p => p.value)).toEqual(['9', '7', '7'])
+  expect(b!.sparkline?.map(p => p.value)).toEqual(['0', '0', '3', '3', '3', '4', '6', '6'])
+  expect(Number(ratio!.data.value!.rows[0]!.value)).toBe(2)
   expect(ratio!.sparkline).toBeUndefined()
 })

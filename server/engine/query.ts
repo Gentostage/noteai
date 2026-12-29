@@ -59,6 +59,10 @@ function currencyName(index: number) {
   return `currency_${index}`
 }
 
+function knownFromName(index: number) {
+  return `known_from_${index}`
+}
+
 function labelName(index: number) {
   return `label_${index}`
 }
@@ -235,9 +239,9 @@ function ratioValue(item: Ratio): Projection {
   return { ...item, value: divide(scalar(item.numerator, numerator), scalar(item.denominator, denominator)) }
 }
 
-function groupedCurrencyAmounts(aggregates: Aggregation[], keys: ReturnType<typeof projectionNames>, groupBy: SQL) {
+function groupedCurrencyAmounts(aggregates: Aggregation[], keys: ReturnType<typeof projectionNames>, groupBy: SQL, historyColumns: SQL[]) {
   const scalar = aggregates.filter(item => !item.currencyAmounts)
-  const columns = [...keys, ...scalar.map(aggregateValue).flatMap(project)]
+  const columns = [...keys, ...scalar.map(aggregateValue).flatMap(project), ...historyColumns]
   // Агрегат без groupBy возвращает одну строку даже при пустом источнике.
   if (!columns.length) columns.push(sql`count(*) AS group_size`)
   const statements = [sql`scalar_groups AS (
@@ -456,6 +460,19 @@ async function prepareRows(
     sourceColumns.push(sql`(${row}${period ? sql` AND ${period.predicate(i)}` : sql``}) AS ${key}`)
     return key
   })
+  const historyColumns: SQL[] = []
+  if (timing?.markerDay) {
+    sourceColumns.push(sql`period_start.first_marker`)
+    // В пакетном своде WHERE включает строки всех точек. Для начала истории
+    // важны только слагаемые последней точки. В LATERAL отбор уже в WHERE.
+    const current = samples?.at(-1) ?? sql`TRUE`
+    for (const metric of [...aggregates, ...ratios]) {
+      const inputs = 'numerator' in metric ? [metric.numerator, metric.denominator] : [metric]
+      const present = inputs.map(item => item.value ? sql`${sql.identifier(valueName(item.index))} IS NOT NULL` : sql`TRUE`)
+      const start = sql`max(first_marker) FILTER (WHERE ${current} AND (${sql.join(present, sql` OR `)}))`
+      historyColumns.push(sql`${formatDate(start, 'date')} AS ${sql.identifier(knownFromName(metric.index))}`)
+    }
+  }
   const compareUnits = grouped && movement.measures
   if (compareUnits) sourceColumns.push(sql`sides.unit AS measure_unit`)
   const groupKeys = dimensions.flatMap(projectionNames)
@@ -489,7 +506,7 @@ async function prepareRows(
   if (currencyCheck || separateCurrencies) statements.push(sql`currency_guard AS (${currencyCheck ?? sql`SELECT FALSE AS mixed`})`)
   let resultTable = 'source_rows'
   if (separateCurrencies) {
-    statements.push(...groupedCurrencyAmounts(aggregates, groupKeys, groupBy))
+    statements.push(...groupedCurrencyAmounts(aggregates, groupKeys, groupBy, historyColumns))
     resultTable = 'aggregate_rows'
   }
   else if (grouped) {
@@ -500,7 +517,7 @@ async function prepareRows(
       const values = samples.map(key => sql`${metric.value!} FILTER (WHERE ${key})`)
       metric.value = sql`unnest(ARRAY[${sql.join(values, sql`, `)}])`
     }
-    const aggregatedValues = [...groupKeys, ...metrics.flatMap(project)]
+    const aggregatedValues = [...groupKeys, ...metrics.flatMap(project), ...historyColumns]
     if (samples) aggregatedValues.push(sql`generate_series(1, ${samples.length}::int) AS point`)
     statements.push(sql`aggregate_rows AS (
       SELECT ${sql.join(aggregatedValues, sql`, `)}
@@ -588,14 +605,21 @@ async function computedValues(tx: Tx, calendar: Calendar, query: RowQuery, sourc
   // Страница уже ограничена списком владельцев. LIMIT здесь мог бы потерять часть валют.
   const statement = sql`
     WITH ${sql.join(statements, sql`, `)}
-    SELECT ${timing?.samples ? sql`result.point,` : sql``} result.${owner} AS owner, ${formatValue(metric)} ${unitGuard ? sql`, ${unitGuard} AS incompatible` : sql``}
+    SELECT ${timing?.samples ? sql`result.point,` : sql``} result.${owner} AS owner, ${formatValue(metric)}
+      ${timing?.markerDay ? sql`, result.${sql.identifier(knownFromName(metric.index))} AS known_from` : sql``}
+      ${unitGuard ? sql`, ${unitGuard} AS incompatible` : sql``}
     FROM ${sql.identifier(resultTable)} AS result ${order}
   `
-  const { rows } = await tx.execute<{ owner: string, point?: number } & Record<string, CellValue>>(
+  const { rows } = await tx.execute<{ owner: string, point?: number, known_from?: string | null } & Record<string, CellValue>>(
     timing?.samples ? statement : atSeriesEnds(statement, calendar))
   if (rows.some(row => row.incompatible)) incompatibleUnits()
   const values = new Map<string, CellValue>()
+  const knownFrom = new Map<string, string>()
   for (const row of rows) {
+    // В ранней точке может ещё не быть ни одной строки одной из сегодняшних групп.
+    if (row.known_from && row.point === calendar.series?.days.length && row.known_from > (knownFrom.get(row.owner) ?? '')) {
+      knownFrom.set(row.owner, row.known_from)
+    }
     const ownerKey = row.point ? row.owner + '/' + row.point : row.owner
     const value = row[key]
     if (value == null) {
@@ -612,7 +636,7 @@ async function computedValues(tx: Tx, calendar: Calendar, query: RowQuery, sourc
     }
     else values.set(ownerKey, value)
   }
-  return values
+  return { values, knownFrom }
 }
 
 function zeroLike(value: CellValue | undefined): CellValue {
@@ -648,18 +672,23 @@ async function fillRollups(tx: Tx, calendar: Calendar, projections: Projection[]
   }
   if (!queries.length) return
   const sources = calendar.page?.tables ?? calendar.series?.tables ?? await loadComputedSources(tx, fieldIds)
+  const days = calendar.series?.days
+  const unknownPoints = new Set<number>()
   for (const { query, keys, empty } of queries) {
-    const values = await computedValues(tx, calendar, query, sources)
+    const { values, knownFrom } = await computedValues(tx, calendar, query, sources)
     for (const [i, row] of page.entries()) {
+      const point = days ? i % days.length : 0
       for (const key of keys) {
         const owner = row[key]
         if (typeof owner !== 'string') continue
-        const value = values.get(calendar.series ? owner + '/' + (i % calendar.series.ends.length + 1) : owner)
+        if (days && days[point]! < (knownFrom.get(owner) ?? '')) unknownPoints.add(i)
+        const value = values.get(days ? owner + '/' + (point + 1) : owner)
         const zeroInput = zeroInputs.get(key)
         row[key] = value === undefined && zeroInput !== undefined ? zeroLike(row[zeroInput]) : value ?? empty
       }
     }
   }
+  return unknownPoints
 }
 
 function incompatibleUnits(): never {
@@ -710,6 +739,11 @@ export async function prepareQuery(
     if (prepared.timing) selected.push(sql`result.record_planned`)
   }
   selected.push(...projections.map(formatValue))
+  if (prepared.timing?.markerDay) {
+    for (const { index } of projections.slice(dimensions.length)) {
+      selected.push(sql`result.${sql.identifier(knownFromName(index))}`)
+    }
+  }
   for (const { index, ambiguous } of projections) {
     if (ambiguous) selected.push(sql`result.${sql.identifier('multiple_' + index)}`)
   }
@@ -734,15 +768,28 @@ export async function prepareQuery(
     const page = series ? selectedRows.flatMap(row => series.ends.map(() => row)) : selectedRows
     const values = page.map(row => projections.map(({ index, ambiguous }): CellValue =>
       ambiguous && row['multiple_' + index] ? { error: 'MULTIPLE_RECORDS' } : row[valueName(index)] ?? null))
-    await fillRollups(tx, calendar, projections, values, prepared.zeroInputs)
+    const unknownPoints = await fillRollups(tx, calendar, projections, values, prepared.zeroInputs)
     await calculateColumns(tx, prepared.steps, values)
     if (series) {
+      // Это отсутствие истории, а не пустая ячейка. firstOf не может подставить другое число.
+      for (const i of unknownPoints ?? []) values[i]!.fill(null)
       for (const { at } of prepared.steps) {
         if (at === undefined) continue
         // На объекте хранится только последняя отметка. Раньше неё
         // неизвестен весь результат, даже если у формулы есть firstOf.
         for (const [i, row] of values.entries()) {
           if (Date.parse(String(row[at])) > Date.parse(series.ends[i % series.ends.length]!)) row.fill(null)
+        }
+      }
+    }
+    else if (prepared.timing?.markerDay && calendar.series) {
+      // У агрегата карточки нет GROUP BY, на каждую дату приходится одна строка.
+      const current = page.at(-1)
+      for (const { index } of visible) {
+        const from = current?.[knownFromName(index)]
+        if (typeof from !== 'string') continue
+        for (const [i, row] of values.entries()) {
+          if (calendar.series.days[i]! < from) row[index] = null
         }
       }
     }
