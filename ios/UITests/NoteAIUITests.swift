@@ -203,8 +203,8 @@ final class NoteAIUITests: XCTestCase {
     }
 
     private func messageCount(_ text: String) -> Int {
-        // Заголовок тоже содержит первую фразу. У пустой ленты может ещё не быть элементов.
-        web.descendants(matching: .any).matching(identifier: "Сообщения чата")
+        // WebKit дописывает к имени ленты роль на языке системы. Заголовок чата может повторять первую фразу.
+        web.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "Сообщения чата"))
             .staticTexts.matching(NSPredicate(format: "label == %@", text)).count
     }
 
