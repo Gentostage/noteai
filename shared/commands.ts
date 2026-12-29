@@ -54,6 +54,7 @@ export const commandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('archiveCollection'), collectionId: id }),
   z.strictObject({
     op: z.literal('addField'), collectionId: id, ...create, type: fieldTypeSchema,
+    required: z.boolean().optional(),
     unit: z.string().trim().min(1).max(64).optional(),
     aggregates: z.array(aggregateSchema).max(aggregateSchema.options.length).optional(),
     targetCollectionId: id.optional(),
@@ -65,6 +66,7 @@ export const commandSchema = z.discriminatedUnion('op', [
   }).refine(c => c.fieldId ? !c.collectionId && !c.name : c.collectionId && c.name && !c.seedMarkers && !c.expectedVersion,
     'Для замены задайте fieldId. Для создания нужны collectionId и name.'),
   z.strictObject({ op: z.literal('renameField'), fieldId: id, name }),
+  z.strictObject({ op: z.literal('setFieldRequired'), fieldId: id, required: z.boolean(), expectedVersion }),
   z.strictObject({ op: z.literal('archiveField'), fieldId: id }),
   z.strictObject({ op: z.literal('addOption'), fieldId: id, ...create }),
   z.strictObject({ op: z.literal('renameOption'), optionId: id, name }),

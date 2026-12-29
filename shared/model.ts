@@ -17,6 +17,7 @@ export type FieldMeta = NamedEntity & {
   aggregates: Aggregate[]
   targetCollectionId: string | null
   computed?: ComputedField | null
+  required?: boolean
 }
 export type OptionMeta = NamedEntity & { fieldId: string }
 export type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCollectionId: string }

@@ -126,6 +126,7 @@ it('защищает встроенный раздел во всём реест�
     } },
     setFormula: { op: 'setFormula', fieldId, seedMarkers: true, formula },
     renameField: { op: 'renameField', fieldId, name: 'Уровень' },
+    setFieldRequired: { op: 'setFieldRequired', fieldId, required: true },
     archiveField: { op: 'archiveField', fieldId },
     addOption: { op: 'addOption', fieldId, name: 'Тяжёлая' },
     renameOption: { op: 'renameOption', optionId: refs.option!, name: 'Простая' },

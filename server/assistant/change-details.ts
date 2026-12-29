@@ -353,6 +353,9 @@ export function describeEntry(entry: Entry, history: History, timeZone: string):
     if ('computed' in before && 'computed' in after && Boolean(before.computed) !== Boolean(after.computed)) {
       return [{ label: after.computed ? `Сделал столбец «${after.name}» вычисляемым` : `Вернул ручной ввод в «${after.name}»` }]
     }
+    if ('required' in before && 'required' in after && before.required !== after.required) {
+      return [{ label: `Сделал столбец «${after.name}» ${after.required ? 'обязательным' : 'необязательным'}` }]
+    }
     if ('titleFieldId' in before && 'titleFieldId' in after && before.titleFieldId !== after.titleFieldId) {
       return [{
         label: `Название записи в «${after.name}»`,

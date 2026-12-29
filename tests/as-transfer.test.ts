@@ -49,6 +49,17 @@ async function fixture(name: string) {
   return { refs, command, read }
 }
 
+it('откатывает настройку и перемещение, если у нового получателя не заполнен обязательный столбец', async () => {
+  const { refs, command, read } = await fixture('Получатель с единицей')
+  await applyPlan([{ op: 'setFieldRequired', fieldId: refs.unit, required: true }], context())
+  const before = await read()
+  await expect(applyPlan([{ ...command, newTargetName: 'Новая площадка' }], context()))
+    .rejects.toMatchObject({ code: 'VALIDATION', details: { collectionId: refs.owners, fieldId: refs.unit } })
+  expect(await read()).toEqual(before)
+  expect((await runQuery({ collectionId: refs.owners }, context())).rows).toHaveLength(3)
+  expect((await describeCatalog(context())).collections.find(c => c.id === refs.events)?.event).toBeNull()
+})
+
 it('добавляет направление и новую запись один раз, меняет только выбранный свод и отменяет все шаги', async () => {
   const { refs, command, read } = await fixture('Преобразование и отмена')
   const computed = { sourceCollectionId: refs.events, linkFieldId: refs.from, aggregate: 'sum', fieldId: refs.value }

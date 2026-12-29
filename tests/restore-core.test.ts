@@ -1,17 +1,38 @@
 import { randomUUID } from 'node:crypto'
-import { readdir } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { expect, it } from 'vitest'
 import { db } from '../server/db'
 import { entries, sections } from '../server/db/schema'
-import { applyPlan, changeEntries, readReminders, undoGroup } from '../server/engine'
+import { applyPlan, changeEntries, describeCatalog, readReminders, undoGroup } from '../server/engine'
 import { replaceArchive } from '../server/restore'
 import { availableBackups, currentGeneration } from '../server/restore/backups'
 import { capture, context, pack, privateStore, replace, settings, signal } from './restore-fixture'
 import { withTemporaryDatabase } from './temp-db'
 
 const root = privateStore()
+
+it('читает прежний экспорт, сохраняет обязательность при следующем переносе и отвергает пустые значения', () =>
+  withTemporaryDatabase(async (pool) => {
+    // Подлинный noteai.json с вымышленными данными из версии 612c1b8 до появления признака.
+    const old = JSON.parse(await readFile('tests/fixtures/export-0024.json', 'utf8'))
+    await replace(pool, await pack(old))
+    const [{ id, collectionId }] = old.fields
+    expect((await describeCatalog({ pool })).fields).toMatchObject([{ id, required: false }])
+    await applyPlan([
+      { op: 'updateRecord', collectionId, recordId: old.records[0].id, values: { [id]: 'Пурпурный' } },
+      { op: 'setFieldRequired', fieldId: id, required: true },
+    ], context(pool))
+    const current = await capture(pool)
+    expect(current.data.fields).toMatchObject([{ id, required: true }])
+    await applyPlan([{ op: 'setFieldRequired', fieldId: id, required: false }], context(pool))
+    await replace(pool, current.bytes)
+    expect((await describeCatalog({ pool })).fields).toMatchObject([{ id, required: true }])
+    current.data.records[0].values[id] = '   '
+    await expect(replace(pool, await pack(current.data))).rejects.toThrow('Оттенок')
+    expect((await capture(pool)).data.records[0].values[id]).toBe('Пурпурный')
+  }))
 
 it('восстанавливает пустую базу, отменяет замену и оставляет вход и настройки сервера на месте', () =>
   withTemporaryDatabase(async (pool) => {

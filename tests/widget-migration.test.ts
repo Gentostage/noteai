@@ -3,12 +3,13 @@ import { eq, sql } from 'drizzle-orm'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { expect, it } from 'vitest'
 import { db, withTransaction } from '../server/db'
-import { changeGroups, fields, journal, widgets } from '../server/db/schema'
+import { changeGroups, journal, widgets } from '../server/db/schema'
 import { listCharts, readOverview, undoGroup } from '../server/engine'
-import { addColumn, createTable } from '../server/engine/ddl'
+import { createTable } from '../server/engine/ddl'
 import { column, table } from '../server/engine/names'
 import type { ChartMeta } from '../shared/model'
 import { querySchema } from '../shared/query'
+import { addInputBefore0025 } from './legacy-fields'
 import { temporaryDatabase } from './temp-db'
 
 it('переносит графики из 0008 и отменяет их старые правки по исходному журналу', async () => {
@@ -25,11 +26,8 @@ it('переносит графики из 0008 и отменяет их ста�
     await withTransaction(pool, async (tx) => {
       await tx.execute(sql`insert into app.sections(id, name) values (${sectionId}, 'Пробежки')`)
       await tx.execute(sql`insert into app.collections(id, section_id, name) values (${collectionId}, ${sectionId}, 'Дневник')`)
-      const [duration] = await tx.insert(fields).values({
-        id: fieldId, collectionId, name: 'Минуты', type: 'integer', aggregates: ['sum'],
-      }).returning()
       await createTable(tx, collectionId)
-      await addColumn(tx, duration!)
+      await addInputBefore0025(tx, { id: fieldId, collectionId, name: 'Минуты', type: 'integer', aggregates: ['sum'] })
       await tx.execute(sql`insert into ${table(collectionId)} (${column(fieldId)}) values (12), (18)`)
     })
 

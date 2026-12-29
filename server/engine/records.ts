@@ -100,7 +100,12 @@ async function assignments(
       throw new EngineError('VALIDATION', `Столбец «${field.name}» вычисляется автоматически. Измените связанные записи.`, { fieldId: field.id })
     }
     byId.delete(field.id)
-    const input = (field.type === 'choice' || field.type === 'link') && typeof raw === 'string' ? resolve(raw) : raw
+    let input = raw
+    if (typeof raw === 'string' && field.type !== 'text') {
+      // Пропуск можно заполнить следующей командой. Сам текст, в том числе при отмене, храним дословно.
+      if (field.required && !raw.trim()) input = null
+      else if (field.type === 'choice' || field.type === 'link') input = resolve(raw)
+    }
     const value = input === null ? null : parse(fieldTypes[field.type].schema, input, { field: key, type: field.type })
     await access?.value(field, value)
     await checkReference(tx, field, value)

@@ -57,7 +57,7 @@ export const rows = {
   }),
   fields: z.strictObject({
     ...named, collectionId: id, type: fieldTypeSchema, unit: text.nullable(), aggregates: aggregateSchema.array(),
-    computed: object.nullable(), targetCollectionId: id.nullable(),
+    computed: object.nullable(), targetCollectionId: id.nullable(), required: flag.optional(),
   }).refine(f => (f.type === 'link') === (f.targetCollectionId !== null)),
   options: z.strictObject({ ...named, fieldId: id }),
   relations: z.strictObject({ ...named, sourceCollectionId: id, targetCollectionId: id }),

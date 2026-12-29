@@ -370,6 +370,7 @@ const dialog = shallowRef<Dialog>()
 const confirming = ref(false)
 const submitting = ref(false)
 const submitError = ref('')
+const recordForm = useTemplateRef('recordForm')
 const deleteTrigger = useTemplateRef('deleteTrigger')
 const cancelDelete = useTemplateRef('cancelDelete')
 let retry: { fingerprint: string, clientId: string } | undefined
@@ -461,7 +462,11 @@ async function mutate(command: Command) {
   }
   catch (error) {
     if (disposed) return
-    if (error instanceof RequestError && error.status === 409) {
+    const fieldId = error instanceof RequestError && error.code === 'VALIDATION' && error.details?.fieldId
+    if (fieldId && command.op !== 'deleteRecord' && recordForm.value && opened.fields.some(field => field.id === fieldId)) {
+      recordForm.value.showFieldError(fieldId, errorText(error))
+    }
+    else if (error instanceof RequestError && error.status === 409) {
       submitError.value = 'Данные изменились. Откройте запись снова.'
       refresh()
     }
@@ -784,6 +789,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
         <RecordForm
           v-if="dialog"
           v-show="!confirming"
+          ref="recordForm"
           :form-id="formId" :catalog="dialog.catalog" :fields="dialog.fields" :row="dialog.row"
           :time-zone="timeZone" :currency="currency" :disabled="submitting"
           @submit="save"

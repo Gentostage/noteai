@@ -67,6 +67,7 @@ export async function emptyContent(tx: Tx) {
 
 const overrides: Partial<Record<keyof typeof destinations, Record<string, SQL | null>>> = {
   collections: { titleFieldId: null, excludeFromTotalsFieldId: null },
+  fields: { required: sql`coalesce(item->'required', 'false'::jsonb)` },
   files: { clientId: sql`gen_random_uuid()` },
   entries: { reminderVersion: sql`coalesce(item->'reminderVersion', '1'::jsonb)` },
   reminders: { reminderVersion: sql`(select reminder_version from app.entries where id = (item->>'entryId')::uuid)` },

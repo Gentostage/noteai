@@ -15,6 +15,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ submit: [values: Record<string, FieldValue>] }>()
+const form = useTemplateRef('form')
 const initial = recordDraft(props.fields, props.row, props.timeZone, props.currency)
 const draft = reactive(recordDraft(props.fields, props.row, props.timeZone, props.currency))
 const dateModels = shallowReactive<Record<string, DateValue | null>>(Object.fromEntries(
@@ -80,17 +81,33 @@ function clearTemporal(fieldId: string, close: () => void) {
 function submit() {
   emit('submit', values.value.values)
 }
+
+async function focusError() {
+  await nextTick()
+  const id = form.value?.getErrors()[0]?.id
+  if (id) document.getElementById(id)?.focus()
+}
+
+function showFieldError(name: string, message: string) {
+  form.value?.setErrors([{ name, message }])
+  void focusError()
+}
+
+defineExpose({ showFieldError })
 </script>
 
 <template>
   <UForm
     :id="formId"
+    ref="form"
     :state="draft"
     :validate="() => validation"
     :validate-on="[]"
+    :loading-auto="false"
     :disabled="disabled"
     class="space-y-4"
     @submit="submit"
+    @error="focusError"
   >
     <UFormField
       v-for="field in fields"
@@ -102,6 +119,7 @@ function submit() {
     >
       <USelect
         v-if="field.type === 'boolean' || field.type === 'choice'"
+        :aria-required="field.required || undefined"
         :model-value="draft[field.id]!.value || noValue"
         :items="field.type === 'boolean' ? booleanOptions : itemsByField[field.id]"
         variant="soft"
@@ -112,6 +130,7 @@ function submit() {
       <RecordPicker
         v-else-if="field.type === 'link'"
         v-model="draft[field.id]!.value"
+        :aria-required="field.required || undefined"
         :field="field"
         :catalog="catalog"
         :current="row?.[field.id]"
@@ -121,6 +140,7 @@ function submit() {
       <div v-else-if="field.type === 'money'" class="grid grid-cols-[minmax(0,1fr)_6.75rem] gap-2">
         <UInput
           v-model="draft[field.id]!.value"
+          :aria-required="field.required || undefined"
           inputmode="decimal"
           autocomplete="off"
           variant="soft"
@@ -147,6 +167,7 @@ function submit() {
           :default-placeholder="field.type === 'datetime' ? midnight : currentDay"
           :granularity="field.type === 'datetime' ? 'second' : 'day'"
           :aria-label="field.name"
+          :aria-required="field.required || undefined"
           :disabled="disabled"
           :hour-cycle="24"
           hide-time-zone
@@ -193,6 +214,7 @@ function submit() {
       <UInput
         v-else
         v-model="draft[field.id]!.value"
+        :aria-required="field.required || undefined"
         :inputmode="field.type === 'integer' ? 'numeric' : field.type === 'decimal' ? 'decimal' : undefined"
         autocomplete="off"
         variant="soft"

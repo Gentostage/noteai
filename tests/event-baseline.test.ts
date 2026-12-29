@@ -65,6 +65,15 @@ async function fixture(suffix: string, scenario: Scenario) {
   return { refs, track, event, read }
 }
 
+it('не разрешает требовать значение и момент служебной отметки', async () => {
+  const { track } = await fixture('обязательность', cases[0]!)
+  const { refs } = await applyPlan([track], context())
+  for (const fieldId of [refs.pointValue, refs.pointAt]) {
+    await expect(applyPlan([{ op: 'setFieldRequired', fieldId, required: true }], context()))
+      .rejects.toMatchObject({ code: 'VALIDATION', message: expect.stringMatching(/вводим/), details: { fieldId } })
+  }
+})
+
 it.each(cases)('сохраняет поле $type и считает события после точного момента отметки', async (scenario) => {
   const { refs, track, event, read } = await fixture(scenario.type, scenario)
   const initial = await read()

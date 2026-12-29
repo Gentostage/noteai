@@ -9,6 +9,7 @@ import { db } from '../server/db'
 import { changeGroups, collections, fields, goals, goalTargets, journal, sections } from '../server/db/schema'
 import { createTable } from '../server/engine/ddl'
 import { column, table } from '../server/engine/names'
+import { addInputBefore0025, fieldsBefore0025 } from './legacy-fields'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
 
 const config = { migrationsFolder: './drizzle' }
@@ -58,9 +59,8 @@ it('сохраняет запись и журнал 0015, после обнов�
     await database.transaction(async (tx) => {
       await tx.insert(sections).values({ id: sectionId, name: 'Пробный раздел' })
       await tx.insert(collections).values({ id: collectionId, sectionId, name: 'Замеры' })
-      await tx.insert(fields).values({ id: fieldId, collectionId, name: 'Величина', type: 'decimal', aggregates: ['sum'] })
       await createTable(tx, collectionId)
-      await tx.execute(sql`alter table ${table(collectionId)} add column ${column(fieldId)} numeric`)
+      await addInputBefore0025(tx, { id: fieldId, collectionId, name: 'Величина', type: 'decimal', aggregates: ['sum'] })
       await tx.execute(sql`insert into ${table(collectionId)} (id, version, ${column(fieldId)}) values (${recordId}, 2, ${value})`)
       await tx.insert(changeGroups).values({
         id: groupId, clientId: 'legacy-record-update', source: 'Тест миграции', schemaVersion: 0, refs: {},
@@ -75,7 +75,7 @@ it('сохраняет запись и журнал 0015, после обнов�
     const readPreviousData = async () => ({
       sections: await database.select().from(sections).where(eq(sections.id, sectionId)),
       collections: await database.select().from(collections).where(eq(collections.id, collectionId)),
-      fields: await database.select().from(fields).where(eq(fields.id, fieldId)),
+      fields: await database.select(fieldsBefore0025).from(fields).where(eq(fields.id, fieldId)),
       records: (await database.execute(sql`
         select id, version, deleted, created_at, updated_at, ${column(fieldId)}::text as value from ${table(collectionId)}
       `)).rows,

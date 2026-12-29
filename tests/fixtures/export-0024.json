@@ -1,0 +1,115 @@
+{
+  "formatVersion": 2,
+  "exportedAt": "2026-12-29T07:43:15.378Z",
+  "timeZone": "UTC",
+  "currency": "CAD",
+  "schemaVersion": 1,
+  "sidebarGroups": [
+    {
+      "id": "notes",
+      "name": "Заметки",
+      "version": 1
+    },
+    {
+      "id": "tables",
+      "name": "Таблицы",
+      "version": 1
+    }
+  ],
+  "sections": [
+    {
+      "id": "a6f455ac-b248-4995-a6a5-111600817e4c",
+      "name": "Заметки",
+      "position": -1,
+      "archived": false,
+      "version": 1,
+      "hiddenOnHome": true,
+      "builtin": "notes",
+      "path": "Заметки/"
+    },
+    {
+      "id": "3a9ccb1e-06e0-4436-bc1a-3d1ddeecd0a7",
+      "name": "Ежедневник",
+      "position": 0,
+      "archived": false,
+      "version": 1,
+      "hiddenOnHome": true,
+      "builtin": "planner",
+      "path": "Ежедневник/"
+    },
+    {
+      "id": "d0ebd8b4-1b0a-49b1-93ee-3f2614d31edd",
+      "name": "Проба формата",
+      "position": 1,
+      "archived": false,
+      "version": 1,
+      "hiddenOnHome": false,
+      "builtin": null,
+      "path": "Таблицы/Проба формата/"
+    }
+  ],
+  "collections": [
+    {
+      "id": "d75f36b1-4fae-44be-943c-1a0112af3de5",
+      "name": "Образцы",
+      "position": 1,
+      "archived": false,
+      "version": 1,
+      "sectionId": "d0ebd8b4-1b0a-49b1-93ee-3f2614d31edd",
+      "titleFieldId": null,
+      "excludeFromTotalsFieldId": null,
+      "event": null,
+      "path": "Таблицы/Проба формата/Образцы.csv"
+    }
+  ],
+  "fields": [
+    {
+      "id": "82b3beab-dab0-4719-a5c5-f1892412578c",
+      "name": "Оттенок",
+      "position": 1,
+      "archived": false,
+      "version": 1,
+      "collectionId": "d75f36b1-4fae-44be-943c-1a0112af3de5",
+      "type": "text",
+      "unit": null,
+      "aggregates": [
+        "count"
+      ],
+      "computed": null,
+      "targetCollectionId": null
+    }
+  ],
+  "relations": [],
+  "records": [
+    {
+      "collectionId": "d75f36b1-4fae-44be-943c-1a0112af3de5",
+      "id": "de37b3d6-8f35-4089-a77e-965d1a4597f8",
+      "version": 1,
+      "createdAt": "2026-12-29T07:43:15.364061+00:00",
+      "updatedAt": "2026-12-29T07:43:15.364061+00:00",
+      "values": {
+        "82b3beab-dab0-4719-a5c5-f1892412578c": null
+      }
+    }
+  ],
+  "computed": [],
+  "edges": [],
+  "options": [],
+  "goals": [],
+  "goalTargets": [],
+  "widgets": [],
+  "dismissedOverviews": [],
+  "widgetTemplates": [],
+  "memory": [],
+  "entries": [],
+  "reminders": [],
+  "entryLinks": [],
+  "chats": [],
+  "messages": [],
+  "messageFiles": [],
+  "photoPlans": [],
+  "ruleSuggestions": [],
+  "forwardedMessages": [],
+  "files": [],
+  "missingFiles": []
+}

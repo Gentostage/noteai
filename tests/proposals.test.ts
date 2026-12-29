@@ -55,6 +55,30 @@ async function proposalFor(chatId: string, proposalId: string) {
   return page.items.find(item => item.id === proposalId)!.proposal!
 }
 
+it('после пересылки с Главной требует недостающее значение в чате получателя', async () => {
+  const target = await section('Темы')
+  await applyPlan([{ op: 'setFieldRequired', fieldId: target.title, required: true }], context())
+  const { proposalId, chatId } = await makeProposal([{ sectionId: target.sectionId, draft: 'Добавь на завтра' }])
+  let feedback = ''
+  chat = createChat({ pool, timeZone, provider: {
+    start: () => ({
+      async step({ results }) {
+        if (!results.length) return { calls: [call('applyPlan', { commands: [
+          { op: 'createRecord', collectionId: target.collectionId, values: { [target.date]: '2031-02-04' } },
+        ] })] }
+        feedback = results[0]!.output
+        return { calls: [], reply: { kind: 'clarification', text: 'Укажите тему.' } }
+      },
+    }),
+  } })
+  await chat.start()
+  await chat.confirm({ proposalId })
+  await chat.idle()
+  expect(feedback).toContain('Тема')
+  expect((await proposalFor(chatId, proposalId)).parts).toMatchObject([{ status: 'clarification', text: 'Укажите тему.' }])
+  expect((await runQuery({ collectionId: target.collectionId }, { pool })).rows).toEqual([])
+})
+
 it('модель не подтверждает в том же ходе, из чужого чата, вместо отказа или после постороннего сообщения', async () => {
   const { sectionId } = await section('Согласие')
   const target = { sectionId, draft: 'Пробный текст' }

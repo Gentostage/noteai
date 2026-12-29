@@ -6,10 +6,12 @@ import type { Pool } from 'pg'
 import { expect, it } from 'vitest'
 import { changesByMessage } from '../server/assistant/feed'
 import { db } from '../server/db'
-import { catalogState, changeGroups, fields, journal } from '../server/db/schema'
-import { applyPlan, runQuery, undoGroup } from '../server/engine'
+import { catalogState, changeGroups, collections, fields, journal, sections } from '../server/db/schema'
+import { runQuery, undoGroup } from '../server/engine'
+import { createTable } from '../server/engine/ddl'
 import { column, currencyColumn, table } from '../server/engine/names'
 import type { ArithmeticOp } from '../shared/fields'
+import { addInputBefore0025, fieldsBefore0025 } from './legacy-fields'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
 
 const config = { migrationsFolder: './drizzle' }
@@ -19,31 +21,40 @@ const context = (pool: Pool) => ({ pool, clientId: randomUUID(), source: 'Тес
 const archivedName = 'Резервный расчёт'
 
 async function seedPreviousSchema(pool: Pool) {
-  const { refs } = await applyPlan([
-    { op: 'createSection', name: 'Пробные партии', ref: 'section' },
-    { op: 'createCollection', sectionId: '$section', name: 'Партии', ref: 'items' },
-    { op: 'createCollection', sectionId: '$section', name: 'Детали', ref: 'lines' },
-    { op: 'addField', collectionId: '$items', name: 'Цена', type: 'money', ref: 'price' },
-    { op: 'addField', collectionId: '$items', name: 'Доплата', type: 'money', ref: 'fee' },
-    { op: 'addField', collectionId: '$items', name: 'Множитель', type: 'decimal', ref: 'factor' },
-    { op: 'addField', collectionId: '$items', name: 'Количество', type: 'integer', ref: 'quota' },
-    { op: 'addField', collectionId: '$lines', name: 'Партия', type: 'link', targetCollectionId: '$items', ref: 'owner' },
-    { op: 'createRecord', collectionId: '$items', ref: 'normal',
-      values: { $price: money('123456789012345678901.01'), $fee: money('0.02'), $factor: '0.1', $quota: 5 } },
-    { op: 'createRecord', collectionId: '$items', ref: 'zero',
-      values: { $price: money('1'), $fee: money('0.25'), $factor: '0', $quota: 0 } },
-    { op: 'createRecord', collectionId: '$items', ref: 'partial', values: { $price: money('0.5') } },
-    { op: 'createRecord', collectionId: '$lines', values: { $owner: '$normal' } },
-    { op: 'createRecord', collectionId: '$lines', values: { $owner: '$normal' } },
-  ], context(pool))
-
   const database = db(pool)
-  const collectionId = refs.items!
+  const refs = {
+    section: randomUUID(), items: randomUUID(), lines: randomUUID(),
+    price: randomUUID(), fee: randomUUID(), factor: randomUUID(), quota: randomUUID(), owner: randomUUID(),
+    normal: randomUUID(), zero: randomUUID(), partial: randomUUID(),
+  }
+  const collectionId = refs.items
   const countId = randomUUID()
-  await database.insert(fields).values({
-    id: countId, collectionId, name: 'Число деталей', type: 'decimal', aggregates: [], version: 3,
-    computed: { sourceCollectionId: refs.lines!, linkFieldId: refs.owner!, aggregate: 'count', filters: [] },
+  await database.transaction(async (tx) => {
+    await tx.insert(sections).values({ id: refs.section, name: 'Пробные партии' })
+    await tx.insert(collections).values([
+      { id: collectionId, sectionId: refs.section, name: 'Партии' },
+      { id: refs.lines, sectionId: refs.section, name: 'Детали' },
+    ])
+    await createTable(tx, collectionId)
+    await createTable(tx, refs.lines)
+    await addInputBefore0025(tx, { id: refs.price, collectionId, name: 'Цена', type: 'money' })
+    await addInputBefore0025(tx, { id: refs.fee, collectionId, name: 'Доплата', type: 'money' })
+    await addInputBefore0025(tx, { id: refs.factor, collectionId, name: 'Множитель', type: 'decimal' })
+    await addInputBefore0025(tx, { id: refs.quota, collectionId, name: 'Количество', type: 'integer' })
+    await addInputBefore0025(tx, {
+      id: refs.owner, collectionId: refs.lines, name: 'Партия', type: 'link', targetCollectionId: collectionId,
+    })
+    await tx.execute(sql`insert into ${table(collectionId)}
+      (id, ${column(refs.price)}, ${currencyColumn(refs.price)}, ${column(refs.fee)},
+       ${currencyColumn(refs.fee)}, ${column(refs.factor)}, ${column(refs.quota)})
+      values (${refs.normal}, 123456789012345678901.01, 'RUB', 0.02, 'RUB', 0.1, 5),
+             (${refs.zero}, 1, 'RUB', 0.25, 'RUB', 0, 0), (${refs.partial}, 0.5, 'RUB', null, null, null, null)`)
+    await tx.execute(sql`insert into ${table(refs.lines)} (${column(refs.owner)}) values (${refs.normal}), (${refs.normal})`)
   })
+  await pool.query(`
+    insert into app.fields (id, collection_id, name, type, aggregates, version, computed)
+    values ($1, $2, 'Число деталей', 'decimal', '{}', 3, $3)
+  `, [countId, collectionId, { sourceCollectionId: refs.lines, linkFieldId: refs.owner, aggregate: 'count', filters: [] }])
   const addLegacyField = async (name: string, type: 'decimal' | 'money', op: ArithmeticOp, leftFieldId: string, rightFieldId: string) => {
     const id = randomUUID()
     await pool.query(`
@@ -59,13 +70,14 @@ async function seedPreviousSchema(pool: Pool) {
   const archived = await addLegacyField(archivedName, 'money', 'add', weighted, refs.price!)
 
   // Снимки старого журнала содержат прежнее определение и при снятии архива возвращают его в каталог.
-  const [before] = await database.select().from(fields).where(eq(fields.id, archived))
-  const [after] = await database.update(fields).set({ archived: true, version: 8 }).where(eq(fields.id, archived)).returning()
+  const [before] = await database.select(fieldsBefore0025).from(fields).where(eq(fields.id, archived))
+  const [after] = await database.update(fields).set({ archived: true, version: 8 }).where(eq(fields.id, archived)).returning(fieldsBefore0025)
   const [state] = await database.update(catalogState).set({ version: sql`${catalogState.version} + 1` }).returning()
   const [group] = await database.insert(changeGroups).values({
     clientId: randomUUID(), source: 'Архивирование расчёта', schemaVersion: state!.version, refs: {},
   }).returning()
-  await database.insert(journal).values({ groupId: group!.id, position: 0, kind: 'field', before, after: after! })
+  await pool.query(`insert into app.journal (group_id, position, kind, before, after)
+    values ($1, 0, 'field', $2, $3)`, [group!.id, before, after])
 
   return { refs, collectionId, selection: { count: countId, total, weighted, quotient, remaining }, archived, groupId: group!.id }
 }
@@ -104,7 +116,7 @@ it('переносит арифметику, сохраняет результа
     for (const migration of migrations.slice(0, formulaMigrationIndex)) await pool.query(migration.sql.join('\n'))
     const { refs, collectionId, selection, archived, groupId } = await seedPreviousSchema(pool)
 
-    const readFields = () => database.select().from(fields).orderBy(fields.position)
+    const readFields = () => database.select(fieldsBefore0025).from(fields).orderBy(fields.position)
     const readJournal = () => database.select().from(journal).orderBy(journal.groupId, journal.position)
     const readGroups = () => database.select().from(changeGroups).orderBy(changeGroups.position)
     const readStoredRows = () => Promise.all([refs.items!, refs.lines!].map(async id =>
@@ -140,6 +152,10 @@ it('переносит арифметику, сохраняет результа
     expect(await readGroups()).toEqual(originalGroups)
     expect(await database.select().from(catalogState)).toEqual(originalState)
 
+    // Современный движок и отмена работают на полностью обновлённой базе.
+    for (const migration of migrations.slice(formulaMigrationIndex + 1)) await pool.query(migration.sql.join('\n'))
+    expect(await database.select().from(fields).orderBy(fields.position))
+      .toEqual(originalFields.map(row => ({ ...row, computed: migrated[row.id] ?? row.computed, required: false })))
     const { rows } = await runQuery({ collectionId,
       select: Object.entries(selection).map(([key, fieldId]) => ({ key, field: { fieldId } })),
     }, { pool })

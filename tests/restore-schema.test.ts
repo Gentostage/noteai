@@ -60,6 +60,24 @@ it('для каждой таблицы и каждого столбца живо
     expect(Object.fromEntries(columns.map(row => [row.name, row.names.sort()]))).toEqual(expected)
   }))
 
+it('обновление с 0024 не делает существующие столбцы обязательными и не меняет их версии', async () => {
+  const instance = temporaryDatabase()
+  const { pool } = instance
+  try {
+    await instance.create()
+    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' })
+    for (const migration of migrations.slice(0, 25)) await pool.query(migration.sql.join('\n'))
+    await pool.query(`with s as (insert into app.sections (name) values ('Печать') returning id),
+      t as (insert into app.collections (section_id, name) select id, 'Партии' from s returning id)
+      insert into app.fields (collection_id, name, type, aggregates, version)
+      select id, 'Тираж', 'integer', '{}', 7 from t`)
+    for (const migration of migrations.slice(25)) await pool.query(migration.sql.join('\n'))
+    expect((await pool.query('select name,version,required from app.fields')).rows)
+      .toEqual([{ name: 'Тираж', version: 7, required: false }])
+  }
+  finally { await instance.close() }
+})
+
 it('обновление 0023 сохраняет исходные данные, не создавая ложного сигнала о восстановлении', async () => {
   const instance = temporaryDatabase()
   const { pool } = instance

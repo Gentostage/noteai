@@ -104,6 +104,21 @@ async function setup() {
 
 const accept = (id: string) => chat.decidePhoto({ id, decision: 'accept' })
 
+it('по фото не предлагает неполный план, после уточнения записывает вместе с обязательной ссылкой', async () => {
+  const data = await setup()
+  await applyPlan([{ op: 'setFieldRequired', fieldId: data.object, required: true }], context())
+  const { inputs, attempts } = start(plan({ op: 'createRecord', collectionId: data.c, values: { [data.size]: '4' } }),
+    { calls: [], reply: { kind: 'clarification', text: 'Какой образец?' } }, plan(data.record('4')), answer)
+  const { message, reply } = await turn({ sectionId: data.sectionId, fileIds: fileIds() })
+  expect(JSON.parse(inputs[0]!.data).catalog.fields).toContainEqual(expect.objectContaining({ id: data.object, required: true }))
+  expect(attempts[1]!.results[0]!.output).toContain('Образец')
+  expect(reply.photoPlan).toBeUndefined()
+  expect(await data.rows()).toEqual([])
+  const next = await turn({ chatId: message.chatId, text: 'Альфа' })
+  expect(await accept(next.reply.photoPlan!.id)).toEqual({ status: 'accepted' })
+  expect(await data.rows()).toHaveLength(1)
+})
+
 it('принимает пять фото без подписи, сохраняет порядок и идемпотентность, фото не попадают в шаги или следующий запрос', async () => {
   const { inputs } = start(answer, answer)
   const ids = pictures.map(file => file.id).reverse()

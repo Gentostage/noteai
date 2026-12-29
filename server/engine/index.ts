@@ -16,6 +16,7 @@ import { execute, type CommandContext } from './commands'
 import { finishEvents } from './event-data'
 import { planGoalFeedback } from './goal-query'
 import { setupNewEvents } from './new-events'
+import { finishRequiredFields } from './required-fields'
 import { finishFormulas, formulaInputs } from './set-formula'
 import { databaseError, EngineError, parse } from './errors'
 import { authorizeUndoTarget, reverseGroups, type UndoTarget } from './undo'
@@ -113,6 +114,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
   await finishEvents(tx, [changes], timeZone, now, access)
   await finishFormulas(context, changes, inputs)
   await access?.checkSetup(changes)
+  await finishRequiredFields(tx, changes)
   return { changes, refs: Object.fromEntries(refs) }
 }
 
@@ -265,6 +267,7 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
     if ('undo' in operation) {
       batches = await reverseGroups(tx, operation.undo, timeZone, access, now)
       await finishEvents(tx, batches.map(b => b.changes), timeZone, now, access)
+      await finishRequiredFields(tx, batches.flatMap(b => b.changes))
     }
     else if ('rule' in operation || 'ruleSuggestionId' in operation) {
       if ('ruleSuggestionId' in operation && (!messageId || !access)) scopeViolation()

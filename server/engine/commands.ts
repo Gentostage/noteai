@@ -219,7 +219,7 @@ const registry: Registry = {
     const target = cmd.targetCollectionId && await getCollection(tx, resolve(cmd.targetCollectionId))
     if (target) access?.publishedIn(collection.sectionId).section(target.sectionId, 'targetCollectionId')
     const [field] = await tx.insert(fields).values({
-      collectionId: collection.id, type, name, unit,
+      collectionId: collection.id, type, name, unit, required: cmd.required,
       targetCollectionId: target ? target.id : null, aggregates: allowedAggregates(type, cmd.aggregates),
     }).returning()
     await addColumn(tx, field!)
@@ -238,6 +238,12 @@ const registry: Registry = {
   setFormula,
   renameField: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'field', resolve(cmd.fieldId), { name: cmd.name }),
+  async setFieldRequired({ tx, resolve }, cmd) {
+    const field = await getField(tx, resolve(cmd.fieldId))
+    checkVersion(field, cmd.expectedVersion)
+    if (field.required === cmd.required) return []
+    return changeCatalog(tx, 'field', field.id, { required: cmd.required })
+  },
   archiveField: ({ tx, resolve, access }, cmd) =>
     changeCatalog(tx, 'field', resolve(cmd.fieldId), { archived: true }, undefined, access),
 
@@ -334,6 +340,7 @@ async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: C
       if (cmd.seedMarkers) await access.dataCommand(cmd, resolve)
       break
     case 'renameField':
+    case 'setFieldRequired':
     case 'setRollupScope':
     case 'archiveField':
     case 'addOption':

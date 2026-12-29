@@ -170,6 +170,7 @@ export const fields = app.table('fields', {
   unit: text(),
   aggregates: aggregate().array().notNull(),
   computed: jsonb().$type<ComputedField>(),
+  required: boolean().notNull().default(false),
   targetCollectionId: uuid('target_collection_id').references(() => collections.id),
 }, t => [
   uniqueIndex('active_field_name').on(t.collectionId, sql`lower(${t.name})`).where(sql`not ${t.archived}`),

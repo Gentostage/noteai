@@ -41,6 +41,19 @@ it('передаёт значения всех типов и сохраняет 
   expect(Object.values(values)).toEqual(cases.map(item => item.output))
 })
 
+it('проверяет обязательные поля до сравнения с исходным черновиком, оставляет ноль и «нет»', () => {
+  const [text, link, count, ready] = [field('text'), field('link'), field('integer'), field('boolean')] as const
+  const fields = [text, link, count, ready].map(f => ({ ...f, required: true }))
+  const initial = recordDraft(fields, undefined, zone, currency)
+  const draft = recordDraft(fields, undefined, zone, currency)
+  draft[text.id]!.value = ' \u00a0 '
+  draft[count.id]!.value = '0'
+  draft[ready.id]!.value = 'false'
+  const parsed = parseRecordDraft(fields, draft, initial, zone)
+  expect(parsed.errors.map(e => e.name)).toEqual([text.id, link.id])
+  expect(parsed.values).toEqual({ [count.id]: 0, [ready.id]: false })
+})
+
 it('обнуляет изменённые пустые поля и пропускает неизменённые значения', () => {
   const [text, money, dateTime, link] = [field('text'), field('money'), field('datetime'), field('link')] as const
   const fields = [text, money, dateTime, link]

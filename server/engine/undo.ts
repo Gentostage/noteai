@@ -87,6 +87,7 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
           position: before.position, ...('hiddenOnHome' in before ? { hiddenOnHome: before.hiddenOnHome } : {}),
         } : {}),
         ...('titleFieldId' in before ? { titleFieldId: before.titleFieldId } : {}),
+        ...('required' in before ? { required: before.required } : {}),
         ...('excludeFromTotalsFieldId' in before ? { excludeFromTotalsFieldId: before.excludeFromTotalsFieldId } : {}),
         ...('event' in before ? { event: before.event } : {}),
         ...('computed' in before && before.computed ? { computed: savedDefinition(before.computed) } : {}),

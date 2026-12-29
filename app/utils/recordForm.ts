@@ -98,6 +98,10 @@ export function parseRecordDraft(fields: FieldMeta[], draft: RecordDraft, initia
   for (const field of fields) {
     const current = draft[field.id]!
     const previous = initial[field.id]!
+    if (field.required && !current.value.trim()) {
+      errors.push({ name: field.id, message: `Заполните поле «${field.name}».` })
+      continue
+    }
     if (current.value === previous.value
       && (!current.value || field.type !== 'money' || current.currency === previous.currency)) continue
 

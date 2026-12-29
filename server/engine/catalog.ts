@@ -191,6 +191,7 @@ export function checkVersion(current: { id: string, version: number }, expected?
 const readers = { section: getSection, collection: getCollection, field: getField, option: getOption, relation: getRelation }
 
 type CatalogPatch = {
+  required?: boolean
   name?: string, archived?: boolean, titleFieldId?: string | null, excludeFromTotalsFieldId?: string | null
   event?: EventSpec | null, computed?: ComputedField, hiddenOnHome?: boolean, position?: number
 }

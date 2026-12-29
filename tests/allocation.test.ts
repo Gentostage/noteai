@@ -54,6 +54,18 @@ async function fixture(name: string) {
   return { id, allocate, read }
 }
 
+it('проверяет обязательные значения всех строк распределения и не сохраняет часть результата', async () => {
+  const { id, allocate, read } = await fixture('Метки распределения')
+  const { refs } = await applyPlan([
+    { op: 'addField', collectionId: id.actions, type: 'text', name: 'Метка', required: true, ref: 'tag' },
+    { op: 'updateRecord', collectionId: id.actions, recordId: id.transfer, values: { $tag: 'Вход' } },
+  ], context())
+  const plan = allocate([id.first, id.second])
+  await expect(applyPlan([{ ...plan, targets: [{ ...plan.targets[0], values: { [refs.tag!]: 'А' } }, plan.targets[1]] }], context()))
+    .rejects.toMatchObject({ code: 'VALIDATION', details: { fieldId: refs.tag } })
+  expect((await read()).rows).toEqual([])
+})
+
 it('распределяет полученную сторону в её валюте, возвращает прежний результат по clientId и отменяется целиком', async () => {
   const { id, allocate, read } = await fixture('Точное распределение')
   const ctx = context()

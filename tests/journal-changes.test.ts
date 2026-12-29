@@ -165,6 +165,17 @@ it('в смешанном ходе считает каждую категори�
   expect((await outcomeFor(edit)).label).toBe('Изменены 1 раздел, 1 таблица · Добавлен 1 столбец')
 })
 
+it('показывает в журнале включение и снятие обязательности по названию столбца', async () => {
+  const refs = await orders('Подписи')
+  for (const required of [true, false]) {
+    const message = await addTurn('Измени требования к заполнению')
+    await applyPlan([{ op: 'setFieldRequired', fieldId: refs.title, required }], context(message))
+    const outcome = await outcomeFor(message)
+    expect(outcome.label).toBe('Изменён 1 столбец')
+    expect(detailText(outcome)).toContain(required ? '«Изделие» обязательным' : '«Изделие» необязательным')
+  }
+})
+
 it('различает добавление, переименование и перенос столбца в архив', async () => {
   const refs = await orders('Упаковка')
   const add = await addTurn('Добавь столбец для этикеток')

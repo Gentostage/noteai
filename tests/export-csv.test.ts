@@ -5,7 +5,7 @@ import { csvTable } from '../server/export/csv'
 function field(id: string, type: Field['type'], name: string, unit: string | null = null): Field {
   return {
     id, type, name, unit, collectionId: 'таблица', targetCollectionId: type === 'link' ? 'справочник' : null,
-    position: 0, version: 1, archived: false, aggregates: [], computed: null,
+    position: 0, version: 1, archived: false, aggregates: [], computed: null, required: false,
   }
 }
 

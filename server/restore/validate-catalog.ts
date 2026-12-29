@@ -15,6 +15,7 @@ import { validateCollectionField, type CatalogLookup } from '../engine/catalog'
 import { EngineError, parse } from '../engine/errors'
 import { validateEventSpec } from '../engine/event-config'
 import { validateEventRows } from '../engine/event-data'
+import { validateRequiredFields } from '../engine/required-fields'
 import { allowedAggregates } from '../engine/field-types'
 import { goalPeriods } from '../engine/goal-period'
 import { goalTargetAmount, initialGoalTargetDate, validateGoalQuery } from '../engine/goals'
@@ -281,6 +282,7 @@ export async function validateCatalog(tx: Tx, timeZone: string, now: Date) {
   }
 
   for (const { meta, fields } of activeTables.values()) {
+    await validateRequiredFields(tx, meta, [...fields.values()])
     if (meta.event) await check(`События таблицы «${meta.name}»`, () => validateEventRows(tx, meta.id, meta.event!, fields))
   }
   await check('Настройка обязательств', () => validateSchedules(tx, schedulesFrom(activeTables), calendar))

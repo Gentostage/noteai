@@ -88,6 +88,28 @@ async function fixture(name: string, type: 'money' | 'integer', dateType: 'date'
   return { refs, command, read, progress, amount, planned }
 }
 
+it('проверяет обязательный текст в исполнении и в автоматически созданном остатке', async () => {
+  const { refs, command, read } = await fixture('Текст исполнения', 'integer', 'date')
+  await applyPlan([
+    { op: 'updateRecord', collectionId: refs.actions, recordId: refs.origin, values: { [refs.note!]: 'Источник' } },
+    { op: 'setFieldRequired', fieldId: refs.note, required: true },
+  ], context())
+  const before = await read()
+  for (const key of ['values', 'remainderValues']) {
+    await expect(applyPlan([{ ...command, amount: 8, [key]: { [refs.note!]: null } }], context()))
+      .rejects.toMatchObject({ code: 'VALIDATION', details: { fieldId: refs.note } })
+    expect(await read()).toEqual(before)
+  }
+})
+
+it('отвергает обязательность для флага оценки и свода', async () => {
+  const { refs } = await fixture('Технический признак', 'money', 'date', 'estimate')
+  for (const fieldId of [refs.estimate, refs.done]) {
+    await expect(applyPlan([{ op: 'setFieldRequired', fieldId, required: true }], context()))
+      .rejects.toMatchObject({ code: 'VALIDATION', message: expect.stringMatching(/вводим/), details: { fieldId } })
+  }
+})
+
 it('подтверждает план на том же ID в местный день, поддерживает повтор и отмену', async () => {
   const { refs, command, read, progress, planned } = await fixture('Полное исполнение', 'money', 'date')
   const request = context()
