@@ -196,11 +196,14 @@ export async function openJournal(page: Page) {
 type Diagnostics = {
   errors: string[]
   expected: Set<string>
-  restarting: boolean
+  restarts: { start: number, end: number }[]
 }
 
+// В той же шкале времени, что и ConsoleMessage.timestamp(), с долями миллисекунды.
+const timestamp = () => performance.timeOrigin + performance.now()
+
 async function watchPages(context: BrowserContext, diagnostics: Diagnostics) {
-  const { errors, expected } = diagnostics
+  const { errors, expected, restarts } = diagnostics
   context.on('weberror', event => errors.push(String(event.error())))
   context.on('console', message => {
     if (message.type() !== 'error') return
@@ -214,7 +217,11 @@ async function watchPages(context: BrowserContext, diagnostics: Diagnostics) {
         const path = new URL(url).pathname
         const reason = /(?:status of |net::)(\w+)/.exec(text)?.[1]
         if (expected.has(path + ' ' + reason)) return
-        if (diagnostics.restarting && reason?.startsWith('ERR_CONNECTION_')) return
+        // Диагностика Chromium может дойти уже после успешного /api/health.
+        if (reason === '503' || reason?.startsWith('ERR_CONNECTION_')) {
+          const time = message.timestamp()
+          if (restarts.some(({ start, end }) => start <= time && time < end)) return
+        }
         errors.push(path + ' ' + text)
         return
       }
@@ -238,7 +245,7 @@ export const test = base.extend<Fixtures>({
   localAccess: [false, { option: true }],
   diagnostics: [async ({ context }, use) => {
     const diagnostics: Diagnostics = {
-      errors: [], restarting: false,
+      errors: [], restarts: [],
       expected: new Set(['/api/auth/session 401', '/api/account 401']),
     }
     await watchPages(context, diagnostics)
@@ -257,21 +264,24 @@ export const test = base.extend<Fixtures>({
         const { origin } = server
         const localOnly = (target: BrowserContext) => target.route('**/*', route =>
           new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+        const stop = () => {
+          if (diagnostics.restarts.at(-1)?.end !== Infinity) {
+            diagnostics.restarts.push({ start: timestamp(), end: Infinity })
+          }
+          return server!.stop()
+        }
         await localOnly(context)
         await use({
           origin, password, pool,
           get draft() { return server!.draft },
           completeResponse: () => server!.completeResponse(),
           allowApiFailure(path, reason) { diagnostics.expected.add(path + ' ' + reason) },
-          stop() {
-            diagnostics.restarting = true
-            return server!.stop()
-          },
+          stop,
           async restart() {
-            await server!.stop()
+            await stop()
             server = await startServer(config, localAccess, Number(new URL(origin).port))
+            diagnostics.restarts.at(-1)!.end = timestamp()
             expect(server.origin).toBe(origin)
-            diagnostics.restarting = false
           },
           async otherPage() {
             const other = await browser.newContext({
