@@ -27,7 +27,7 @@ const { tree, editing, sidebarFocus } = props
 const { busy, beginEdit, targetId, targetTitle, startCreate, changeSection, entryAction, notifyError } = editing
 const { rowButton, restoreFocus } = sidebarFocus
 const picker = useTemplateRef('picker')
-const menu = shallowRef<{ target: MenuTarget, style: Record<string, string> }>()
+const menu = shallowRef<{ target: MenuTarget, dialog?: HTMLElement, style: Record<string, string> }>()
 const confirmation = shallowRef<Confirmation>()
 const menuTarget = computed(() => menu.value?.target)
 let menuOpener: HTMLElement | undefined
@@ -46,10 +46,23 @@ function showMenu(event: MouseEvent | KeyboardEvent, target: MenuTarget) {
   event.stopPropagation()
   const point = event instanceof MouseEvent && event.type === 'contextmenu' && (event.clientX || event.clientY)
     ? new DOMRect(event.clientX, event.clientY) : undefined
-  menuOpener = opener.matches('button') ? opener : rowButton(targetId(target)) ?? undefined
+  // Выдвижная панель удерживает фокус в диалоге. Из меню в body он тут же
+  // вернулся бы в панель, а меню закрылось бы по interact-outside.
+  const dialog = opener.closest<HTMLElement>('[role="dialog"]') ?? undefined
+  const row = rowButton(targetId(target)) ?? undefined
+  const anchor = opener.matches('button') ? opener : row
+  menuOpener = dialog ? row ?? anchor : anchor
   // Меню одно на всё дерево, поэтому якорь ставим на место нажатия.
-  const { left, top, width, height } = point ?? (menuOpener ?? opener).getBoundingClientRect()
-  menu.value = { target, style: { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` } }
+  const { left, top, width, height } = point ?? (anchor ?? opener).getBoundingClientRect()
+  menu.value = { target, dialog, style: { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` } }
+}
+
+function closeInDialog(event: KeyboardEvent) {
+  if (!menu.value?.dialog) return
+  // Escape закрывает только меню, оставляя выдвижную панель открытой.
+  event.stopPropagation()
+  event.preventDefault()
+  menu.value = undefined
 }
 
 function closeMenuFocus(event: Event) {
@@ -169,10 +182,10 @@ defineExpose({ showMenu, menuTarget })
     <DropdownMenuTrigger as-child>
       <span class="pointer-events-none fixed" aria-hidden="true" :style="menu?.style" />
     </DropdownMenuTrigger>
-    <DropdownMenuPortal>
+    <DropdownMenuPortal :to="menu?.dialog">
       <DropdownMenuContent
         class="sidebar-popover" aria-label="Действия" align="start" :side-offset="4" :collision-padding="8"
-        loop @close-auto-focus="closeMenuFocus" @interact-outside="menuOpener = undefined"
+        loop @keydown.esc="closeInDialog" @close-auto-focus="closeMenuFocus" @interact-outside="menuOpener = undefined"
       >
         <DropdownMenuItem
           v-for="item in menuItems" :key="item.action" class="sidebar-popover-item"
@@ -204,7 +217,7 @@ defineExpose({ showMenu, menuTarget })
 </template>
 
 <style scoped>
-/* Содержимое переносится в body и не получает область стилей компонента. */
+/* Содержимое портала не получает область стилей компонента. */
 :global(.sidebar-popover) {
   z-index: 80;
   display: grid;

@@ -2,6 +2,65 @@ import type { EntryCommand } from '../shared/planner'
 import { button, entry, entryAction, folder, openNote, openNotebook, openTasks, seedEntries, title } from './entries'
 import { expect, openPanel, test } from './server'
 
+test('Меню папки остаётся открытым до выбора действия, создаёт вложенные папки и заметки', async ({ app, page, isMobile }) => {
+  const { refs } = await seedEntries(page, app, [
+    { op: 'create', area: 'notes', ref: 'box', title: 'Оттиски', folder: true },
+  ])
+  const tree = await openNotebook(page)
+  const name = tree.getByRole('textbox', { name: 'Название', exact: true })
+  async function nameFromMenu(parent: string, action: string, value: string) {
+    const trigger = button(tree, 'Меню: ' + parent)
+    if (isMobile) await trigger.tap()
+    else {
+      await tree.getByRole('treeitem', { name: parent, exact: true }).hover()
+      await trigger.click()
+    }
+    const item = page.getByRole('menuitem', { name: action, exact: true })
+    await expect(item).toBeVisible()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    if (isMobile) await item.tap()
+    else await item.click()
+    await expect(name).toBeFocused()
+    await name.fill(value)
+    await name.press('Enter')
+  }
+
+  await nameFromMenu('Оттиски', 'Переименовать', 'Гравюры')
+  await expect(folder(tree, refs.box!)).toHaveText('Гравюры')
+  await expect(folder(tree, refs.box!)).toBeFocused()
+  await nameFromMenu('Гравюры', 'Новая папка', 'Эскизы')
+  await expect(tree.getByRole('treeitem', { name: 'Эскизы' })).toHaveAttribute('aria-level', '2')
+  await nameFromMenu('Эскизы', 'Новая заметка', 'Лист первый')
+  await expect(title(page)).toHaveValue('Лист первый')
+  await expect(page.getByRole('navigation', { name: 'Путь к заметке' })).toHaveText('Гравюры / Эскизы')
+})
+
+test('Меню папки по Shift+F10 возвращает фокус в дерево и позволяет переместить папку', async ({ app, page }) => {
+  const { refs } = await seedEntries(page, app, [
+    { op: 'create', area: 'notes', ref: 'box', title: 'Материалы', folder: true },
+    { op: 'create', area: 'notes', title: 'Проекты', folder: true },
+  ])
+  const tree = await openNotebook(page)
+  const row = folder(tree, refs.box!)
+  const move = page.getByRole('menuitem', { name: 'Переместить', exact: true })
+  await row.press('Shift+F10')
+  await expect(move).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(move).toBeHidden()
+  await expect(row).toBeFocused()
+
+  await page.keyboard.press('Shift+F10')
+  await move.press('Enter')
+  const picker = page.getByRole('dialog', { name: 'Куда переместить' })
+  const search = picker.getByRole('searchbox', { name: 'Найти папку' })
+  await expect(search).toBeFocused()
+  await search.fill('Проекты')
+  await search.press('Enter')
+  await expect(picker).toBeHidden()
+  await expect(row).toHaveAttribute('aria-level', '2')
+  await expect(row).toBeFocused()
+})
+
 test('Папки и заметки различаются по действию, раскрытие и путь сохраняются', async ({ app, page }) => {
   const name = 'Альбом отпечатков'
   const { refs } = await seedEntries(page, app, [
