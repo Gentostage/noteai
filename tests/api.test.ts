@@ -1,21 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { createServer } from 'node:http'
 import { and, eq } from 'drizzle-orm'
-import { createApp, toNodeListener } from 'h3'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { createApp, toWebHandler } from 'h3'
+import { aroundAll, expect, it, vi } from 'vitest'
 import type { ModelProvider } from '../server/assistant/provider'
 import type { ChatTransition } from '../shared/chat'
-import { createChat } from '../server/assistant/chat'
-import { setPassword } from '../server/auth'
 import { db } from '../server/db'
 import { chats, messages, ruleSuggestions } from '../server/db/schema'
 import { applyPlan, changeEntries } from '../server/engine'
-import { createApi } from '../server/http/api'
-import { useTestDatabase } from './database'
 import { chatWav } from '../app/utils/chatWav'
+import { type AdminHttp, withAdminHttp } from './users-http'
 
-const pool = useTestDatabase()
+let pool: AdminHttp['pool']
+let admin: AdminHttp
 const timeZone = 'Europe/Moscow'
 const release = Promise.withResolvers<undefined>()
 const provider: ModelProvider = {
@@ -35,43 +31,31 @@ const provider: ModelProvider = {
     },
   }),
 }
-const chat = createChat({ pool, timeZone, provider })
-const api = createApi(pool, chat, timeZone, 'RUB', {
-  model: 'gpt-transcribe', transcribe: async () => 'Только черновик',
-})
-const app = createApp()
-app.use(api.guard)
-app.use(api.handler)
-const server = createServer(toNodeListener(app))
 let base: string
-const password = randomUUID()
 const auth = { authorization: '' }
 const json = { 'content-type': 'application/json' }
 const browser = { 'x-noteai': '1', ...json }
 
-function login(mode: 'cookie' | 'bearer') {
-  return fetch(base + '/api/auth/login', { method: 'POST', headers: browser, body: JSON.stringify({ password, mode }) })
-}
-
-beforeAll(async () => {
-  await setPassword(pool, password)
-  await chat.start()
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('Нет локального порта')
-  base = `http://127.0.0.1:${address.port}`
-  const response = await login('bearer')
+aroundAll(run => withAdminHttp(async user => {
+  admin = user
+  pool = user.pool
+  base = user.origin
+  const response = await user.login('bearer')
   expect(response.status).toBe(200)
   auth.authorization = 'Bearer ' + (await response.json()).token
-})
+  try { await run() }
+  finally { release.resolve(undefined) }
+}, {
+  timeZone,
+  provider: () => provider,
+  transcriber: () => ({ model: 'gpt-transcribe', transcribe: async () => 'Только черновик' }),
+}), 45_000)
 
-afterAll(async () => {
-  release.resolve(undefined)
-  api.disconnect()
-  await chat.close()
-  server.closeAllConnections()
-  if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))
+it('внутренний обработчик без сессии внешнего слоя не принимает даже действующий токен', async () => {
+  const request = toWebHandler(createApp().use(admin.api.handler))
+  const response = await request(new Request(base + '/api/catalog', { headers: auth }))
+  expect(response.status).toBe(401)
+  expect(await response.json()).toEqual({ error: { code: 'UNAUTHORIZED', message: 'Требуется вход.' } })
 })
 
 async function request(path: string, input?: unknown, status = 200, method = input ? 'POST' : 'GET') {
@@ -138,7 +122,7 @@ it('публична только проверка живости и вход, �
     DELETE: ['/api/charts'],
   })) {
     for (const path of routes) {
-      const response = await fetch(base + path, { method, signal: AbortSignal.timeout(2000) })
+      const response = await fetch(base + path, { method, headers: browser, signal: AbortSignal.timeout(2000) })
       expect(response.status, method + ' ' + path).toBe(401)
       expect(await response.json()).toMatchObject({ error: { code: 'UNAUTHORIZED', message: expect.any(String) } })
     }
@@ -171,7 +155,7 @@ it('дерево заметок отдаётся за один запрос бе
 })
 
 it('проверяет cookie, источник и отзыв открытой подписки при выходе', async () => {
-  const response = await login('cookie')
+  const response = await admin.login('cookie')
   const cookie = response.headers.get('set-cookie')!.split(';')[0]!
   expect(await response.json()).not.toHaveProperty('token')
   const stream = await events({ cookie })
@@ -314,7 +298,7 @@ it('подтверждает предложение по его UUID с cookie �
   const input = { proposalId }
   const path = 'proposals/confirm'
   const url = `${base}/api/${path}`
-  const unauthorized = await fetch(url, { method: 'POST', headers: json, body: JSON.stringify(input) })
+  const unauthorized = await fetch(url, { method: 'POST', headers: browser, body: JSON.stringify(input) })
   expect(unauthorized.status).toBe(401)
   expect(await unauthorized.json()).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
 
@@ -322,7 +306,7 @@ it('подтверждает предложение по его UUID с cookie �
     expect(await request(path, invalid, 400)).toMatchObject({ error: { code: 'VALIDATION' } })
   }
 
-  const loginResponse = await login('cookie')
+  const loginResponse = await admin.login('cookie')
   const cookie = loginResponse.headers.get('set-cookie')!.split(';')[0]!
   for (const headers of [{ ...json, cookie }, { ...browser, cookie, origin: 'https://other.invalid' }]) {
     expect((await fetch(url, { method: 'POST', headers, body: JSON.stringify(input) })).status).toBe(403)
@@ -334,7 +318,7 @@ it('подтверждает предложение по его UUID с cookie �
   expect(confirm.status).toBe(200)
   expect(await confirm.json()).toEqual({ ok: true })
   expect(await request(path, input)).toEqual({ ok: true })
-  await chat.idle()
+  await admin.chat.idle()
 
   expect(await forwarded()).toEqual([{ chatId: lastChatId, text: draft }])
 })

@@ -1,20 +1,21 @@
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { createServer } from 'node:http'
-import { createApp, toNodeListener } from 'h3'
-import { expect, it } from 'vitest'
-import { createChat } from '../server/assistant/chat'
-import { setPassword } from '../server/auth'
+import { aroundAll, expect, it } from 'vitest'
 import { db } from '../server/db'
 import { chats } from '../server/db/schema'
 import { applyPlan } from '../server/engine'
 import { upcoming } from '../server/engine/upcoming'
-import { createApi } from '../server/http/api'
 import { upcomingSchema } from '../shared/upcoming'
-import { useTestDatabase } from './database'
+import { type AdminHttp, client, withAdminHttp } from './users-http'
 
-const pool = useTestDatabase()
+let admin: AdminHttp
+let pool: AdminHttp['pool']
 const timeZone = 'Europe/Moscow'
+aroundAll(run => withAdminHttp(async user => {
+  admin = user
+  pool = user.pool
+  await run()
+}, { timeZone }), 45_000)
+
 const now = new Date('2030-07-14T20:59:59Z')
 const midnight = new Date('2030-07-14T21:00:00Z')
 const commandContext = () => ({ pool, timeZone, clientId: randomUUID(), source: 'Тест ближайших событий' })
@@ -137,36 +138,12 @@ it('проверяет строгий лимит и требует действ�
   for (const bad of [{ limit: 0 }, { limit: 101 }, { limit: '2' }, { includeCompleted: 'true' }, { extra: 1 }]) {
     expect(upcomingSchema.safeParse(bad).success).toBe(false)
   }
-  const password = randomUUID()
-  await setPassword(pool, password)
-  const chat = createChat({ pool, timeZone, provider: { start() { throw new Error('Вызов модели при чтении') } } })
-  const api = createApi(pool, chat, timeZone)
-  const app = createApp()
-  app.use(api.guard)
-  app.use(api.handler)
-  const server = createServer(toNodeListener(app))
-  server.listen(0, '127.0.0.1')
-  try {
-    await once(server, 'listening')
-    const address = server.address()
-    if (!address || typeof address === 'string') throw new Error('Нет локального порта')
-    const base = `http://127.0.0.1:${address.port}/api/`
-    const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(base + path, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
-    })
-    expect((await post('upcoming', {}, { authorization: 'Bearer invalid' })).status).toBe(401)
-    const login = await post('auth/login', { password, mode: 'bearer' }, { 'x-noteai': '1' })
-    expect(login.status).toBe(200)
-    const auth = { authorization: 'Bearer ' + (await login.json()).token }
-    expect((await post('upcoming', { limit: 101 }, auth)).status).toBe(400)
-    const response = await post('upcoming', { limit: 1 }, auth)
-    expect(response.status).toBe(200)
-    expect((await response.json()).items.length).toBeLessThanOrEqual(1)
-  }
-  finally {
-    api.close()
-    server.closeAllConnections()
-    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))
-    await chat.close()
-  }
+  expect((await client(admin.origin, 'invalid')('POST /upcoming', {})).status).toBe(401)
+  const login = await admin.login('bearer')
+  expect(login.status).toBe(200)
+  const request = client(admin.origin, (await login.json()).token)
+  expect((await request('POST /upcoming', { limit: 101 })).status).toBe(400)
+  const response = await request('POST /upcoming', { limit: 1 })
+  expect(response.status).toBe(200)
+  expect((await response.json()).items.length).toBeLessThanOrEqual(1)
 })

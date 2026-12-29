@@ -35,7 +35,6 @@ const allowed: Record<string, readonly string[]> = {
   'server/push/subscriptions.ts': ['subscription'],
   'server/push/scheduler.ts': ['subscription'],
   'server/push/transport.ts': ['subscription'],
-  'server/auth/index.ts': ['account'], // прежний вход и данные до перехода на реестр
   'server/assistant/spending.ts': ['spending'], // фактическая стоимость запросов к модели
   'server/assistant/feed.ts': ['spending'], // импорт того же расчёта для журнала
   'shared/widgets.ts': ['wallet', 'dumbbell', 'book', 'car'], // совместимость ID сохранённых иконок

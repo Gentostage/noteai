@@ -1,67 +1,31 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
-import { createServer, request as httpRequest, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
+import { basename, dirname, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { createApp, toNodeListener } from 'h3'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { aroundAll, expect, it } from 'vitest'
 import type { FileInfo } from '../shared/files'
-import { createChat } from '../server/assistant/chat'
-import { setPassword } from '../server/auth'
-import { createApi } from '../server/http/api'
-import { useTestDatabase } from './database'
 import { gpsExif, jpeg, jpegPixels, jpegSegment, location, pngChunk } from './image-fixtures'
+import { type AdminHttp, withAdminHttp } from './users-http'
 
-const pool = useTestDatabase()
-const timeZone = 'Europe/Moscow'
-const chat = createChat({ pool, timeZone, provider: { start() { throw new Error('Вызов модели не нужен') } } })
 const binary = Buffer.from([0x00, 0x04, 0xff, 0x0a])
 const octetStream = 'application/octet-stream'
 const sizeLimit = 50 * 1024 * 1024
-let api: ReturnType<typeof createApi> | undefined
-let server: Server | undefined
-let tempRoot: string | undefined
+let admin: AdminHttp
 let filesDir: string
 let base: string
 let cookie: string
+let pool: AdminHttp['pool']
 
-beforeAll(async () => {
-  tempRoot = await mkdtemp(join(tmpdir(), 'noteai-http-files-'))
-  filesDir = await mkdtemp(join(tempRoot, 'store-'))
-  vi.stubEnv('NOTEAI_FILES_DIR', filesDir)
-  vi.stubEnv('NOTEAI_LOCAL_ACCESS', '0')
-  api = createApi(pool, chat, timeZone)
-  const app = createApp().use(api.guard).use(api.handler)
-  const password = randomUUID()
-  await setPassword(pool, password)
-  server = createServer(toNodeListener(app))
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('Нет локального порта')
-  base = `http://127.0.0.1:${address.port}`
-  const response = await sendJson('auth/login', { password, mode: 'cookie' }, { 'X-NoteAI': '1', Origin: base })
-  await jsonResponse(response)
-  const session = response.headers.get('set-cookie')?.split(';', 1)[0]
-  if (!session) throw new Error('Ответ входа не содержит cookie')
-  cookie = session
-})
-
-afterAll(async () => {
-  try {
-    api?.close()
-    server?.closeAllConnections()
-    const activeServer = server
-    if (activeServer?.listening) await new Promise<void>(resolve => activeServer.close(() => resolve()))
-    await chat.close()
-  }
-  finally {
-    vi.unstubAllEnvs()
-    if (tempRoot) await rm(tempRoot, { recursive: true, force: true })
-  }
-})
+aroundAll(run => withAdminHttp(async user => {
+  admin = user
+  filesDir = user.filesDir
+  base = user.origin
+  cookie = user.cookie
+  pool = user.pool
+  await run()
+}), 45_000)
 
 function browserHeaders() {
   return { cookie, 'X-NoteAI': '1', Origin: base }
@@ -208,11 +172,12 @@ it('требует вход на всех маршрутах файлов и п�
   const clientId = randomUUID()
   const unauthorized = { error: { code: 'UNAUTHORIZED' } }
   const forbidden = { error: { code: 'FORBIDDEN' } }
-  const denied = await sendFile('Недоступный.bin', binary, { clientId, headers: {} })
+  const anonymous = { 'X-NoteAI': '1' }
+  const denied = await sendFile('Недоступный.bin', binary, { clientId, headers: anonymous })
   expect(await jsonResponse(denied, 401)).toMatchObject(unauthorized)
   expect(await jsonResponse(await getFile(existing.id, '', {}), 401)).toMatchObject(unauthorized)
   const names = { names: [existing.name] }
-  expect(await jsonResponse(await sendJson('files/resolve', names, {}), 401)).toMatchObject(unauthorized)
+  expect(await jsonResponse(await sendJson('files/resolve', names, anonymous), 401)).toMatchObject(unauthorized)
   const attempts: Record<string, string>[] = [{ cookie, Origin: base }, { ...browserHeaders(), Origin: 'https://other.invalid' }]
   for (const headers of attempts) {
     const uploadResponse = await sendFile('Недоступный.bin', binary, { clientId, headers })
@@ -239,7 +204,7 @@ it('обезвреживает пути, скобки и управляющие 
     await expectDownload(await getFile(file.id), file, binary, 'attachment')
   }
   expect(await storedNames()).toEqual([...before, ...ids].sort())
-  expect(await readdir(tempRoot!)).toEqual([basename(filesDir)])
+  expect(await readdir(dirname(filesDir))).toEqual([basename(filesDir)])
 })
 
 it('выдаёт уникальные имена при одновременной загрузке, включая имена в разном регистре', async () => {
@@ -422,7 +387,7 @@ it('оповещает второе окно после сохранения с�
     clientId: randomUUID(), commands: [{ op: 'create', area: 'notes', ref: 'row', title: 'Вид с холма' }],
   }))
   const changes: unknown[] = []
-  const unsubscribe = chat.subscribe(e => changes.push(e))
+  const unsubscribe = admin.chat.subscribe(e => changes.push(e))
   const windowId = randomUUID()
   try {
     const image = await upload('Первый план.png', makePng(5, 3))
@@ -430,7 +395,7 @@ it('оповещает второе окно после сохранения с�
     const body = `![[${image.name}]]`
     await jsonResponse(await sendJson('planner/entries', {
       clientId: randomUUID(), commands: [{ op: 'update', id: refs.row, expectedVersion: 1, body }],
-    }, { ...browserHeaders(), 'X-NoteAI-Window': windowId }))
+    }, { ...browserHeaders(), 'X-NoteAI-Window': windowId, 'X-NoteAI-Account': admin.accountId }))
     expect(changes).toMatchObject([{ type: 'data_changed', windowId, change: { targets: ['notes'] } }])
     expect(JSON.stringify(changes)).not.toContain(image.name)
     expect(await jsonResponse(await sendJson('planner/entries?id=' + refs.row))).toMatchObject({

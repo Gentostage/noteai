@@ -1,18 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { createApp, eventHandler, toWebHandler } from 'h3'
 import { Pool } from 'pg'
 import { expect, test } from 'vitest'
 import { migrateDatabase } from '../server/accounts/databases'
 import { accountFiles, type Account } from '../server/accounts/model'
 import { openRegistry } from '../server/accounts/registry'
-import { login, setPassword } from '../server/auth'
+import { hashPassword } from '../server/auth/password'
 import { applyPlan, changeEntries } from '../server/engine'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
-import { client, cookie, testSession, withHttp } from './users-http'
+import { client, testSession, withHttp } from './users-http'
 import { withAccountDatabases, withAccounts } from './users-fixture'
 
 const newUser = (name: string) => ({
@@ -95,13 +94,12 @@ test('обновление дважды сохраняет все прежние
     const bytes = Buffer.from('Прежняя версия файла')
     const old = await usingPool(config.databaseUrl, async pool => {
       await migrateDatabase(pool, config)
-      // Подготавливаем данные через действовавшие до реестра обработчики.
-      await setPassword(pool, password)
-      const app = createApp()
-      app.use(eventHandler(event => login(pool, event, { password })))
-      const response = await toWebHandler(app)(new Request('http://localhost/api/auth/login',
-        { method: 'POST', headers: { 'X-NoteAI': '1' } }))
-      const session = cookie(response)
+      // Формат однопользовательской установки до появления реестра.
+      await pool.query('insert into app.credentials(id, password_hash) values (1, $1)', [await hashPassword(password)])
+      const token = randomBytes(32).toString('base64url')
+      await pool.query("insert into app.sessions(token_hash, expires_at) values ($1, now() + interval '30 days')",
+        [createHash('sha256').update(token).digest('hex')])
+      const session = 'noteai_session=' + token
       const context = () => ({ pool, source: 'Тест', clientId: randomUUID(), timeZone: config.timeZone })
       const { refs } = await applyPlan([
         { op: 'createSection', name: 'Пробный', ref: 's' },

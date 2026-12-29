@@ -11,9 +11,8 @@ import { HttpError } from './errors'
 
 const authRoutes = new Set(['POST /api/auth/login', 'POST /api/auth/invite', 'POST /api/auth/invite/preview'])
 
-export function usersApi(registry: Registry, options: ServerOptions) {
+export function usersApi(registry: Registry, options: ServerOptions, instances = userInstances(registry, options)) {
   const { pool } = registry
-  const instances = userInstances(registry, options)
   const settings = accountSettings(registry, instances, options)
   const resolvePeer = peerResolver(options.trustedProxy)
   const sessions = new WeakMap<H3Event, { session: Identity, peer: Peer }>()

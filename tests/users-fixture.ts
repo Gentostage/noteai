@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client, Pool } from 'pg'
@@ -14,13 +14,15 @@ export async function withAccountDatabases<T>(fn: (config: RegistryConfig) => Pr
   const primary = url.pathname.slice(1)
   if (!/^noteai_test_[0-9a-f]{32}$/.test(primary)) throw new Error('Нужна временная база.')
   const name = primary + '_accounts'
-  const filesDir = await mkdtemp(join(tmpdir(), 'noteai-users-test-'))
+  const root = await mkdtemp(join(tmpdir(), 'noteai-users-test-'))
+  const filesDir = join(root, 'files')
   const config: RegistryConfig = {
     databaseUrl: url.href, filesDir, adminName: 'admin', timeZone: 'Europe/Moscow',
   }
   url.pathname = '/postgres'
   const server = new Pool({ connectionString: url.href, max: 1 })
   try {
+    await mkdir(filesDir)
     await instance.create()
     return await fn(config)
   }
@@ -52,13 +54,14 @@ export async function withAccountDatabases<T>(fn: (config: RegistryConfig) => Pr
     }
     finally {
       await server.end()
-      await rm(filesDir, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true })
     }
   }
 }
 
-export function withAccounts<T>(fn: (registry: Registry) => Promise<T>) {
+export function withAccounts<T>(fn: (registry: Registry) => Promise<T>, timeZone?: string) {
   return withAccountDatabases(async config => {
+    if (timeZone) config.timeZone = timeZone
     const registry = await openRegistry(config)
     try { return await fn(registry) }
     finally { await registry.close() }

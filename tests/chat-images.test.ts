@@ -1,69 +1,27 @@
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createApp, toNodeListener } from 'h3'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { aroundAll, expect, it } from 'vitest'
 import type { FileInfo } from '../shared/files'
-import { createChat } from '../server/assistant/chat'
-import { setPassword } from '../server/auth'
 import { db } from '../server/db'
 import { checkPhotos, modelPhotos } from '../server/files/photos'
-import { createApi } from '../server/http/api'
-import { useTestDatabase } from './database'
 import { avif, gif, gpsExif, jpeg, jpegSegment, location, png, uint32, webp } from './image-fixtures'
+import { type AdminHttp, withAdminHttp } from './users-http'
 
-const pool = useTestDatabase()
-const timeZone = 'Europe/Moscow'
-const chat = createChat({ pool, timeZone, provider: { start() { throw new Error('Вызов модели не нужен') } } })
 const stillGif = Buffer.from('47494638396101000100800000000000ffffff2c00000000010001000002024401003b', 'hex')
 const heic = Buffer.concat([uint32(20), Buffer.from('ftypheic'), Buffer.alloc(4), Buffer.from('mif1')])
-let api: ReturnType<typeof createApi> | undefined
-let server: Server | undefined
-let directory: string | undefined
+let pool: AdminHttp['pool']
+let directory: string
 let base: string
 let cookie: string
 
-beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'noteai-chat-images-'))
-  vi.stubEnv('NOTEAI_FILES_DIR', directory)
-  vi.stubEnv('NOTEAI_LOCAL_ACCESS', '0')
-  api = createApi(pool, chat, timeZone)
-  const password = randomUUID()
-  await setPassword(pool, password)
-  server = createServer(toNodeListener(createApp().use(api.guard).use(api.handler)))
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('Нет локального порта')
-  base = `http://127.0.0.1:${address.port}`
-  const response = await fetch(`${base}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'X-NoteAI': '1', 'Origin': base, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password, mode: 'cookie' }),
-    signal: AbortSignal.timeout(5000),
-  })
-  expect(response.status, await response.text()).toBe(200)
-  const session = response.headers.get('set-cookie')?.split(';', 1)[0]
-  if (!session) throw new Error('Ответ входа не содержит cookie')
-  cookie = session
-})
-
-afterAll(async () => {
-  try {
-    api?.close()
-    const activeServer = server
-    activeServer?.closeAllConnections()
-    if (activeServer?.listening) await new Promise<void>(resolve => activeServer.close(() => resolve()))
-    await chat.close()
-  }
-  finally {
-    vi.unstubAllEnvs()
-    if (directory) await rm(directory, { recursive: true, force: true })
-  }
-})
+aroundAll(run => withAdminHttp(async user => {
+  pool = user.pool
+  directory = user.filesDir
+  base = user.origin
+  cookie = user.cookie
+  await run()
+}), 45_000)
 
 function sendFile(name: string, data: Buffer, photo: boolean, clientId = randomUUID(), contentType = 'application/octet-stream') {
   return fetch(`${base}/api/files`, {
@@ -99,7 +57,7 @@ it('проверяет формат фото по байтам и сохраня
   const exif = jpegSegment(0xe1, Buffer.concat([Buffer.from('Exif\0\0'), gpsExif(6)]))
   const image = await upload('../Кадр[1].jpeg', jpeg(exif), true, undefined, 'text/html')
   expect(image).toMatchObject({ name: 'Кадр_1_.jpeg', type: 'image/jpeg', width: 2, height: 3 })
-  const saved = await readFile(join(directory!, image.id))
+  const saved = await readFile(join(directory, image.id))
   expect(saved).toHaveLength(image.size)
   expect(saved.includes(location)).toBe(false)
   const diskResponse = await fetch(`${base}/api/files/${image.id}`, { headers: { cookie }, signal: AbortSignal.timeout(5000) })
@@ -119,9 +77,9 @@ it.each([
   ['оборванный PNG', png().subarray(0, 30)],
 ] as const)('отклоняет %s без записи файла и квитанции', async (_label, data) => {
   const clientId = randomUUID()
-  const before = (await readdir(directory!)).sort()
+  const before = (await readdir(directory)).sort()
   await invalidPhoto(await sendFile('Фото.png', data, true, clientId, 'image/png'))
-  expect((await readdir(directory!)).sort()).toEqual(before)
+  expect((await readdir(directory)).sort()).toEqual(before)
   expect((await pool.query('select id from app.files where client_id = $1', [clientId])).rows).toEqual([])
 })
 
@@ -137,10 +95,10 @@ it('сохраняет первую квитанцию при повторе и 
   const oldId = randomUUID()
   const old = await upload('Кадры.gif', gif(), false, oldId)
   expect(old.type).toBe('image/gif')
-  const before = (await readdir(directory!)).sort()
+  const before = (await readdir(directory)).sort()
   await invalidPhoto(await sendFile('Кадр.png', png(), true, oldId))
   expect(await upload('Другое имя.png', png(), false, oldId)).toEqual(old)
-  expect((await readdir(directory!)).sort()).toEqual(before)
+  expect((await readdir(directory)).sort()).toEqual(before)
   await expect(checkPhotos(db(pool), [old.id])).rejects.toMatchObject({ code: 'VALIDATION' })
 })
 
@@ -166,7 +124,7 @@ it('безопасно сообщает о пропаже фото и занов
   const database = db(pool)
   const file = await upload('Фигура.png', png(), true)
   const [checked] = await checkPhotos(database, [file.id])
-  const path = join(directory!, file.id)
+  const path = join(directory, file.id)
   const signal = new AbortController().signal
   await writeFile(path, Buffer.alloc(file.size))
   await expect(checkPhotos(database, [file.id])).rejects.toMatchObject({ code: 'VALIDATION' })

@@ -12,7 +12,8 @@ import { replaceArchive } from '../server/restore'
 import { inspectArchive } from '../server/restore/preview'
 import { unpack } from './export-archive'
 
-export const settings = (pool: Pool) => ({ pool, timeZone: 'Asia/Tokyo', currency: 'CAD' })
+export const restoreSettings = { timeZone: 'Asia/Tokyo', currency: 'CAD' }
+export const settings = (pool: Pool) => ({ pool, ...restoreSettings })
 export const context = (pool: Pool) => ({ ...settings(pool), source: 'Тест восстановления', clientId: randomUUID() })
 export const signal = () => new AbortController().signal
 

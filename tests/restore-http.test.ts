@@ -1,104 +1,68 @@
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
 import { readdir } from 'node:fs/promises'
-import { createServer, request } from 'node:http'
-import { createApp, toNodeListener } from 'h3'
-import type { Pool } from 'pg'
+import { request } from 'node:http'
 import { expect, it, vi } from 'vitest'
-import { createChat } from '../server/assistant/chat'
-import { setPassword } from '../server/auth'
 import { applyPlan } from '../server/engine'
-import { createApi } from '../server/http/api'
 import * as copies from '../server/restore/backups'
-import { capture, context, privateStore, settings } from './restore-fixture'
-import { withTemporaryDatabase } from './temp-db'
+import { capture, context, restoreSettings } from './restore-fixture'
+import { type AdminHttp, cookie as sessionCookie, withAdminHttp } from './users-http'
 
-const root = privateStore()
 const browser = { 'Content-Type': 'application/json', 'X-NoteAI': '1' }
 const windowId = randomUUID()
 const wait = () => Promise.withResolvers<undefined>()
 
-async function appForTest(pool: Pool) {
-  vi.stubEnv('NOTEAI_LOCAL_ACCESS', '0')
-  const password = randomUUID()
-  const started = wait()
-  const proceed = wait()
-  const chat = createChat({ ...settings(pool), provider: { start: () => ({ async step() {
-    started.resolve(undefined)
-    await proceed.promise
-    return { calls: [], reply: { kind: 'answer', text: 'Продолжаю.' } }
-  } }) } })
-  await setPassword(pool, password)
-  await chat.start()
-  const api = createApi(pool, chat, settings(pool).timeZone, settings(pool).currency)
-  const server = createServer(toNodeListener(createApp().use(api.guard).use(api.handler)))
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const addr = server.address()
-  if (!addr || typeof addr === 'string') throw new Error('Нет тестового порта.')
-  const base = `http://127.0.0.1:${addr.port}/api`
-  async function login() {
-    const response = await fetch(base + '/auth/login', { method: 'POST', headers: browser, body: JSON.stringify({ password }) })
-    await response.json()
-    return response.headers.get('set-cookie')!.split(';')[0]!
-  }
-  const cookie = await login()
+function requests(admin: AdminHttp) {
+  const base = admin.origin + '/api'
+  const { cookie } = admin
   function get(path: string) { return fetch(base + path, { headers: { cookie } }) }
   function post(path: string, value: unknown, generation = 'initial', auth = cookie) {
-    const headers = { ...browser, 'X-NoteAI-Window': windowId, 'X-NoteAI-Generation': generation, cookie: auth }
+    const headers = { ...browser, 'X-NoteAI-Window': windowId, 'X-NoteAI-Account': admin.accountId,
+      'X-NoteAI-Generation': generation, cookie: auth }
     return fetch(base + path, { method: 'POST', headers, body: JSON.stringify(value) })
   }
   function preview(bytes: Buffer) {
     const headers = { ...browser, 'Content-Type': 'application/zip', cookie }
     return fetch(base + '/restore/preview', { method: 'POST', headers, body: new Uint8Array(bytes) })
   }
-  async function close() {
-    proceed.resolve(undefined)
-    api.close()
-    server.closeAllConnections()
-    await new Promise<void>(resolve => server.close(() => resolve()))
-    await chat.close()
-  }
-  return { base, cookie, login, get, post, preview, close, chat, started, proceed }
+  return { base, get, post, preview }
 }
 
 it('требует вход, привязывает проверенный ZIP к сессии, удаляет его по отмене и при обрыве', () =>
-  withTemporaryDatabase(async (pool) => {
-    const api = await appForTest(pool)
-    try {
-      const { base, preview, post, cookie } = api
-      for (const action of ['', '/preview', '/cancel', '/apply', '/undo']) {
-        const response = await fetch(base + '/restore' + action, { method: action ? 'POST' : 'GET' })
-        expect(response.status).toBe(401)
-      }
-      const { bytes } = await capture(pool)
-      const foreign = await api.login()
-      const valid = await preview(bytes)
-      expect(valid.status).toBe(200)
-      const { id } = await valid.json()
-      expect((await post('/restore/apply', { id }, 'initial', foreign)).status).toBe(410)
-      expect((await post('/restore/apply', { id, archive: 'другое' })).status).toBe(400)
-      expect((await post('/restore/cancel', { id })).status).toBe(200)
-      expect((await post('/restore/apply', { id })).status).toBe(410)
-      expect(await readdir(root())).toEqual([])
-      const partial = request(base + '/restore/preview', {
-        method: 'POST', headers: { cookie, 'Content-Type': 'application/zip', 'X-NoteAI': '1' },
-      })
-      partial.on('error', () => {})
-      partial.write(bytes.subarray(0, 60))
-      await vi.waitFor(async () => expect((await readdir(root())).length).toBe(1))
-      partial.destroy()
-      await vi.waitFor(async () => expect(await readdir(root())).toEqual([]))
+  withAdminHttp(async admin => {
+    const { pool, filesDir, cookie } = admin
+    const { base, preview, post } = requests(admin)
+    for (const action of ['', '/preview', '/cancel', '/apply', '/undo']) {
+      const response = await fetch(base + '/restore' + action, { method: action ? 'POST' : 'GET', headers: browser })
+      expect(response.status).toBe(401)
     }
-    finally { await api.close() }
-  }))
+    const { bytes } = await capture(pool)
+    const foreign = sessionCookie(await admin.login())
+    const valid = await preview(bytes)
+    expect(valid.status).toBe(200)
+    const { id } = await valid.json()
+    expect((await post('/restore/apply', { id }, 'initial', foreign)).status).toBe(410)
+    expect((await post('/restore/apply', { id, archive: 'другое' })).status).toBe(400)
+    expect((await post('/restore/cancel', { id })).status).toBe(200)
+    expect((await post('/restore/apply', { id })).status).toBe(410)
+    expect(await readdir(filesDir)).toEqual([])
+    const partial = request(base + '/restore/preview', {
+      method: 'POST', headers: { cookie, 'Content-Type': 'application/zip', 'X-NoteAI': '1' },
+    })
+    partial.on('error', () => {})
+    partial.write(bytes.subarray(0, 60))
+    await vi.waitFor(async () => expect((await readdir(filesDir)).length).toBe(1))
+    partial.destroy()
+    await vi.waitFor(async () => expect(await readdir(filesDir)).toEqual([]))
+  }, restoreSettings))
 
-it('не прерывает чат и отвергает параллельную замену, отправку и правку. Смена данных видна окнам и после переподключения', () =>
-  withTemporaryDatabase(async (pool) => {
-    const api = await appForTest(pool)
-    const release = wait()
+it('не прерывает чат и отвергает параллельную замену, отправку и правку. Смена данных видна окнам и после переподключения', async () => {
+  const started = wait()
+  const proceed = wait()
+  const release = wait()
+  await withAdminHttp(async admin => {
+    const { pool, chat } = admin
+    const { get, post, preview } = requests(admin)
     try {
-      const { get, post, preview, chat, started, proceed } = api
       const { bytes } = await capture(pool)
       const plan = { commands: [{ op: 'createSection', name: 'Проект' }], clientId: randomUUID() }
       await applyPlan(plan.commands, context(pool))
@@ -152,6 +116,15 @@ it('не прерывает чат и отвергает параллельну�
     }
     finally {
       release.resolve(undefined)
-      await api.close()
+      proceed.resolve(undefined)
+      vi.restoreAllMocks()
     }
-  }))
+  }, {
+    ...restoreSettings,
+    provider: () => ({ start: () => ({ async step() {
+      started.resolve(undefined)
+      await proceed.promise
+      return { calls: [], reply: { kind: 'answer', text: 'Продолжаю.' } }
+    } }) }),
+  })
+})

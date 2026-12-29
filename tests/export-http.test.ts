@@ -1,67 +1,33 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
-import { createServer, get, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { createApp, toNodeListener } from 'h3'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { createChat } from '../server/assistant/chat'
-import { setPassword } from '../server/auth'
+import { readdir } from 'node:fs/promises'
+import { get } from 'node:http'
+import { dirname } from 'node:path'
+import { aroundAll, expect, it, vi } from 'vitest'
 import { applyPlan } from '../server/engine'
 import { Staging } from '../server/export/staging'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
-import { createApi } from '../server/http/api'
-import { useTestDatabase } from './database'
 import { unpack } from './export-archive'
+import { type AdminHttp, cookie as sessionCookie, withAdminHttp } from './users-http'
 
-const pool = useTestDatabase()
 const timeZone = 'Pacific/Kiritimati'
-const chat = createChat({ pool, timeZone, provider: { start() { throw new Error('Вызов модели не нужен') } } })
-const password = randomUUID()
 const browser = { 'Content-Type': 'application/json', 'X-NoteAI': '1' }
-let api: ReturnType<typeof createApi>
-let server: Server
+let admin: AdminHttp
+let pool: AdminHttp['pool']
 let base: string
 let cookie: string
 let root: string
 
-async function login() {
-  const res = await fetch(base + '/auth/login', { method: 'POST', headers: browser, body: JSON.stringify({ password }) })
-  expect(res.status).toBe(200)
-  await res.json()
-  return res.headers.get('set-cookie')!.split(';')[0]!
-}
-
-beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), 'export-http-'))
+aroundAll(run => withAdminHttp(async user => {
+  admin = user
+  pool = user.pool
+  base = user.origin + '/api'
+  cookie = user.cookie
+  root = dirname(user.filesDir)
   vi.stubEnv('TMPDIR', root)
-  vi.stubEnv('NOTEAI_FILES_DIR', join(root, 'files'))
-  vi.stubEnv('NOTEAI_LOCAL_ACCESS', '0')
-  await setPassword(pool, password)
-  api = createApi(pool, chat, timeZone)
-  server = createServer(toNodeListener(createApp().use(api.guard).use(api.handler)))
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('Не назначен порт тестов')
-  base = `http://127.0.0.1:${address.port}/api`
-  cookie = await login()
-})
-
-afterAll(async () => {
-  try {
-    api?.close()
-    server?.closeAllConnections()
-    if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()))
-    await chat.close()
-  }
-  finally {
-    vi.unstubAllEnvs()
-    if (root) await rm(root, { recursive: true, force: true })
-  }
-})
+  await run()
+}, { timeZone }), 45_000)
 
 function prepare(signal?: AbortSignal) {
   return fetch(base + '/export', { method: 'POST', headers: { ...browser, cookie }, body: '{}', signal })
@@ -86,7 +52,7 @@ it('проверяет вход на обоих этапах, запрещает
   const { url, name } = await start()
   expect((await prepare()).status).toBe(409)
   expect((await fetch(url)).status).toBe(401)
-  expect((await fetch(url, { headers: { cookie: await login() } })).status).toBe(404)
+  expect((await fetch(url, { headers: { cookie: sessionCookie(await admin.login()) } })).status).toBe(404)
   const res = await fetch(url, { headers: { cookie } })
   expect(res.status).toBe(200)
   expect(res.headers.get('content-type')).toBe('application/zip')
@@ -108,6 +74,9 @@ it('при обрыве во время подготовки откатывае�
     await once(this.signal, 'abort', { signal: AbortSignal.timeout(3000) })
     return write.call(this, path, contents)
   })
+  // Очередь экземпляра удерживает одно соединение с advisory lock весь срок работы.
+  const active = pool.totalCount - pool.idleCount
+  expect(active).toBe(1)
   const controller = new AbortController()
   try {
     const waiting = prepare(controller.signal)
@@ -115,7 +84,7 @@ it('при обрыве во время подготовки откатывае�
     controller.abort()
     await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
     await cleaned()
-    expect(pool.idleCount).toBe(pool.totalCount)
+    expect(pool.totalCount - pool.idleCount).toBe(active)
   }
   finally { spy.mockRestore() }
 })

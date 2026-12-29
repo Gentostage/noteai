@@ -1,10 +1,8 @@
 import { setResponseHeaders, type H3Event } from 'h3'
-import type { Pool } from 'pg'
 import type { Chat } from '../assistant/chat'
-import { authenticate } from '../auth'
 import { HttpError } from './errors'
 
-export function eventStreams(pool: Pool, chat: Chat, validate?: (event: H3Event) => Promise<void>) {
+export function eventStreams(chat: Chat, validate: (event: H3Event) => Promise<void>) {
   const clients = new Map<H3Event, string | null>()
   let closed = false
   function disconnect(tokenHash?: string | null, except = false) {
@@ -37,8 +35,7 @@ export function eventStreams(pool: Pool, chat: Chat, validate?: (event: H3Event)
     })
     const timer = setInterval(async () => {
       try {
-        if (validate) await validate(event)
-        else await authenticate(pool, event)
+        await validate(event)
         if (!res.writableEnded) res.write('event: heartbeat\ndata: {}\n\n')
       }
       catch { res.end() }
