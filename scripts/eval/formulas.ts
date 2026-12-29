@@ -49,7 +49,6 @@ export async function setupFormulas(pool: Pool, same = false) {
       aggregate: 'sum', fieldId: '$amount', linkFieldId: '$bLink', sourceCollectionId: '$events',
       sinceLast: { dateFieldId: '$date', partitionFieldId: '$bLink', markerFieldId: '$marker', markerValue: true, orderWithinDate: true },
     } },
-    { op: 'markValue', fieldId: '$free', recordId: '$south', value: eur('611.50'), at: '2032-04-03T08:00:00Z' },
     { op: 'createRecord', collectionId: '$events', values: { $date: '2032-04-02', $bLink: '$project', $amount: eur('900') } },
     { op: 'createRecord', collectionId: '$events', ref: 'mark', values: {
       $date: '2032-04-06', $bLink: '$project', $amount: eur('318.25'), $marker: true,
@@ -64,6 +63,9 @@ export async function setupFormulas(pool: Pool, same = false) {
       $date: '2032-05-18', $aLink: '$north', $bLink: '$project', $amount: eur('100'), $baseEstimate: true,
     } },
   ], { ...context(pool), source: key })
+  await applyPlan([{
+    op: 'markValue', fieldId: refs.free, recordId: refs.south, value: eur('611.50'), at: '2032-04-03T08:00:00Z',
+  }], context(pool))
   return refs
 }
 

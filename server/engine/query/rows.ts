@@ -19,7 +19,11 @@ import { compileSinceLast } from './since-last'
 import { baseAlias, QuerySource, type ComputedSources } from './source'
 import { compileTableFilter, prepareTableTotals } from './table-filter'
 
-export type QueryOptions = { splitCurrencies?: boolean, tableFilter?: TableFilter }
+export type QueryOptions = {
+  splitCurrencies?: boolean
+  tableFilter?: TableFilter
+  requireInput?: { fieldId: string, inputId: string }
+}
 type RowOptions = QueryOptions & { computed?: ComputedSources, labelOnly?: Set<string>, catalog?: CatalogLookup }
 type RowRequest = { tx: Tx, query: RowQuery, calendar: QueryCalendar, options: RowOptions }
 
@@ -68,6 +72,14 @@ async function selectColumns({ query, calendar, options }: RowRequest, input: So
   const { labelOnly, splitCurrencies, catalog } = options
   const dimensions: Projection[] = []
   const { columns, steps, zeroInputs } = await planSelection(raw, query.select, !catalog)
+  const required = options.requireInput
+  if (required) {
+    const indexOf = (id: string) => query.select.findIndex(({ field }) => !field.via && field.fieldId === id)
+    const target = indexOf(required.fieldId)
+    const step = steps.find(s => s.target === target)
+    if (!step) throw new EngineError('VALIDATION', 'Укажите вычисляемый столбец для проверки отметки.')
+    step.requiredInput = indexOf(required.inputId)
+  }
   if (raw !== source) source.joins.push(...raw.joins)
   for (const [index, field] of columns.entries()) {
     dimensions.push({

@@ -9,6 +9,7 @@ import { setupNewEvents } from './new-events'
 import { finishRequiredFields } from './required-fields'
 import type { ChatAccess } from './scope'
 import { finishFormulas, formulaInputs } from './set-formula'
+import { finishValueMarks } from './value-marks'
 
 function rethrowCommandError(error: unknown, command: Command, index: number): never {
   if (!(error instanceof EngineError) || error.code === 'SECTION_REQUIRED') throw error
@@ -74,5 +75,6 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
   await finishFormulas(context, changes, inputs)
   await access?.checkSetup(changes)
   await finishRequiredFields(tx, changes)
+  await finishValueMarks(context, commands, changes)
   return { changes, refs: Object.fromEntries(refs) }
 }

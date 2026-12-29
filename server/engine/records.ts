@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { FieldValue } from '../../shared/fields'
 import type { Tx } from '../db'
-import { options } from '../db/schema'
+import { fields as fieldTable, options } from '../db/schema'
 import type { Change, EdgeSnapshot, Field, RecordSnapshot } from '../db/schema'
 import { checkVersion, collectionRelations, dependency, getCollection, getRelation, incomingLinks, inUse, listFields } from './catalog'
 import { EngineError, parse } from './errors'
@@ -81,12 +81,14 @@ async function checkReference(tx: Tx, field: Field, value: FieldValue | undefine
   }
 }
 
-type Assignment = { column: SQL, value: string | number | boolean | null }
+type Assignment = { column: SQL, value: string | number | boolean | null | SQL }
 
 async function assignments(
   tx: Tx, fields: Field[], values: Record<string, FieldValue>, resolve: (id: string) => string, access?: ChatAccess,
 ) {
   const result: Assignment[] = []
+  const links = new Map<string, string>()
+  const instants = new Map<string, string>()
   const byId = new Map(fields.map(field => [field.id, field]))
   for (const [key, raw] of Object.entries(values)) {
     const id = resolve(key)
@@ -109,6 +111,8 @@ async function assignments(
     const value = input === null ? null : parse(fieldTypes[field.type].schema, input, { field: key, type: field.type })
     await access?.value(field, value)
     await checkReference(tx, field, value)
+    if (field.type === 'link' && typeof value === 'string') links.set(id, value)
+    if (field.type === 'datetime' && typeof value === 'string') instants.set(id, value)
     if (value !== null && typeof value === 'object') {
       result.push({ column: column(field.id), value: value.amount })
       result.push({ column: currencyColumn(field.id), value: value.currency })
@@ -118,7 +122,25 @@ async function assignments(
       if (field.type === 'money') result.push({ column: currencyColumn(field.id), value: null })
     }
   }
-  return result
+  return { pairs: result, links, instants }
+}
+
+// Если часы совпали с уже записанной отметкой, действие должно остаться
+// после неё и при следующем чтении, когда порядка команд под рукой нет.
+async function afterLinkedMarks(tx: Tx, collectionId: string, links: Map<string, string>, instant?: string) {
+  const tracked = await tx.select({ owner: fieldTable.collectionId, computed: fieldTable.computed })
+    .from(fieldTable).where(and(eq(fieldTable.archived, false), sql`${fieldTable.computed} ? 'baseline'`,
+      sql`${fieldTable.computed}->>'sourceCollectionId' = ${collectionId}`))
+  const bounds: SQL[] = []
+  for (const { owner, computed } of tracked) {
+    if (!computed || !('aggregate' in computed) || !computed.baseline) continue
+    const id = links.get(computed.linkFieldId)
+    if (!id) continue
+    const at = column(computed.baseline.atFieldId)
+    const sameInstant = instant ? sql`AND ${at} = ${instant}::timestamptz` : sql``
+    bounds.push(sql`(SELECT ${at} FROM ${table(owner)} WHERE id = ${id} ${sameInstant})`)
+  }
+  if (bounds.length) return sql`greatest(clock_timestamp(), greatest(${sql.join(bounds, sql`, `)}) + interval '1 microsecond')`
 }
 
 type Write = {
@@ -136,7 +158,7 @@ export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) =
   const { collectionId, recordId, deleted = false } = input
   await access?.collection(collectionId)
   if (recordId) await access?.record(collectionId, recordId)
-  await getCollection(tx, collectionId)
+  const collection = await getCollection(tx, collectionId)
   const fields = await listFields(tx, collectionId)
   const returning = recordProjection(fields)
   const target = table(collectionId)
@@ -154,7 +176,7 @@ export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) =
     }
     if (deleted) await checkReferences(tx, collectionId, recordId, access)
   }
-  const pairs = await assignments(tx, fields, input.values ?? {}, resolve, access)
+  const { pairs, links, instants } = await assignments(tx, fields, input.values ?? {}, resolve, access)
   let statement: SQL
   if (recordId) {
     const set = pairs.map(p => sql`${p.column} = ${p.value}`)
@@ -162,7 +184,10 @@ export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) =
     statement = sql`update ${target} set ${sql.join(set, sql`, `)} where id = ${recordId}`
   }
   else {
-    if (input.recordedAt) pairs.push({ column: sql`created_at`, value: input.recordedAt })
+    const dateId = collection.event?.dateFieldId
+    const recordedAt = input.recordedAt ?? (dateId && links.size
+      ? await afterLinkedMarks(tx, collectionId, links, instants.get(dateId)) : undefined)
+    if (recordedAt) pairs.push({ column: sql`created_at`, value: recordedAt })
     const insert = pairs.length
       ? sql`(${sql.join(pairs.map(p => p.column), sql`, `)}) values
           (${sql.join(pairs.map(p => sql`${p.value}`), sql`, `)})`

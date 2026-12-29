@@ -15,15 +15,18 @@ const clock = { pool, timeZone, now }
 const context = () => ({ ...clock, clientId: randomUUID(), source: 'Тест отметки объекта' })
 const rub = (amount: string) => ({ amount, currency: 'RUB' })
 
-type Scenario = {
+type Tracking = {
   type: 'integer' | 'decimal' | 'money'
   dateType: 'date' | 'datetime'
   initial: FieldValue
+  unit?: string
+  operation: 'add' | 'subtract'
+  magnitude?: boolean
+}
+type Scenario = Tracking & {
   a: FieldValue
   b: FieldValue
   expected: FieldValue
-  operation: 'add' | 'subtract'
-  magnitude?: boolean
 }
 const cases: Scenario[] = [
   { type: 'integer', dateType: 'date', initial: 2147483640, a: 3, b: 1, expected: 2147483644, operation: 'add' },
@@ -35,15 +38,15 @@ const cases: Scenario[] = [
   { type: 'money', dateType: 'date', initial: rub('100'), a: rub('-7'), b: rub('3'), expected: rub('90'), operation: 'subtract', magnitude: true },
 ]
 
-async function fixture(suffix: string, scenario: Scenario) {
-  const { type, dateType, initial } = scenario
+async function fixture(suffix: string, scenario: Tracking) {
+  const { type, dateType, initial, unit } = scenario
   const { refs, groupId } = await applyPlan([
     { op: 'createSection', name: `Отметка ${suffix}`, ref: 'section' },
     { op: 'createCollection', sectionId: '$section', name: 'Объекты', ref: 'owners' },
     { op: 'createCollection', sectionId: '$section', name: 'События', ref: 'events' },
     { op: 'createCollection', sectionId: '$section', name: 'Строки со ссылкой', ref: 'linked' },
-    { op: 'addField', collectionId: '$owners', type, name: 'Величина', ref: 'value' },
-    { op: 'addField', collectionId: '$events', type, name: 'Изменение', ref: 'change' },
+    { op: 'addField', collectionId: '$owners', type, unit, name: 'Величина', ref: 'value' },
+    { op: 'addField', collectionId: '$events', type, unit, name: 'Изменение', ref: 'change' },
     { op: 'addField', collectionId: '$events', type: dateType, name: 'Дата события', ref: 'date' },
     { op: 'addField', collectionId: '$events', type: 'link', targetCollectionId: '$owners', name: 'Объект', ref: 'ownerLink' },
     { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$date', valueFieldId: '$change' } },
@@ -62,7 +65,10 @@ async function fixture(suffix: string, scenario: Scenario) {
     values: { [refs.ownerLink!]: ownerId, [refs.date!]: date, [refs.change!]: value },
   })
   const read = () => runQuery({ collectionId: refs.owners, select: [{ key: 'value', field: { fieldId: refs.value } }] }, clock)
-  return { refs, track, event, read }
+  const mark = (value: FieldValue, at = markedAt) => ({
+    op: 'markValue', fieldId: refs.value, recordId: refs.first, value, at,
+  })
+  return { refs, track, event, read, mark }
 }
 
 it('не разрешает требовать значение и момент служебной отметки', async () => {
@@ -164,4 +170,118 @@ it('учитывает предыдущую оценку после отметк
   await expectParts('720', ['72.00', '28.00'], ['69.20', '30.80'])
   await undoGroup(mark.groupId, context())
   await expectParts('800', ['80.00', '20.00'], ['78.00', '22.00'])
+})
+
+const doubleCount = { code: 'VALIDATION', message: expect.stringMatching(/действие.*после отметки.*част/i) }
+const stock: Tracking = { type: 'integer', unit: 'шт', dateType: 'date', initial: 42, operation: 'add' }
+const hours: Tracking = { type: 'decimal', unit: 'ч', dateType: 'datetime', initial: '18.75', operation: 'subtract' }
+
+it.each([
+  { name: 'Запас листов', settings: stock, date: '2030-07-05', delta: 9, value: 51 },
+  { name: 'Ресурс датчика', settings: hours, date: '2030-07-04T20:59:59.500001Z', delta: '2.25', value: '16.5' },
+  { name: 'Бюджет поездки', settings: cases[2]!, date: '2030-07-05', delta: rub('-13.05'), value: rub('86.95') },
+])('$name — отклоняет весь план с отметкой и новым действием после неё', async ({ name, settings, date, delta, value }) => {
+  const { refs, track, event, mark, read } = await fixture(name, settings)
+  await applyPlan([track], context())
+  const before = await read()
+  await expect(applyPlan([mark(value), event('extra', date, delta)], context())).rejects.toMatchObject(doubleCount)
+  expect(await read()).toEqual(before)
+  expect((await runQuery({ collectionId: refs.events }, clock)).rows).toEqual([])
+})
+
+it('учитывает прежнюю связь, дату и величину при правке и удалении действия', async () => {
+  const { refs, track, event, mark, read } = await fixture('Правка расхода ресурса', hours)
+  const { refs: rows } = await applyPlan([track, event('use', '2030-07-05T07:00:00Z', '2.75')], context())
+  const before = await read()
+  const target = { collectionId: refs.events, recordId: rows.use }
+  for (const command of [
+    { op: 'updateRecord', ...target, values: { [refs.change!]: '1.75' } },
+    { op: 'updateRecord', ...target, values: { [refs.ownerLink!]: refs.empty } },
+    { op: 'updateRecord', ...target, values: { [refs.date!]: markedAt } },
+    { op: 'deleteRecord', ...target },
+  ]) {
+    await expect(applyPlan([command, mark('16')], context())).rejects.toMatchObject(doubleCount)
+    expect(await read()).toEqual(before)
+  }
+  expect((await runQuery({ collectionId: refs.events }, clock)).rows).toEqual([
+    expect.objectContaining({ id: rows.use, version: 1 }),
+  ])
+})
+
+it('при разбивке сравнивает только ту часть, которая входит в свод', async () => {
+  const { refs, track, event, mark, read } = await fixture('Материалы для выставки', cases[2]!)
+  const { refs: parts } = await applyPlan([{ ...track, parts: { names: ['Доставка', 'Материалы'] } }], context())
+  const split = (first: string, second: string) => ({
+    [parts.pointFirst!]: rub(first), [parts.pointSecond!]: rub(second),
+  })
+  const action = event('parcel', '2030-07-05', rub('-12.60'))
+  const { refs: rows } = await applyPlan([{
+    ...action, values: { ...action.values, ...split('2.25', '10.35') },
+  }], context())
+  const change = { op: 'updateRecord', collectionId: refs.events, recordId: rows.parcel }
+  await expect(applyPlan([mark(rub('80')), { ...change, values: split('2.26', '10.34') }], context()))
+    .rejects.toMatchObject(doubleCount)
+  await applyPlan([mark(rub('80')), {
+    ...change, values: { [refs.change!]: rub('-13.60'), [parts.pointFirst!]: rub('3.25') },
+  }], context())
+  expect((await read()).rows.find(row => row.id === refs.first)?.value).toEqual(rub('69.65'))
+})
+
+it('для даты без времени сравнивает момент внесения в день отметки', async () => {
+  const { refs, track, event, mark } = await fixture('Порядок внутри дня', stock)
+  const { refs: rows } = await applyPlan([track, event('row', '2030-07-04', 3)], context())
+  const change = { op: 'updateRecord', collectionId: refs.events, recordId: rows.row, values: { [refs.change!]: 4 } }
+  await db(pool).execute(sql`update ${table(refs.events!)} set created_at = ${markedAt} where id = ${rows.row}`)
+  await expect(applyPlan([mark(45, '2030-07-04T20:59:59.499999Z'), change], context())).rejects.toMatchObject(doubleCount)
+  await applyPlan([mark(46), change], context())
+})
+
+it('сверяет итог плана с отметкой задним числом, сохраняя прежние действия, повтор и отмену', async () => {
+  const { refs, track, event, mark, read } = await fixture('Сверка ресурса', hours)
+  const { refs: rows } = await applyPlan([track, event('use', '2030-07-05T07:00:00Z', '2.75')], context())
+  const current = async () => (await read()).rows.find(row => row.id === refs.first)!
+  const before = await current()
+  expect(before.value).toBe('16')
+  const change = { op: 'updateRecord', collectionId: refs.events, recordId: rows.use }
+  const plan = [
+    { ...mark('20'), expectedVersion: before.version },
+    event('past', '2030-07-04T20:59:59.499999Z', '3'),
+    event('future', '2030-07-05T12:00:00.000001Z', '1'),
+    event('other', '2030-07-05T08:00:00Z', '1', refs.empty),
+    { ...change, values: { [refs.change!]: '1' } },
+    { ...change, values: { [refs.change!]: '2.75' } },
+  ]
+  const request = context()
+  const saved = await applyPlan(plan, request)
+  expect((await current()).value).toBe('17.25')
+  expect((await applyPlan(plan, request)).groupId).toBe(saved.groupId)
+  await expect(applyPlan([plan[0]], context())).rejects.toMatchObject({ code: 'CONFLICT' })
+  const next = await applyPlan([event('later', '2030-07-05T11:00:00Z', '2.5')], context())
+  expect((await current()).value).toBe('14.75')
+  await undoGroup(next.groupId, context())
+  await undoGroup(saved.groupId, context())
+  expect((await current()).value).toBe(before.value)
+  expect((await runQuery({ collectionId: refs.events }, clock)).rows).toHaveLength(1)
+})
+
+it('проверяет выбранную ветвь firstOf после всех команд, даже при совпадении чисел', async () => {
+  const { refs, track, mark, read } = await fixture('Источник ресурса', hours)
+  const { refs: fields } = await applyPlan([
+    track,
+    { op: 'addField', collectionId: refs.owners, type: 'decimal', unit: 'ч', name: 'По измерению', ref: 'measured' },
+    { op: 'setFormula', fieldId: refs.value, formula: { op: 'firstOf', items: [
+      { op: 'round', scale: 2, value: { op: 'field', fieldId: '$measured' } }, { op: 'previous' },
+    ] } },
+  ], context())
+  const measured = (value: string | null) => ({
+    op: 'updateRecord', collectionId: refs.owners, recordId: refs.first, values: { [fields.measured!]: value },
+  })
+  const ignored = { code: 'VALIDATION', message: expect.stringMatching(/других данных.*действием/i) }
+  const before = await read()
+  await expect(applyPlan([mark('0'), measured('0')], context())).rejects.toMatchObject(ignored)
+  expect(await read()).toEqual(before)
+  await applyPlan([measured('12')], context())
+  await expect(applyPlan([mark('7')], context())).rejects.toMatchObject(ignored)
+  await applyPlan([mark('7'), measured(null)], context())
+  expect((await read()).rows.find(row => row.id === refs.first)?.value).toBe('7')
 })

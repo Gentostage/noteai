@@ -35,8 +35,7 @@ export function atSeriesEnds(statement: SQL, calendar: QueryCalendar) {
     ORDER BY points.idx`
 }
 
-export function throughNow(type: string, calendar: QueryCalendar) {
-  const instant = sql`${calendar.now}::timestamptz`
+export function throughNow(type: string, calendar: QueryCalendar, instant = sql`${calendar.now}::timestamptz`) {
   return type === 'date' ? sql`(${instant} AT TIME ZONE ${calendar.timeZone})::date` : instant
 }
 
@@ -125,15 +124,20 @@ export async function refreshBoundary(tx: Tx, calendar: QueryCalendar, always = 
   return { serverNow: calendar.now, nextChangeAt: new Date(rows[0]!.at).toISOString() }
 }
 
+// При совпадении дня (date) или точного момента (datetime) важен порядок ввода.
+// При проверке плана та же граница применяется к обоим снимкам строки.
+export function afterMark(type: string, date: SQL, createdAt: SQL, at: SQL, timeZone: string) {
+  const boundary = type === 'date' ? sql`(${at} AT TIME ZONE ${timeZone})::date` : at
+  return sql`(${date}, ${createdAt}) > (${boundary}, ${at})`
+}
+
 export async function afterBaseline(
   baseline: NonNullable<RowQuery['baseline']>, owner: { collectionId: string, recordId: SQL }, dateFieldId: string,
   calendar: QueryCalendar, source: QuerySource,
 ) {
   const date = await source.resolve({ fieldId: dateFieldId })
   const at = sql`baseline.${column(baseline.atFieldId)}`
-  const after = date.metadata.type === 'date'
-    ? sql`(${date.value}, ${baseAlias}.created_at) > ((${at} AT TIME ZONE ${calendar.timeZone})::date, ${at})`
-    : sql`${date.value} > ${at}`
+  const after = afterMark(date.metadata.type, date.value, sql`${baseAlias}.created_at`, at, calendar.timeZone)
   return sql`EXISTS (
     SELECT 1 FROM ${table(owner.collectionId)} AS baseline
     WHERE baseline.id = ${owner.recordId} AND NOT baseline.deleted

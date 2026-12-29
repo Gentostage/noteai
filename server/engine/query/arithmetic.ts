@@ -13,7 +13,7 @@ import type { QuerySource, RowSource, SourceField } from './source'
 type Measure = Pick<Field, 'type' | 'unit'> & { count?: boolean, currency?: string }
 type Expression = FormulaTree<{ op: 'input', index: number }>
 type Compiled = { measure: Measure, expression: Expression }
-type Step = { target: number, expression: Expression, type: Field['type'], at?: number }
+type Step = { target: number, expression: Expression, type: Field['type'], at?: number, requiredInput?: number }
 const input = (index: number) => ({ op: 'input' as const, index })
 
 function compatibleCurrency(left: Measure, right: Measure) {
@@ -240,6 +240,21 @@ function cast(value: CellValue, type: Field['type']): CellValue {
   return integer.data
 }
 
+// Для отметки важна выбранная ветвь firstOf, даже когда несколько вариантов
+// дают одинаковые числа. Читаем уже рассчитанные значения узлов этой строки.
+function usesInput(node: Expression, input: number, value: (node: Expression) => CellValue | undefined): boolean {
+  switch (node.op) {
+    case 'input': return node.index === input
+    case 'value': return false
+    case 'round': return usesInput(node.value, input, value)
+    case 'firstOf': {
+      const selected = node.items.find(item => value(item) != null)
+      return !!selected && usesInput(selected, input, value)
+    }
+    default: return usesInput(node.left, input, value) || usesInput(node.right, input, value)
+  }
+}
+
 export async function calculateColumns(tx: Tx, steps: Step[], page: CellValue[][]) {
   if (!page.length) return
   const results = new Map<string, CellValue[]>()
@@ -266,7 +281,7 @@ export async function calculateColumns(tx: Tx, steps: Step[], page: CellValue[][
     results.set(key, values)
     return values
   }
-  for (const { expression, target, type, at } of steps) {
+  for (const { expression, target, type, at, requiredInput } of steps) {
     const values = await evaluate(expression)
     // В своде с отметкой ячейка target меняется с суммы на итог. Такой же
     // узел в пользовательской формуле должен читать уже итог.
@@ -276,6 +291,12 @@ export async function calculateColumns(tx: Tx, steps: Step[], page: CellValue[][
       const owner = row[target]
       if (owner == null || (typeof owner === 'object' && 'error' in owner)) continue
       row[target] = at !== undefined && row[at] == null ? null : cast(values[i]!, type)
+      if (requiredInput !== undefined) {
+        const value = (node: Expression) => node.op === 'input' ? row[node.index] : results.get(JSON.stringify(node))?.[i]
+        if (row[target] == null || !usesInput(expression, requiredInput, value)) {
+          throw new EngineError('VALIDATION', 'Отметка не влияет на текущее значение. Оно считается из других данных. Запишите разницу действием.')
+        }
+      }
     }
   }
 }

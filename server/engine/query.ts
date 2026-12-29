@@ -75,10 +75,10 @@ export async function validateComputedField(
 }
 
 export async function prepareQuery(
-  tx: Tx, query: Query, calendar: Calendar, access?: ChatAccess, { splitCurrencies = false, tableFilter }: QueryOptions = {},
+  tx: Tx, query: Query, calendar: Calendar, access?: ChatAccess, options: QueryOptions = {},
 ) {
   const labelOnly = await access?.query(query)
-  const prepared = await prepareRows(tx, query, calendar, { labelOnly, splitCurrencies, tableFilter })
+  const prepared = await prepareRows(tx, query, calendar, { ...options, labelOnly })
   const { statements, source, dimensions, projections, visible, grouped } = prepared
   let { resultTable } = prepared
   const labels: SQL[] = []

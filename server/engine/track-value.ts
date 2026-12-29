@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
+import { sql } from 'drizzle-orm'
 import type { Command, RollupField } from '../../shared/commands'
 import type { EventSpec } from '../../shared/events'
-import { formulaFields } from '../../shared/formula'
+import type { Tx } from '../db'
 import type { Change, Field } from '../db/schema'
 import { dependency, getCollection, getField, listFields } from './catalog'
 import type { CommandContext } from './commands'
 import { numericValue, originalValues, setCalculation, verifyValues } from './convert-to-computed'
 import { EngineError } from './errors'
 import { checkEventField } from './event-config'
+import { column, table } from './names'
 import { validateComputedField } from './query'
 import { checkQueryDependencies } from './query-dependencies'
 import { writeRecord } from './records'
@@ -19,28 +21,43 @@ function invalid(message: string): never {
   throw new EngineError('VALIDATION', message)
 }
 
-function baselineOf(field: Field) {
+function trackedRollup(field: Field) {
   const definition = field.computed
-  if (!definition || !('aggregate' in definition) || !definition.baseline) {
+  if (!definition || !('aggregate' in definition) || !definition.baseline || !definition.fieldId) {
     invalid('Для этого столбца сначала настройте вычисление от отметки через trackValue.')
   }
-  return definition.baseline
+  return { ...definition, baseline: definition.baseline, fieldId: definition.fieldId }
+}
+
+export async function markSource(tx: Tx, fieldId: string) {
+  const field = await getField(tx, fieldId)
+  // Выбор ветви формулы проверяется по итоговым данным всего плана.
+  const source = field.computed && 'op' in field.computed
+    ? (await listFields(tx, field.collectionId)).find(f => f.computed
+        && 'aggregate' in f.computed && f.computed.technicalFor === field.id && f.computed.baseline)
+    : field
+  if (!source) invalid('Значение считается из других данных. Вместо отметки запишите разницу действием.')
+  return { source, rollup: trackedRollup(source) }
 }
 
 export async function markValue(ctx: CommandContext, cmd: Extract<Command, { op: 'markValue' }>) {
   const { tx, resolve, access, now } = ctx
-  const field = await getField(tx, resolve(cmd.fieldId))
-  let source = field
-  if (field.computed && 'op' in field.computed) {
-    const refs = new Set(formulaFields(field.computed).filter(ref => !ref.via).map(ref => ref.fieldId))
-    source = (await listFields(tx, field.collectionId)).find(f => refs.has(f.id) && f.computed
-      && 'technicalFor' in f.computed && f.computed.technicalFor === field.id) ?? field
+  const { source, rollup } = await markSource(tx, resolve(cmd.fieldId))
+  const { valueFieldId, atFieldId } = rollup.baseline
+  const recordId = resolve(cmd.recordId)
+  let at = cmd.at
+  if (at === undefined) {
+    // У повторного хода now может быть временем исходной фразы. Сравниваем
+    // с часами БД и предыдущими вставками без потери микросекунд в JS Date.
+    const { rows } = await tx.execute<{ at: string }>(sql`
+      SELECT to_json(greatest(clock_timestamp(), ${now.toISOString()}::timestamptz, max(created_at))) AS at
+      FROM ${table(rollup.sourceCollectionId)}
+      WHERE NOT deleted AND ${column(rollup.linkFieldId)} = ${recordId}`)
+    at = rows[0]!.at
   }
-  const { valueFieldId, atFieldId } = baselineOf(source)
-  const at = cmd.at ?? now.toISOString()
-  if (new Date(at) > now) invalid('Отметка задаёт уже известное значение. Укажите момент не позже текущего.')
+  else if (new Date(at) > now) invalid('Отметка задаёт уже известное значение. Укажите момент не позже текущего.')
   return writeRecord(tx, {
-    collectionId: field.collectionId, recordId: resolve(cmd.recordId), expectedVersion: cmd.expectedVersion,
+    collectionId: source.collectionId, recordId, expectedVersion: cmd.expectedVersion,
     values: { [valueFieldId]: cmd.value, [atFieldId]: at },
   }, resolve, access)
 }
@@ -126,7 +143,7 @@ export async function trackValue(ctx: CommandContext, cmd: Track) {
   }
   if (field.computed) {
     const current = field.computed
-    const base = baselineOf(field)
+    const base = trackedRollup(field).baseline
     if (!('aggregate' in current) || current.sourceCollectionId !== source.id || current.linkFieldId !== link.id
       || current.fieldId !== member || base.operation !== cmd.operation || !!current.magnitude !== !!cmd.magnitude
       || !isDeepStrictEqual(old, event) || changes.length) {

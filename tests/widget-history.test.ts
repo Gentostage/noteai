@@ -255,8 +255,8 @@ it('не продолжает ручную отметку в прошлое, п�
       dateFieldId: '$date', valueFieldId: '$n', operation: 'add' },
   ], context())
   const mark = (at: string) => ({ op: 'markValue', fieldId: r.total, recordId: r.id, value: '5.1', at })
+  await applyPlan([mark('2031-03-26T14:30:00Z')], context())
   await applyPlan([
-    mark('2031-03-26T14:30:00Z'),
     ...['2031-03-18', '2031-04-04', '2031-04-12', '2031-04-20'].map($date => ({
       op: 'createRecord', collectionId: r.events, values: { [r.owner!]: r.id, [r.date!]: $date, [r.n!]: '1.1' },
     })),

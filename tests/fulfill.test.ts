@@ -210,3 +210,23 @@ it('проверяет раздел чата до чтения чужой стр
     .rejects.toMatchObject({ code: 'SCOPE_VIOLATION' })
   expect(await read()).toEqual(before)
 })
+
+it('откатывает отметку и косвенно созданные действия после распределения и частичного исполнения', async () => {
+  const { refs, read } = await fixture('Выдача наборов', 'integer', 'date')
+  const { refs: fields } = await applyPlan([
+    { op: 'deleteRecord', collectionId: refs.actions, recordId: refs.planned },
+    { op: 'addField', collectionId: refs.objects, name: 'В наличии', type: 'integer', ref: 'remaining' },
+    { op: 'trackValue', fieldId: '$remaining', sourceCollectionId: refs.actions, linkFieldId: refs.subject, operation: 'add' },
+  ], context())
+  const allocate = {
+    op: 'allocate', collectionId: refs.targets, sourceId: refs.origin,
+    targets: [{ recordId: refs.obligation, ref: 'reserved' }],
+  }
+  const confirm = { op: 'fulfill', collectionId: refs.actions, recordId: '$reserved', amount: 12 }
+  const mark = { op: 'markValue', fieldId: fields.remaining, recordId: refs.object, value: 88, at: '2030-07-04T18:00:00Z' }
+  await expect(applyPlan([allocate, confirm, mark], context()))
+    .rejects.toMatchObject({ code: 'VALIDATION', message: expect.stringMatching(/после отметки/) })
+  expect(await read()).toEqual([])
+  await applyPlan([allocate, confirm], context())
+  expect((await read()).map(row => Number(row.amount)).sort((a, b) => a - b)).toEqual([-18, -12])
+})
