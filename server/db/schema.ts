@@ -415,7 +415,7 @@ export type InferredEventRoles = Pick<EventSpec, 'dateFieldId' | 'valueFieldId' 
 type CollectionSnapshot = typeof collections.$inferSelect & { inferredRoles?: InferredEventRoles }
 export type CatalogObject = typeof sections.$inferSelect | CollectionSnapshot
   | (Field & { formulaChange?: FormulaChange }) | typeof options.$inferSelect | Relation
-export type Allocation = { sourceId: string, allocated: FieldValue, remaining: FieldValue }
+type Allocation = { sourceId: string, allocated: FieldValue, remaining: FieldValue }
 export type RecordSnapshot = {
   allocation?: Allocation
   estimateRefresh?: true
@@ -432,9 +432,9 @@ export type EdgeSnapshot = {
   targetId: string
 }
 export type Widget = typeof widgets.$inferSelect
-export type WidgetTemplate = typeof widgetTemplates.$inferSelect
+type WidgetTemplate = typeof widgetTemplates.$inferSelect
 export type Rule = typeof rules.$inferSelect
-export type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
+type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
 export type PlannerEntry = typeof entries.$inferSelect & { links?: EntryBinding[] }

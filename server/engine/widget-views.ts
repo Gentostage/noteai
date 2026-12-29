@@ -16,7 +16,7 @@ import { suggestWidgets } from './widget-suggestions'
 
 type Context = { pool: Pool, scope?: ChatScope, timeZone?: string, now?: Date }
 type Section = Context & { sectionId: string }
-export type WidgetCalendar = ReturnType<typeof queryCalendar>
+type WidgetCalendar = ReturnType<typeof queryCalendar>
 
 export function publicWidget({ archived: _archived, dismissed: _dismissed, ...widget }: Widget): WidgetMeta {
   return widget

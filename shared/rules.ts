@@ -40,5 +40,5 @@ export const updateRuleSchema = z.strictObject({
   message: 'Укажите хотя бы одно изменение записи в памяти.',
 })
 
-export const forgetRuleSchema = z.strictObject({ ruleId, expectedVersion: expectedVersion.optional() })
+const forgetRuleSchema = z.strictObject({ ruleId, expectedVersion: expectedVersion.optional() })
 export const ruleSchema = z.union([rememberRuleSchema, updateRuleSchema, forgetRuleSchema])

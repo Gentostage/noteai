@@ -9,7 +9,7 @@ export type FileInfo = {
 
 export const maxFileSize = 50 * 1024 * 1024
 export const maxFileName = 200
-export const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'] as const
+const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'] as const
 
 export function isPicture(file: FileInfo) {
   return !!file.width && !!file.height && imageTypes.some(type => type === file.type)

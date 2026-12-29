@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ModelInput, ModelStep } from '../server/assistant/provider'
-import { withCodexEval } from '../scripts/eval-codex'
-import { runEvaluation } from '../scripts/eval-runner'
-import { chatExpenseScenario } from '../scripts/eval-widget-expense'
+import { withCodexEval } from '../scripts/eval/codex'
+import { runEvaluation } from '../scripts/eval/runner'
+import { chatExpenseScenario } from '../scripts/eval/widget-expense'
 
 // В PATH только наша заглушка. Даже ошибка в флагах не должна запустить установленный CLI.
 let home: string

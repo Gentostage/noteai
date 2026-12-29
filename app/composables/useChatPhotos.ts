@@ -1,14 +1,17 @@
 import { maxFileSize, type FileInfo } from '#shared/files'
+import { FilePreparationError, hasHeifNameOrType, prepareFileForUpload } from '~/utils/heic'
 import { RequestError } from './useNoteApi'
 import type { ChatView } from './useNoteChat'
 
-export const maxChatPhotos = 5
+const maxChatPhotos = 5
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+const unsupportedPhoto = 'Поддерживаются JPEG, PNG, WebP и GIF без анимации.'
 
 export type DraftPhoto = {
   id: string
   name: string
   source?: File
+  prepared?: boolean
   file?: FileInfo
   error?: string
 }
@@ -27,6 +30,14 @@ export function useChatPhotos() {
     pending.set(photo.id, controller)
     photo.error = undefined
     try {
+      if (!photo.prepared) {
+        const source = await prepareFileForUpload(photo.source, controller.signal)
+        if (controller.signal.aborted) return
+        if (!supportedPhoto(source)) throw new FilePreparationError(unsupportedPhoto)
+        photo.source = source
+        photo.name = source.name || 'Фото'
+        photo.prepared = true
+      }
       photo.file = await api<FileInfo>('/files', {
         method: 'POST', signal: controller.signal,
         binary: {
@@ -41,10 +52,10 @@ export function useChatPhotos() {
     }
     catch (error) {
       if (controller.signal.aborted) return
-      const message = error instanceof RequestError ? error.message : 'Не удалось загрузить фото. Проверьте подключение.'
-      if (error instanceof RequestError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+      const message = error instanceof RequestError || error instanceof FilePreparationError ? error.message : 'Не удалось загрузить фото. Проверьте подключение.'
+      if (error instanceof FilePreparationError || error instanceof RequestError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
         remove(state, photo.id)
-        state.photoError = message
+        if (!state.photoError.includes(message)) state.photoError = [state.photoError, message].filter(Boolean).join(' ')
       }
       else photo.error = message
     }
@@ -54,10 +65,7 @@ export function useChatPhotos() {
   function add(state: ChatView, files: File[]) {
     const errors = new Set<string>()
     for (const source of files) {
-      if (/\.hei[cf]$/i.test(source.name) || /^image\/hei[cf]/i.test(source.type)) {
-        errors.add('Фото HEIC и HEIF не поддерживаются. Выберите JPEG, PNG, WebP или GIF без анимации.')
-      }
-      else if (!supportedPhoto(source)) errors.add('Поддерживаются JPEG, PNG, WebP и GIF без анимации.')
+      if (source.type && source.type !== 'application/octet-stream' && !supportedPhoto(source) && !hasHeifNameOrType(source)) errors.add(unsupportedPhoto)
       else if (!source.size) errors.add('Нельзя приложить пустой файл.')
       else if (source.size > maxFileSize) errors.add('Фото больше 50 МБ.')
       else if (state.photos.length >= maxChatPhotos) errors.add('К сообщению можно приложить до пяти фото.')
@@ -77,5 +85,5 @@ export function useChatPhotos() {
   }
 
   onBeforeUnmount(() => { for (const controller of pending.values()) controller.abort() })
-  return { add, remove, retry: upload }
+  return { accept: photoTypes.join(','), add, remove, retry: upload }
 }

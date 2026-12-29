@@ -3,7 +3,7 @@ import type { Catalog, CellValue, FieldMeta } from './model'
 
 type Row = Record<string, CellValue> & { id: string }
 type LabelField = Pick<FieldMeta, 'id' | 'type' | 'position'>
-export type RecordLabel = { text: string, fieldId: string }
+type RecordLabel = { text: string, fieldId: string }
 
 function valueLabel(value: CellValue | undefined) {
   if (typeof value === 'string') return value.trim()

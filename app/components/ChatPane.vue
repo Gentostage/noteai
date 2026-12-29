@@ -435,7 +435,7 @@ function startVoice() {
         class="rounded-[22px] bg-elevated p-1 has-[textarea:focus-visible]:ring-2 has-[textarea:focus-visible]:ring-primary"
         @keydown.enter="submitPhotosOnly"
       >
-        <input ref="picker" type="file" accept="image/*" multiple hidden @change="picked">
+        <input ref="picker" type="file" :accept="photos.accept" multiple hidden @change="picked">
         <div v-if="state && draftPhotos.length && !compact" class="flex gap-2 overflow-auto px-1.5 pt-1.5 pb-0.5">
           <div v-for="photo in draftPhotos" :key="photo.id" class="relative shrink-0 overflow-hidden rounded-xl bg-default">
             <button

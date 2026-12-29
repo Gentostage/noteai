@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { chatScenarios } from '../scripts/eval-chats'
-import { runEvaluation } from '../scripts/eval-runner'
+import { chatScenarios } from '../scripts/eval/chats'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 
 it('проверяет согласие, отказ и учитывает запросы из двух чатов в ходе подтверждения', async () => {

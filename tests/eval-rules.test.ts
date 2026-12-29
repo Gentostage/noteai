@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest'
 import type { ModelInput, ModelProvider } from '../server/assistant/provider'
 import type { Command } from '../shared/commands'
-import { dayAt } from '../scripts/eval-dialogues'
-import { rulesNow } from '../scripts/eval-rules-new'
-import { rulesScenarios } from '../scripts/eval-rules'
-import { runEvaluation } from '../scripts/eval-runner'
+import { dayAt } from '../scripts/eval/dialogues'
+import { rulesNow } from '../scripts/eval/rules-new'
+import { rulesScenarios } from '../scripts/eval/rules'
+import { runEvaluation } from '../scripts/eval/runner'
 
 const today = dayAt(rulesNow)
 type Refs = Record<string, string>

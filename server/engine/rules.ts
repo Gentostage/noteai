@@ -10,8 +10,6 @@ import { checkVersion, getSection } from './catalog'
 import { EngineError, parse } from './errors'
 import { chatAccess, scopeViolation, type ChatAccess } from './scope'
 
-export { forgetRuleSchema, rememberRuleSchema, ruleSchema, updateRuleSchema } from '../../shared/rules'
-
 function inferredTitle(text: string) {
   return text.replace(/\s+/gu, ' ').trim().slice(0, 100).trimEnd() || 'Запись в памяти'
 }

@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest'
 import type { Command } from '../shared/commands'
 import type { ModelProvider } from '../server/assistant/provider'
-import { dayAt, evalTimeZone } from '../scripts/eval-dialogues'
-import { followupFixtureRefs, followupNow, followupRecord, followupScenario, januaryObligations } from '../scripts/eval-event-followups'
-import { rub, type FixtureRefs } from '../scripts/eval-events'
-import { runEvaluation } from '../scripts/eval-runner'
+import { dayAt, evalTimeZone } from '../scripts/eval/dialogues'
+import { followupFixtureRefs, followupNow, followupRecord, followupScenario, januaryObligations } from '../scripts/eval/event-followups'
+import { rub, type FixtureRefs } from '../scripts/eval/events'
+import { runEvaluation } from '../scripts/eval/runner'
 
 const today = dayAt(followupNow)
 

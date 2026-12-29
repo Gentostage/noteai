@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { runEvaluation } from '../scripts/eval-runner'
-import { scopeRetryScenario } from '../scripts/eval-scope-retry'
+import { runEvaluation } from '../scripts/eval/runner'
+import { scopeRetryScenario } from '../scripts/eval/scope-retry'
 import type { ModelInput, ModelProvider, ModelReply } from '../server/assistant/provider'
 
 it.each<{ reply: ModelReply, passed: boolean, check: string }>([

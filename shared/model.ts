@@ -19,8 +19,8 @@ export type FieldMeta = NamedEntity & {
   computed?: ComputedField | null
   required?: boolean
 }
-export type OptionMeta = NamedEntity & { fieldId: string }
-export type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCollectionId: string }
+type OptionMeta = NamedEntity & { fieldId: string }
+type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCollectionId: string }
 export type Catalog = {
   schemaVersion: number
   sections: SectionMeta[]
@@ -38,7 +38,7 @@ export type ChartMeta = Entity & {
   query: Query
 }
 
-export type CellError = { error: 'DIVISION_BY_ZERO' | 'MIXED_CURRENCIES' | 'MULTIPLE_RECORDS' | 'INVALID_INTEGER' }
+type CellError = { error: 'DIVISION_BY_ZERO' | 'MIXED_CURRENCIES' | 'MULTIPLE_RECORDS' | 'INVALID_INTEGER' }
 export type CellValue = FieldValue | { id: string, label: string } | Money[] | CellError
 export type QueryColumn = { key: string, type: FieldType, unit?: string | null }
 export type RecordRow = Record<string, CellValue> & { id: string, version: number }

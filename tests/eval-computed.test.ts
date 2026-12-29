@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { computedFixtureRefs, computedScenarios } from '../scripts/eval-computed'
-import { runEvaluation } from '../scripts/eval-runner'
+import { computedFixtureRefs, computedScenarios } from '../scripts/eval/computed'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 import type { Command } from '../shared/commands'
 

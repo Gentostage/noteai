@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelProvider } from '../server/assistant/provider'
-import { availableScenarios, evalSelection } from '../scripts/eval-cases'
-import { totalPrice } from '../scripts/eval-usage'
-import { evaluationScenarios } from '../scripts/eval-scenarios'
-import type { EvaluationScenario } from '../scripts/eval-scenarios'
-import { conversationalPhrases } from '../scripts/scenarios'
+import { availableScenarios, evalSelection } from '../scripts/eval/cases'
+import { totalPrice } from '../scripts/eval/usage'
+import { evaluationScenarios } from '../scripts/eval/scenarios'
+import type { EvaluationScenario } from '../scripts/eval/scenarios'
+import { conversationalPhrases } from '../scripts/eval/phrases'
 
 const createBooks = evaluationScenarios.find(scenario => scenario.name === 'Создание коллекции и первой записи')!
 
@@ -21,7 +21,7 @@ async function executeCli(args: string[]) {
   const argv = process.argv
   try {
     process.argv = [...argv.slice(0, 2), ...args]
-    await import('../scripts/eval')
+    await import('../scripts/eval/index')
   } finally {
     process.argv = argv
   }
@@ -31,7 +31,7 @@ const confirmed = ['--confirm-paid', '--scenarios', 'create']
 
 describe('eval помощника', () => {
   it('выбирает только явно названные сценарии, не подставляет полный набор', async () => {
-    const { runEvaluation } = await import('../scripts/eval-runner')
+    const { runEvaluation } = await import('../scripts/eval/runner')
     const provider: ModelProvider = { start: vi.fn() }
     await expect(runEvaluation({ provider, scenarios: [] })).rejects.toThrow('явный список')
     expect(evalSelection(['--scenarios', 'widget-expense,scope-retry', '--confirm-paid']))
@@ -48,7 +48,7 @@ describe('eval помощника', () => {
     const loadProvider = vi.fn(() => { throw new Error('Провайдер не нужен') })
     vi.doMock('dotenv', () => ({ config }))
     vi.doMock('../server/assistant/openai', loadProvider)
-    vi.doMock('../scripts/eval-codex', loadProvider)
+    vi.doMock('../scripts/eval/codex', loadProvider)
     const originalExitCode = process.exitCode
     try {
       for (const args of [
@@ -71,7 +71,7 @@ describe('eval помощника', () => {
       process.exitCode = originalExitCode
       vi.doUnmock('dotenv')
       vi.doUnmock('../server/assistant/openai')
-      vi.doUnmock('../scripts/eval-codex')
+      vi.doUnmock('../scripts/eval/codex')
       log.mockRestore()
       error.mockRestore()
     }
@@ -90,8 +90,8 @@ describe('eval помощника', () => {
     })
     vi.doMock('dotenv', () => ({ config }))
     vi.doMock('../server/assistant/openai', loadPaid)
-    vi.doMock('../scripts/eval-codex', () => ({ withCodexEval, codexModel: 'test' }))
-    vi.doMock('../scripts/eval-runner', () => ({ runEvaluation }))
+    vi.doMock('../scripts/eval/codex', () => ({ withCodexEval, codexModel: 'test' }))
+    vi.doMock('../scripts/eval/runner', () => ({ runEvaluation }))
     const log = vi.spyOn(console, 'info').mockImplementation(() => {})
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const originalExitCode = process.exitCode
@@ -114,8 +114,8 @@ describe('eval помощника', () => {
       process.exitCode = originalExitCode
       vi.doUnmock('dotenv')
       vi.doUnmock('../server/assistant/openai')
-      vi.doUnmock('../scripts/eval-codex')
-      vi.doUnmock('../scripts/eval-runner')
+      vi.doUnmock('../scripts/eval/codex')
+      vi.doUnmock('../scripts/eval/runner')
       log.mockRestore()
       error.mockRestore()
     }
@@ -129,7 +129,7 @@ describe('eval помощника', () => {
   })
 
   it('проверяет изменения в отдельных базах и не зависит от текста ответа', async () => {
-    const { runEvaluation } = await import('../scripts/eval-runner')
+    const { runEvaluation } = await import('../scripts/eval/runner')
     const calls: string[] = []
     const provider: ModelProvider = {
       start({ data, history, beginRequest }) {
@@ -163,7 +163,7 @@ describe('eval помощника', () => {
   })
 
   it('помечает сценарий ошибочным, когда модель сообщила об успехе без изменений', async () => {
-    const { runEvaluation } = await import('../scripts/eval-runner')
+    const { runEvaluation } = await import('../scripts/eval/runner')
     const provider: ModelProvider = {
       start: () => ({ step: async () => ({ reply: { kind: 'saved', text: 'Готово, книга записана.' }, calls: [] }) }),
     }
@@ -173,7 +173,7 @@ describe('eval помощника', () => {
   })
 
   it('передаёт отмену подставной модели и завершает сценарий', async () => {
-    const { runEvaluation } = await import('../scripts/eval-runner')
+    const { runEvaluation } = await import('../scripts/eval/runner')
     const controller = new AbortController()
     let cancelled = false
     const provider: ModelProvider = {
@@ -195,7 +195,7 @@ describe('eval помощника', () => {
   })
 
   it('сохраняет оценки первых шагов после провала последующего шага', async () => {
-    const { runEvaluation } = await import('../scripts/eval-runner')
+    const { runEvaluation } = await import('../scripts/eval/runner')
     const provider: ModelProvider = {
       start: () => ({ step: async () => ({ reply: { kind: 'answer', text: 'Тест.' }, calls: [] }) }),
     }
@@ -218,7 +218,7 @@ describe('eval помощника', () => {
   })
 
   it('отклоняет аналитический шаг после успешной записи в БД', async () => {
-    const { runEvaluation } = await import('../scripts/eval-runner')
+    const { runEvaluation } = await import('../scripts/eval/runner')
     const provider: ModelProvider = {
       start: () => ({
         async step({ results }) {
@@ -256,7 +256,7 @@ describe('eval помощника', () => {
     const loadRunner = vi.fn(() => { throw new Error('Загружен раннер с подключением к базе') })
     vi.doMock('dotenv', () => ({ config: () => ({ parsed: {} }) }))
     vi.doMock('../server/assistant/openai', loadProvider)
-    vi.doMock('../scripts/eval-runner', loadRunner)
+    vi.doMock('../scripts/eval/runner', loadRunner)
     const originalExitCode = process.exitCode
     try {
       await executeCli(confirmed)
@@ -270,7 +270,7 @@ describe('eval помощника', () => {
       process.exitCode = originalExitCode
       vi.doUnmock('dotenv')
       vi.doUnmock('../server/assistant/openai')
-      vi.doUnmock('../scripts/eval-runner')
+      vi.doUnmock('../scripts/eval/runner')
       log.mockRestore()
       error.mockRestore()
     }
@@ -299,7 +299,7 @@ describe('eval помощника', () => {
       OPENAI_API_KEY: apiKey, OPENAI_MODEL: 'gpt-5.4-mini', OPENAI_REASONING_EFFORT: fileEffort, AI_PROXY_URL: proxyUrl,
     } }) }))
     vi.doMock('../server/assistant/openai', () => ({ openAIProvider: adapter }))
-    vi.doMock('../scripts/eval-runner', () => ({
+    vi.doMock('../scripts/eval/runner', () => ({
       async runEvaluation({ signal }: { signal: AbortSignal }) {
         const [options] = adapter.mock.calls[0]!
         options.onRequest()
@@ -344,7 +344,7 @@ describe('eval помощника', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('dotenv')
       vi.doUnmock('../server/assistant/openai')
-      vi.doUnmock('../scripts/eval-runner')
+      vi.doUnmock('../scripts/eval/runner')
       log.mockRestore()
       error.mockRestore()
     }

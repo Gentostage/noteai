@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { deadlineFixtureRefs, deadlineTransferScenario } from '../scripts/eval-deadline-transfers'
-import { runEvaluation } from '../scripts/eval-runner'
+import { deadlineFixtureRefs, deadlineTransferScenario } from '../scripts/eval/deadline-transfers'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 
 it('чат исправляет попытку сменить знак срока вместе с перемещением и сохраняет три действия без дублей', async () => {

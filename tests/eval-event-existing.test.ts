@@ -3,11 +3,11 @@ import { expect, it } from 'vitest'
 import { applyPlan, describeCatalog, runQuery, undoGroup } from '../server/engine'
 import { useTestDatabase } from './database'
 import type { ModelProvider } from '../server/assistant/provider'
-import { evalTimeZone } from '../scripts/eval-dialogues'
-import { eventDialogue } from '../scripts/eval-event-dialogue'
-import { adaptExistingEvent, existingEventRefs, existingEventScenario } from '../scripts/eval-event-existing'
-import { eventEvalNow, linked, rowsAt, rub, type FixtureRefs } from '../scripts/eval-events'
-import { runEvaluation } from '../scripts/eval-runner'
+import { evalTimeZone } from '../scripts/eval/dialogues'
+import { eventDialogue } from '../scripts/eval/event-dialogue'
+import { adaptExistingEvent, existingEventRefs, existingEventScenario } from '../scripts/eval/event-existing'
+import { eventEvalNow, linked, rowsAt, rub, type FixtureRefs } from '../scripts/eval/events'
+import { runEvaluation } from '../scripts/eval/runner'
 
 it('переносит существующие данные одним планом и сохраняет отметки в договорах', async () => {
   let refs: FixtureRefs

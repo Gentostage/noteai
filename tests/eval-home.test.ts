@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
-import { evalSelection } from '../scripts/eval-cases'
-import { homeScenarios } from '../scripts/eval-home'
-import { runEvaluation } from '../scripts/eval-runner'
+import { evalSelection } from '../scripts/eval/cases'
+import { homeScenarios } from '../scripts/eval/home'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 import type { WidgetMeta } from '../shared/widgets'
 

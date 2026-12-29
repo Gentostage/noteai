@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { acceptancePhrases } from '../../scripts/scenarios'
+import { acceptancePhrases } from '../../scripts/eval/phrases'
 import type { ModelProvider } from '../../server/assistant/provider'
 import { formatCell } from '../../shared/format'
 

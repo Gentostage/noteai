@@ -2,7 +2,7 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { startCodexAudit } from '../scripts/eval-codex-audit'
+import { startCodexAudit } from '../scripts/eval/codex-audit'
 
 const threadId = '019cbac8-fa1a-7aa0-a331-8a5c70a9d82a'
 const otherId = '019cbac9-50e1-79ba-9fc9-a11f4353830d'

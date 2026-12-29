@@ -99,7 +99,7 @@ export function bindingsIn(state: EditorState) {
   return links.filter(link => active.has(link.at)).sort((a, b) => a.at - b.at)
 }
 
-export class InlineLink extends WidgetType {
+class InlineLink extends WidgetType {
   constructor(readonly token: EntryToken, readonly link?: EntryLink) { super() }
   override eq(other: InlineLink) {
     return this.token.at === other.token.at && this.token.title === other.token.title

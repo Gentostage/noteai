@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { querySchema } from './query'
 
 export const chartTypes = ['number', 'line', 'bar', 'table'] as const
-export const chartSchema = z.strictObject({
+const chartSchema = z.strictObject({
   type: z.enum(chartTypes),
   title: z.string().trim().min(1).max(200),
   sectionId: z.uuid(),

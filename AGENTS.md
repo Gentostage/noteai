@@ -2,24 +2,23 @@
 
 Личный ИИ-помощник с аккаунтами по приглашению. У каждого человека своя база, роль PostgreSQL, файлы и очередь чата. Человек пишет в чат, модель вызывает проверенные команды, сервер создаёт настоящие таблицы PostgreSQL, записывает факты, считает и показывает результат. Интерфейс, ответы, документы и коммиты на русском.
 
-Читай перед работой по теме:
+Читай перед работой по теме. Согласованные решения лежат в [docs/plans](docs/plans), они объясняют «почему». Как устроено сейчас, описывают остальные документы.
 
 | Тема | Документ |
 |---|---|
 | Правила и слои целиком | [docs/architecture.md](docs/architecture.md) |
-| Запросы, вычисляемые столбцы, формулы, события, обязательства | [docs/queries.md](docs/queries.md), [план формул](docs/plan-formulas.md) |
-| Цели и итоги периода | [Расчёт и команды](docs/queries.md#цели), [план](docs/plan-goals.md) |
+| Запросы, вычисляемые столбцы, формулы, события, обязательства, цели | [docs/queries.md](docs/queries.md), [формулы](docs/plans/formulas.md), [цели](docs/plans/goals.md) |
 | Виджеты, обзор, Главная | [docs/widgets.md](docs/widgets.md) |
-| Ежедневник: устройство и следующие этапы | [docs/plan-planner.md](docs/plan-planner.md) |
-| Ежедневник: время, сдвиг ветки и границы подзаписей | [docs/plan-planner-time.md](docs/plan-planner-time.md) |
-| Напоминания ежедневника | [План](docs/plan-remind.md), [Web Push](docs/plan-push.md), [срок и состояние показа](docs/architecture.md#напоминания) |
-| Заметки, панель, папки и обновления между окнами | [Заметки](docs/plan-notes.md), [общая панель](docs/plan-shell.md), [архитектура](docs/architecture.md#история-правок-и-обновления) |
-| Вложения заметок и ежедневника | [План](docs/plan-files.md), [архитектура](docs/architecture.md#вложения-записей) |
-| Фото и голос в чате | [План](docs/plan-voice.md), [архитектура](docs/architecture.md#фото-и-голос-в-чате) |
-| Экспорт всех данных | [План](docs/plan-export.md), [формат и чтение](docs/architecture.md#экспорт-данных) |
-| Восстановление из архива | [План](docs/plan-restore.md), [устройство](docs/architecture.md#восстановление-из-архива) |
-| Пользователи, роли, ключи, квоты | [План](docs/plan-users.md), [изоляция](docs/architecture.md#изоляция-аккаунтов) |
-| Запуск, HTTP API, очередь, расход модели | [README.md](README.md) |
+| Ежедневник | [Устройство](docs/plans/planner.md), [время и границы подзаписей](docs/plans/planner-time.md) |
+| Напоминания | [Правила](docs/plans/remind.md), [Web Push](docs/plans/push.md), [устройство](docs/architecture.md#напоминания) |
+| Заметки, панель, обновления между окнами | [Заметки](docs/plans/notes.md), [панель](docs/plans/shell.md), [архитектура](docs/architecture.md#история-правок-и-обновления) |
+| Вложения, фото и голос | [Вложения](docs/plans/files.md), [фото и голос](docs/plans/voice.md), [архитектура](docs/architecture.md#вложения-записей) |
+| Экспорт и восстановление | [Экспорт](docs/plans/export.md), [восстановление](docs/plans/restore.md), [формат](docs/architecture.md#экспорт-данных) |
+| Пользователи, роли, ключи, квоты | [План](docs/plans/users.md), [изоляция](docs/architecture.md#изоляция-аккаунтов) |
+| HTTP API, очередь, расход модели, вызов движка | [docs/api.md](docs/api.md) |
+| Проверки и фразы на модели | [docs/development.md](docs/development.md) |
+| Установка, сервер | [docs/setup.md](docs/setup.md), [deploy/README.md](deploy/README.md) |
+| Как это выглядит для человека | [docs/guide.md](docs/guide.md) |
 | Страница проекта для GitHub Pages | `docs/index.html`, снимки и шрифт в `docs/site/`. Только выдуманные данные |
 
 ## Главные принципы
@@ -59,7 +58,9 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 | `app/components/` | `NoteWorkspace.vue` каркас, `WorkspaceSidebar.vue` общая панель, `NotebookSearch.vue` поиск, `HomePage.vue`, `SectionOverview.vue`, `CollectionRecords.vue`, `ChatPane.vue`, `NotesPane.vue` память и профиль, `PlannerPane.vue` ежедневник, `QuickNotes.vue` быстрые заметки, `PlannerEditor.vue` общая карточка, `NotebookEditor.vue` CodeMirror 6, `PlannerDay.vue` расписание, `PlannerDates.vue` выбор времени |
 | `app/composables/` | Запросы к API, чат, черновики, `usePlannerPages` история переходов, `useWorkspacePanel` настройки, `useSidebarTree` дерево |
 | `tests/`, `e2e/` | Vitest на настоящем PostgreSQL, Playwright с подставной моделью |
-| `scripts/eval*.ts` | Проверка фраз на модели |
+| `scripts/eval/` | Проверка фраз на модели, вход `index.ts` |
+| `scripts/migrate.ts`, `scripts/password.ts` | Миграции и пароль администратора. `npm run build:tools` собирает их в `.output/tools` для сервера |
+| `deploy/` | Образ, Compose, выкладка и ежедневная копия. Меняешь скрипт, проверь его на отдельном проекте Docker |
 
 ### Как хранятся данные
 
@@ -155,6 +156,7 @@ Vitest берёт `TEST_DATABASE_URL` и сам создаёт временны�
 - Печатать или сохранять в git `.env`, ключи, адрес прокси, дампы.
 - Вносить настоящие данные пользователя (суммы, имена, фразы из чата) в код, тесты и документы. Только выдуманные.
 - Делать коммит, отправку и выкладку без просьбы. Отправка кода в `main` после тестов сама обновляет сервер ([deploy/README.md](deploy/README.md#через-github)).
+- Предлагать повторы и расписания платежей: пользователь отказался, учёт строится от факта.
 - Добиваться идеального ответа на одну фразу. Это диалог: важны целостность данных, изоляция, отмена и отсутствие тупиков.
 
-Меняешь устройство, обнови этот файл и связанный документ в `docs/`.
+Меняешь устройство, обнови этот файл и связанный документ в `docs/`. Меняется то, что видит человек, поправь `docs/guide.md`. README остаётся одной страницей: подробности в `docs/`.

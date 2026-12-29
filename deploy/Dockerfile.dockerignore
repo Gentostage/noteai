@@ -3,10 +3,11 @@
 !app
 !drizzle
 !public
-!scripts
+!scripts/build-tools.mjs
+!scripts/migrate.ts
+!scripts/password.ts
 !server
 !shared
-!tests/temp-db.ts
 !drizzle.config.ts
 !eslint.config.mjs
 !nuxt.config.ts

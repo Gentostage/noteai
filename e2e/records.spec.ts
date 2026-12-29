@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { acceptancePhrases } from '../scripts/scenarios'
+import { acceptancePhrases } from '../scripts/eval/phrases'
 import { db } from '../server/db'
 import { chats, messages } from '../server/db/schema'
 import { applyPlan, saveChart } from '../server/engine'

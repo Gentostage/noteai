@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
-import { dayAt } from '../scripts/eval-dialogues'
-import { loanScenario } from '../scripts/eval-loans'
-import { runEvaluation } from '../scripts/eval-runner'
+import { dayAt } from '../scripts/eval/dialogues'
+import { loanScenario } from '../scripts/eval/loans'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 import type { Catalog } from '../shared/model'
 

@@ -3,9 +3,9 @@ import type { Command } from '../shared/commands'
 import type { FieldValue } from '../shared/fields'
 import type { ModelProvider, ToolCall } from '../server/assistant/provider'
 import { applyPlan, runQuery } from '../server/engine'
-import { dayAt, evalTimeZone, type DialogueScenario } from '../scripts/eval-dialogues'
-import { eventEvalNow, eventFixtureRefs, eventScenarios, verifySupplyBalances } from '../scripts/eval-events'
-import { runEvaluation } from '../scripts/eval-runner'
+import { dayAt, evalTimeZone, type DialogueScenario } from '../scripts/eval/dialogues'
+import { eventEvalNow, eventFixtureRefs, eventScenarios, verifySupplyBalances } from '../scripts/eval/events'
+import { runEvaluation } from '../scripts/eval/runner'
 import { withTemporaryDatabase } from './temp-db'
 
 type Refs = Awaited<ReturnType<typeof eventFixtureRefs>>

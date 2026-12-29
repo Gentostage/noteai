@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { ModelProvider } from '../server/assistant/provider'
-import { runEvaluation } from '../scripts/eval-runner'
-import { upcomingRefs, upcomingScenario } from '../scripts/eval-upcoming'
+import { runEvaluation } from '../scripts/eval/runner'
+import { upcomingRefs, upcomingScenario } from '../scripts/eval/upcoming'
 
 it.each([
   { duplicate: false, outcome: 'показывает исходные платежи с выведенной суммой и подписью' },

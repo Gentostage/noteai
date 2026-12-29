@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { ModelProvider } from '../server/assistant/provider'
-import { notesRefs, notesScenario } from '../scripts/eval-notes'
-import { runEvaluation } from '../scripts/eval-runner'
+import { notesRefs, notesScenario } from '../scripts/eval/notes'
+import { runEvaluation } from '../scripts/eval/runner'
 
 const original = '## Кодировка образцов\n\n- Керамика — `КР-17`.\n- Стекло — `СТ-42`.'
 const addition = '- Пробные образцы — суффикс `-П`.'

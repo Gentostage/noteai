@@ -6,8 +6,8 @@ import {
 } from '../../shared/widgets'
 import { EngineError, parse } from './errors'
 
-export type CreateWidget = Extract<WidgetCommand, { op: 'create' }>
-export type EditWidget = Extract<WidgetCommand, { op: 'edit' }>
+type CreateWidget = Extract<WidgetCommand, { op: 'create' }>
+type EditWidget = Extract<WidgetCommand, { op: 'edit' }>
 type Builtin = typeof widgetTemplates[number]
 type Definition = Pick<WidgetMeta, 'root' | 'style' | 'bindings'>
 type Container = Extract<WidgetBlock, { children: WidgetBlock[] }>

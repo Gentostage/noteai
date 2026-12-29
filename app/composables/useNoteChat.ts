@@ -71,7 +71,7 @@ function persisted(generation: string, storage: ReturnType<typeof useAccountStor
     const previous = legacy ? JSON.parse(sessionStorage.getItem('noteai:pending') ?? 'null') : null
     if (typeof previous?.clientId === 'string' && typeof previous.text === 'string'
       && !stored.some(item => item.clientId === previous.clientId)) {
-      // Прежняя отправка без chatId продолжает основной чат через совместимый API.
+      // Прежнюю отправку без chatId продолжаем в последнем чате Главной.
       stored.push({ clientId: previous.clientId, text: previous.text, sectionId: null })
     }
     return stored

@@ -54,7 +54,7 @@ export type EntryDetail = {
 }
 export type EntryPage = { items: EntryPreview[], more: boolean }
 export type NotebookTree = { items: Pick<EntryPreview, 'id' | 'title' | 'folder' | 'parentId' | 'version'>[] }
-export type EntryReceipt = { id: string, version: number }
+type EntryReceipt = { id: string, version: number }
 export type EntryResult = { groupId: string, refs: Record<string, string>, entries: EntryReceipt[] }
 
 const uuid = z.uuid().toLowerCase()
@@ -82,7 +82,7 @@ const content = {
   checkedLines: z.array(z.int().nonnegative()).max(50000).nullable().optional(),
 }
 
-export const entryCommandSchema = z.discriminatedUnion('op', [
+const entryCommandSchema = z.discriminatedUnion('op', [
   z.strictObject({
     op: z.literal('create'), area, ref: ref.optional(), parentId: entryId.nullable().optional(),
     quick: z.boolean().optional(), folder: z.boolean().optional(), ...content,

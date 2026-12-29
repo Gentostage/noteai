@@ -7,9 +7,9 @@ import { db } from '../server/db'
 /** Отдельная временная БД на сценарий, включая собственную схему data. */
 export function temporaryDatabase() {
   const url = new URL(process.env.TEST_DATABASE_URL || 'postgresql://invalid')
-  if (url.protocol !== 'postgresql:' || url.host !== '127.0.0.1:5433'
+  if (url.protocol !== 'postgresql:' || url.host !== '127.0.0.1:15433'
     || url.pathname !== '/noteai_test' || url.search || url.hash) {
-    throw new Error('Для тестов нужен TEST_DATABASE_URL на 127.0.0.1:5433/noteai_test из .env.example')
+    throw new Error('Для тестов нужен TEST_DATABASE_URL на 127.0.0.1:15433/noteai_test из .env.example')
   }
   const name = 'noteai_test_' + randomUUID().replaceAll('-', '')
   url.pathname = '/postgres'

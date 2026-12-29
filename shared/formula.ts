@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { arithmeticOp, decimalSchema, moneySchema, type ArithmeticOp, type Money } from './fields'
 
-export type FieldNode = { op: 'field', fieldId: string, via?: string }
+type FieldNode = { op: 'field', fieldId: string, via?: string }
 export type FormulaTree<T> = T
   | { op: 'value', value: string | number | Money, unit?: string }
   | { op: ArithmeticOp, left: FormulaTree<T>, right: FormulaTree<T> }

@@ -2,9 +2,10 @@ import { undo } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
 import { fileKey, maxFileSize, type FileInfo } from '#shared/files'
 import { editorFiles, fileChange, type FileBlock } from '~/utils/editor-files'
+import { FilePreparationError, prepareFileForUpload } from '~/utils/heic'
 import { beforeLeavingEntry } from './usePlannerPages'
 
-type Upload = { source: File, block: FileBlock, request?: XMLHttpRequest }
+type Upload = { source: File, block: FileBlock, prepared?: boolean, preparation?: AbortController, request?: XMLHttpRequest }
 
 function clipboardName(name: string, timeZone?: string) {
   if (name && name !== 'image.png') return name
@@ -109,6 +110,7 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
   function cancel(id: string) {
     const task = uploads.get(id)
     uploads.delete(id)
+    task?.preparation?.abort()
     task?.request?.abort()
     editor()?.dispatch({ effects: fileChange.of({ remove: id }) })
     if (!uploads.size) pending(false)
@@ -117,47 +119,73 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
 
   // По одному на редактор, чтобы несколько файлов в одной точке сохранили порядок.
   function nextUpload() {
-    if ([...uploads.values()].some(task => task.request)) return
+    if ([...uploads.values()].some(task => task.preparation || task.request)) return
     for (const [id, task] of uploads) {
       if (task.block.error) continue
-      const request = new XMLHttpRequest()
-      task.request = request
-      request.open('POST', base + '/files')
-      request.withCredentials = true
-      request.responseType = 'json'
-      request.setRequestHeader('Content-Type', 'application/octet-stream')
-      request.setRequestHeader('X-NoteAI', '1')
-      request.setRequestHeader('X-NoteAI-Window', windowId)
-      request.setRequestHeader('X-NoteAI-Account', account.id)
-      request.setRequestHeader('X-NoteAI-Generation', generation)
-      request.setRequestHeader('X-NoteAI-Client-Id', id)
-      request.setRequestHeader('X-NoteAI-File-Name', encodeURIComponent(task.block.name))
-      request.upload.onprogress = (event) => {
-        if (!event.lengthComputable || !event.total || !uploads.has(id)) return
-        task.block = { name: task.block.name, progress: event.loaded / event.total }
-        refresh()
-      }
-      request.onloadend = () => {
-        const view = editor()
-        if (!view || !uploads.has(id)) return
-        task.request = undefined
-        if (request.status === 200 && request.response?.id) {
-          const file: FileInfo = request.response
-          remember([file])
-          uploads.delete(id)
-          blocks.complete(view, id, file)
-          if (!uploads.size) pending(false)
-        }
-        else {
-          const error = request.response?.error?.message || 'Не удалось загрузить'
-          task.block = { name: task.block.name, error, retryable: request.status !== 413 }
-          refresh()
-        }
-        nextUpload()
-      }
-      request.send(task.source)
+      void upload(id, task)
       return
     }
+  }
+
+  async function upload(id: string, task: Upload) {
+    if (!task.prepared) {
+      const preparation = new AbortController()
+      task.preparation = preparation
+      try {
+        const source = await prepareFileForUpload(task.source, preparation.signal)
+        if (preparation.signal.aborted) return
+        if (source.name !== task.source.name) task.block = { name: source.name, progress: 0 }
+        task.source = source
+        task.prepared = true
+      }
+      catch (error) {
+        if (preparation.signal.aborted) return
+        task.block = { name: task.block.name, error: error instanceof FilePreparationError ? error.message : 'Не удалось прочитать файл. Выберите его снова.' }
+      }
+      finally { task.preparation = undefined }
+      refresh()
+      if (task.block.error) {
+        nextUpload()
+        return
+      }
+    }
+
+    const request = new XMLHttpRequest()
+    task.request = request
+    request.open('POST', base + '/files')
+    request.withCredentials = true
+    request.responseType = 'json'
+    request.setRequestHeader('Content-Type', 'application/octet-stream')
+    request.setRequestHeader('X-NoteAI', '1')
+    request.setRequestHeader('X-NoteAI-Window', windowId)
+    request.setRequestHeader('X-NoteAI-Account', account.id)
+    request.setRequestHeader('X-NoteAI-Generation', generation)
+    request.setRequestHeader('X-NoteAI-Client-Id', id)
+    request.setRequestHeader('X-NoteAI-File-Name', encodeURIComponent(task.block.name))
+    request.upload.onprogress = (event) => {
+      if (!event.lengthComputable || !event.total || !uploads.has(id)) return
+      task.block = { name: task.block.name, progress: event.loaded / event.total }
+      refresh()
+    }
+    request.onloadend = () => {
+      const view = editor()
+      if (!view || !uploads.has(id)) return
+      task.request = undefined
+      if (request.status === 200 && request.response?.id) {
+        const file: FileInfo = request.response
+        remember([file])
+        uploads.delete(id)
+        blocks.complete(view, id, file)
+        if (!uploads.size) pending(false)
+      }
+      else {
+        const error = request.response?.error?.message || 'Не удалось загрузить'
+        task.block = { name: task.block.name, error, retryable: request.status !== 413 }
+        refresh()
+      }
+      nextUpload()
+    }
+    request.send(task.source)
   }
 
   function add(files: FileList, at: number, pasted = false) {
@@ -236,7 +264,10 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
     clearTimeout(lookupTimer)
     const tasks = [...uploads.values()]
     uploads.clear()
-    for (const task of tasks) task.request?.abort()
+    for (const task of tasks) {
+      task.preparation?.abort()
+      task.request?.abort()
+    }
   })
   return { extension: blocks.extension, viewer, remember, changed, pickFiles, picked, paste, drag }
 }

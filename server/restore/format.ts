@@ -36,7 +36,7 @@ export const header = z.strictObject({
   timeZone: z.string().max(100), currency, schemaVersion: z.int32().nonnegative().lt(2147483647),
 })
 
-export const attachment = z.strictObject({
+const attachment = z.strictObject({
   id, name: z.string().refine(value => safeName(value, 1) === value), type: text, createdAt: instant,
   width: z.int32().positive().nullable(), height: z.int32().positive().nullable(),
   size: z.int32().min(0).max(maxFileSize), sha256: digest, path,

@@ -71,7 +71,7 @@ export async function insertTurn(tx: Tx, input: z.infer<typeof sendMessageSchema
   }
   if (!text && !fileIds.length) throw new EngineError('VALIDATION', 'Напишите сообщение или добавьте фото.')
   if (fileIds.length) await checkPhotos(tx, fileIds, store)
-  // Явный null начинает новый чат. Старый клиент без chatId продолжает последнюю переписку.
+  // Явный null начинает новый чат. Без chatId, как при пересылке с Главной, продолжаем последний чат области.
   let id = chatId
   let areaId = sectionId ?? null
   if (id === undefined) {
@@ -119,7 +119,7 @@ export async function updateChat(pool: Pool, input: unknown) {
 }
 
 // Считаем только историю, которая исчезнет в новом чате. Каталог и инструменты останутся.
-export const longHistoryTokens = 20_000
+const longHistoryTokens = 20_000
 
 async function readChats(pool: Pool, filter: { id?: string, sectionId?: string }, latestOnly = false) {
   const where = filter.id ? eq(chats.id, filter.id) : and(

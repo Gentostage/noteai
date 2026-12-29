@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { expect, it } from 'vitest'
-import { formulaNow, formulaRows, formulaScenarios, setupFormulas } from '../scripts/eval-formulas'
+import { formulaNow, formulaRows, formulaScenarios, setupFormulas } from '../scripts/eval/formulas'
 import { createChat } from '../server/assistant/chat'
 import { changesByMessage } from '../server/assistant/feed'
 import { db } from '../server/db'

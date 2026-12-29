@@ -6,12 +6,7 @@ COPY --chmod=644 package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY --chmod=755 . .
 ENV NODE_OPTIONS=--max-old-space-size=2048
-RUN npm run build
-
-# Миграции и смена пароля. Запускается только при выкладке.
-FROM build AS tools
-USER node
-ENTRYPOINT ["npm", "run", "--silent"]
+RUN npm run build && npm run build:tools
 
 FROM node:24-slim AS app
 WORKDIR /app
@@ -24,3 +19,6 @@ EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=4s --start-period=30s --retries=6 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["node", ".output/server/index.mjs"]
+
+# Прежний deploy.sh собирает этот этап. Убрать после первой выкладки с новым скриптом.
+FROM app AS tools

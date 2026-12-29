@@ -1,0 +1,8 @@
+[Unit]
+Description=Копия NoteAI
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/noteai/src/deploy/backup.sh
+Nice=10

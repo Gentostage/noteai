@@ -3,7 +3,6 @@ import type { DataChange } from './live'
 import type { FileInfo } from './files'
 
 export const replyKinds = ['saved', 'answer', 'clarification'] as const
-export type ReplyKind = typeof replyKinds[number]
 export type PeriodReport = { heading: string, rows: { label: string, value: string }[] }[]
 export type StepSummary = { ok: boolean, label: string, report?: PeriodReport }
 

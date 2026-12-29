@@ -25,7 +25,7 @@ const invalidInvite = () => new HttpError(410, 'INVALID_INVITE', 'Ссылка �
 
 export type Identity = { user: Account, tokenHash: string | null, expiresAt: Date | null }
 
-export function requireReady(user: Account) {
+function requireReady(user: Account) {
   if (user.status === 'failed') {
     throw new HttpError(503, 'MIGRATION', 'Не удалось обновить базу. Обратитесь к администратору.')
   }

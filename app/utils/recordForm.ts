@@ -4,7 +4,7 @@ import { decimalSchema, moneySchema, type FieldValue } from '../../shared/fields
 import type { CellValue, FieldMeta, RecordRow } from '../../shared/model'
 
 type FieldInput = { value: string, currency: string }
-export type RecordDraft = Record<string, FieldInput>
+type RecordDraft = Record<string, FieldInput>
 
 export function temporalInputValue(value: string, withTime: boolean): DateValue | null {
   if (!value) return null

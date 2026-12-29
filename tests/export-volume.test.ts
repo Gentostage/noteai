@@ -24,9 +24,9 @@ it('30 000 строк проходят в CSV и JSON без загрузки в
   // Куча дочернего процесса меньше одного несжатого набора. Её размер и
   // пик RSS не зависят от того, какие тесты Vitest запускал перед этим.
   const { stdout } = await promisify(execFile)(process.execPath, [
-    '--max-old-space-size=96', '--expose-gc', '--import', 'tsx', 'tests/export-measure.ts',
+    '--max-old-space-size=96', '--expose-gc', '--import', 'tsx', 'tests/archive-measure.ts', 'export',
   ], {
-    env: { PATH: process.env.PATH, EXPORT_TEST_URL: pool.options.connectionString },
+    env: { PATH: process.env.PATH, ARCHIVE_TEST_URL: pool.options.connectionString },
   })
   const { size, copies, heap, rss } = JSON.parse(stdout)
   const mib = (bytes: number) => (bytes / (1024 ** 2)).toFixed(1)

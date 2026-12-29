@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 import type { Command } from '../shared/commands'
 import type { GoalView } from '../shared/goals'
-import { goalFixtureRefs, goalScenario } from '../scripts/eval-goals'
-import { runEvaluation } from '../scripts/eval-runner'
+import { goalFixtureRefs, goalScenario } from '../scripts/eval/goals'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 
 it('чат ведёт цели двух разделов, сообщает остаток после записи и подводит итоги недели', async () => {

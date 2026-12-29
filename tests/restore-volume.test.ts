@@ -24,9 +24,9 @@ it('восстанавливает 24 тысячи строк с резервн�
   await db(pool).execute(sql`insert into ${t} (${c})
     select i || repeat('s', ${length}::int) from generate_series(1, ${count}::int) i`)
   const { stdout } = await promisify(execFile)(process.execPath, [
-    '--max-old-space-size=96', '--expose-gc', '--import', 'tsx', 'tests/restore-measure.ts',
+    '--max-old-space-size=96', '--expose-gc', '--import', 'tsx', 'tests/archive-measure.ts', 'restore',
   ], {
-    env: { PATH: process.env.PATH, RESTORE_TEST_URL: pool.options.connectionString, NOTEAI_FILES_DIR: root() },
+    env: { PATH: process.env.PATH, ARCHIVE_TEST_URL: pool.options.connectionString, NOTEAI_FILES_DIR: root() },
   })
   const { ms, size, heap, rss } = JSON.parse(stdout)
   const mib = (bytes: number) => (bytes / (1024 ** 2)).toFixed(1)

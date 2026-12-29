@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
-import { evalSelection } from '../scripts/eval-cases'
-import { notebookScenario } from '../scripts/eval-notebook'
-import { plannerScenarios } from '../scripts/eval-planner'
-import { runEvaluation } from '../scripts/eval-runner'
+import { evalSelection } from '../scripts/eval/cases'
+import { notebookScenario } from '../scripts/eval/notebook'
+import { plannerScenarios } from '../scripts/eval/planner'
+import { runEvaluation } from '../scripts/eval/runner'
 import type { ModelProvider } from '../server/assistant/provider'
 import type { EntryCommand } from '../shared/planner'
 

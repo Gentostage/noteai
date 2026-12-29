@@ -1,6 +1,6 @@
 import type { Route } from '@playwright/test'
 import { eq } from 'drizzle-orm'
-import { acceptancePhrases } from '../scripts/scenarios'
+import { acceptancePhrases } from '../scripts/eval/phrases'
 import { db } from '../server/db'
 import { messages } from '../server/db/schema'
 import { reconnectPhrase, reconnectPrefix, reconnectReply } from '../tests/fixtures/sport'

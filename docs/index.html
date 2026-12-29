@@ -5,10 +5,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>NoteAI. Личный помощник, который ведёт записи за вас</title>
-<meta name="description" content="Пишете обычной фразой, а NoteAI заводит таблицы, записывает, считает и напоминает. Работает на вашем компьютере, данные лежат в вашей базе.">
+<meta name="description" content="Пишете обычной фразой, а NoteAI заводит таблицы, записывает, считает и напоминает. Данные лежат в вашей базе.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="NoteAI">
-<meta property="og:description" content="Личный помощник с чатом, таблицами, ежедневником и заметками. Работает на вашем компьютере.">
+<meta property="og:description" content="Личный помощник с чатом, таблицами, ежедневником и заметками.">
 <meta property="og:url" content="https://gentostage.github.io/noteai/">
 <meta property="og:image" content="https://gentostage.github.io/noteai/site/share.png">
 <meta name="theme-color" content="#ffffff">
@@ -107,7 +107,7 @@ footer .w{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between
 <main>
 <div class="hero">
   <h1>Напишите фразу, она станет записью</h1>
-  <p>NoteAI ведёт таблицы, дела и заметки по вашим сообщениям в чате. Сам заводит разделы, считает итоги и напоминает о сроках. Приложение и база работают на вашем компьютере.</p>
+  <p>NoteAI ведёт таблицы, дела и заметки по вашим сообщениям в чате. Сам заводит разделы, считает итоги и напоминает о сроках. Приложение и база работают на вашем компьютере или сервере.</p>
   <a class="go" href="#run">Как запустить</a>
 </div>
 
@@ -149,13 +149,13 @@ footer .w{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between
 
 <section>
   <h2>Таблицы появляются из разговора</h2>
-  <p class="lead">Скажите «Хочу вести тренировки», и появится раздел с нужными столбцами. Дальше просто пишите, что сделали. Графики, цели и расчёты можно попросить словами, а любую запись поправить руками.</p>
+  <p class="lead">Скажите «Хочу вести тренировки», и появится раздел с нужными столбцами. Дальше просто пишите или диктуйте, что сделали, или пришлите фото. Графики, цели и расчёты можно попросить словами, а любую запись поправить руками.</p>
   <div class="shot"><picture><source media="(max-width:760px)" srcset="site/m-home.webp" width="780" height="1560"><img src="site/table.webp" width="2560" height="1600" alt="Раздел «Тренировки»: цель на неделю, график отжиманий и чат справа"></picture></div>
 </section>
 
 <section>
   <h2>Дела на своём месте в дне</h2>
-  <p class="lead">В ежедневнике есть календарь, расписание и списки дел. О важном NoteAI напомнит заранее, пока приложение открыто.</p>
+  <p class="lead">В ежедневнике есть календарь, расписание и списки дел. Напоминания приходят на телефон и компьютер, даже когда NoteAI закрыт.</p>
   <div class="shot"><picture><source media="(max-width:760px)" srcset="site/m-planner.webp" width="780" height="1560"><img loading="lazy" src="site/planner.webp" width="2560" height="1600" alt="Ежедневник: календарь месяца и расписание дня"></picture></div>
 </section>
 
@@ -179,7 +179,7 @@ footer .w{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between
   <div class="need">
     <h2>Запуск на своём компьютере</h2>
     <p>Нужны Node.js 24, Docker и ключ OpenAI. Без ключа работает всё, кроме чата. Сообщения и данные, нужные для ответа, отправляются в OpenAI, остальное остаётся у вас.</p>
-    <p>Проект рассчитан на одного человека и ещё в разработке.</p>
+    <p>Можно пригласить близких: у каждого будут своя база и свои файлы. Для телефона и уведомлений нужен сервер с HTTPS, как его поднять, описано <a href="https://github.com/Gentostage/noteai/blob/main/deploy/README.md">в инструкции</a>.</p>
   </div>
 <pre tabindex="0"><code>git clone https://github.com/Gentostage/noteai.git
 cd noteai
@@ -189,12 +189,12 @@ docker compose up -d --wait postgres
 npm run db:migrate
 npm run password
 npm run dev</code></pre>
-  <p class="after">Ключ впишите в <code>.env</code>. Подробности в <a href="https://github.com/Gentostage/noteai#readme">описании на GitHub</a>.</p>
+  <p class="after">Ключ впишите в <code>.env</code>. Дальше поможет <a href="https://github.com/Gentostage/noteai/blob/main/docs/guide.md">руководство</a>.</p>
 </section>
 </main>
 </div>
 
-<footer><div class="w"><span>Все данные на странице выдуманы</span><a href="https://github.com/Gentostage/noteai">Исходный код</a></div></footer>
+<footer><div class="w"><span>Все данные на странице выдуманы. Лицензия MIT</span><a href="https://github.com/Gentostage/noteai">Исходный код</a></div></footer>
 
 <script>
 const replies = [

@@ -41,10 +41,6 @@ function* phoneLinks(text: string) {
   }
 }
 
-export function hasPhoneNumber(text: string) {
-  return !phoneLinks(text).next().done
-}
-
 export function renderPhoneText(text: string): (string | VNode)[] {
   const children: (string | VNode)[] = []
   let offset = 0

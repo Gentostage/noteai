@@ -53,7 +53,7 @@ export function databaseLocations(config: RegistryConfig) {
   return { primaryName, primaryUrl, registryName, registryUrl }
 }
 
-export type DatabaseLocations = ReturnType<typeof databaseLocations>
+type DatabaseLocations = ReturnType<typeof databaseLocations>
 
 export function openPool(url: string | URL, max = 1): Pool {
   const pool = new Pool({ connectionString: String(url), max, connectionTimeoutMillis: 5_000 })
