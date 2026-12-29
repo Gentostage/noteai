@@ -151,8 +151,8 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
     }
 
     func webView(
-        _ webView: WKWebView, requestMediaCapturePermissionFor requester: WKSecurityOrigin,
-        initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType
+        _ webView: WKWebView, decideMediaCapturePermissionsFor requester: WKSecurityOrigin,
+        initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType
     ) async -> WKPermissionDecision {
         guard frame.isMainFrame, belongsToPage(requester), belongsToPage(frame.securityOrigin),
               origin.contains(webView.url) else { return .deny }

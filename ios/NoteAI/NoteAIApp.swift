@@ -108,7 +108,7 @@ private struct AddressForm: View {
     @State var address: String
     let connect: (ServerOrigin) -> Void
     @State private var checking = false
-    @State private var error: String?
+    @State private var connectionError: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -126,8 +126,8 @@ private struct AddressForm: View {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
                 .focused($focused)
                 .disabled(checking)
-            if let error {
-                Text(error)
+            if let connectionError {
+                Text(connectionError)
                     .font(.subheadline)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,20 +151,20 @@ private struct AddressForm: View {
         guard !checking else { return }
         focused = false
         guard let origin = ServerOrigin(address) else {
-            error = "Проверьте адрес. Для подключения через интернет нужен HTTPS."
+            connectionError = "Проверьте адрес. Для подключения через интернет нужен HTTPS."
             return
         }
         checking = true
-        error = nil
+        connectionError = nil
         Task { @MainActor in
             defer { checking = false }
             do {
                 try await OriginSession(origin: origin).checkServer()
                 connect(origin)
             } catch OriginSession.ConnectionError.wrongSite {
-                error = "По этому адресу нет NoteAI. Проверьте адрес сервера."
+                connectionError = "По этому адресу нет NoteAI. Проверьте адрес сервера."
             } catch {
-                error = "Сервер недоступен. Проверьте адрес и подключение."
+                connectionError = "Сервер недоступен. Проверьте адрес и подключение."
             }
         }
     }

@@ -63,7 +63,7 @@ final class FileDownloads: NSObject, WKDownloadDelegate, QLPreviewControllerDele
     }
 
     func download(
-        _ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
+        _ download: WKDownload, decidedPolicyForHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest
     ) async -> WKDownload.RedirectPolicy {
         origin.contains(request.url) ? .allow : .cancel
@@ -149,8 +149,8 @@ final class FileDownloads: NSObject, WKDownloadDelegate, QLPreviewControllerDele
         }
     }
 
-    func previewControllerDidDismiss(_ controller: QLPreviewController) {
-        finishedPresenting()
+    nonisolated func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        Task { @MainActor [weak self] in self?.finishedPresenting() }
     }
 
     private func finishedPresenting() {
