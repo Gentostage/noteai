@@ -4,12 +4,12 @@ import type { Command } from '#shared/commands'
 import type { FieldValue } from '#shared/fields'
 import { formatCell } from '#shared/format'
 import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow } from '#shared/model'
-import type { TableFilter } from '#shared/query'
+import type { Query, TableFilter } from '#shared/query'
 import { selectRecordLabels, transferLabel } from '#shared/record-labels'
-import type { WidgetSource } from '#shared/widgets'
 import { RequestError } from '~/composables/useNoteApi'
 import { formatRecordReference } from '~/utils/recordLabels'
 import { eventRecordPreview, hasRecordValue, mobilePreviewFields, mobileRecordPreview, previewFields, tablePreviewFields } from '~/utils/recordPreview'
+import type { TableSource } from '~/utils/widget-render'
 
 const props = defineProps<{
   collection: CollectionMeta
@@ -18,7 +18,7 @@ const props = defineProps<{
   revision: number
   timeZone: string
   currency: string
-  widgetSource?: { title: string, query: WidgetSource }
+  widgetSource?: TableSource
   addButton?: HTMLElement
   requestedRecordId?: string
 }>()
@@ -49,8 +49,7 @@ const hasMore = ref(false)
 const loading = ref<'replace' | 'append'>()
 const loadError = ref('')
 const openError = ref('')
-const selection = computed(() => props.fields.map(field => ({ key: field.id, field: { fieldId: field.id } })))
-const storedFields = computed(() => props.fields.filter(field => !field.computed))
+const storedFields = computed(() => props.fields.filter(field => !field.archived && !field.computed))
 const visibleFields = computed(() => storedFields.value.filter(field => field.id !== props.collection.excludeFromTotalsFieldId))
 const computedFields = computed(() => props.fields.filter(field => field.computed))
 const linkedTitles = computed(() => {
@@ -62,6 +61,11 @@ const linkedTitles = computed(() => {
 const usefulFields = computed(() => previewFields(visibleFields.value, rows.value, props.collection.titleFieldId))
 const event = computed(() => props.collection.event)
 const eventDateFieldId = computed(() => event.value?.dateFieldId)
+const defaultDateFieldId = computed(() => {
+  if (eventDateFieldId.value) return eventDateFieldId.value
+  const dates = storedFields.value.filter(isDateField)
+  return dates.length === 1 ? dates[0]!.id : undefined
+})
 const tableFilter = computed<TableFilter | undefined>(() => {
   const text = searchText.value
   const dates = eventDateFieldId.value
@@ -98,7 +102,7 @@ const directions = computed(() => new Map(rows.value.flatMap((row) => {
   return direction ? [[row.id, direction] as const] : []
 })))
 const visibleTableFields = computed(() => tablePreviewFields(usefulFields.value,
-  tableFieldLimit - computedFields.value.length, event.value, directions.value.size > 0))
+  tableFieldLimit - computedFields.value.length, { ...event.value, dateFieldId: defaultDateFieldId.value }, directions.value.size > 0))
 const tableFields = computed(() => {
   const fields = [...visibleTableFields.value, ...computedFields.value]
   const date = eventDateFieldId.value ?? fields.find(isDateField)?.id
@@ -144,9 +148,20 @@ const cards = computed(() => {
     }
   })
 })
-type Sort = { key: string, direction: 'asc' | 'desc' }
-const initialSort: Sort = { key: 'createdAt', direction: 'desc' }
-const sort = shallowRef<Sort>(initialSort)
+type Sort = Query['orderBy'][number]
+const chosenOrder = shallowRef<Sort[]>([])
+const sort = computed<Sort>(() => chosenOrder.value[0] ?? { key: defaultDateFieldId.value ?? 'createdAt', direction: 'desc' })
+const rowOrder = computed<Sort[]>(() => {
+  if (chosenOrder.value.length > 1) return chosenOrder.value
+  const first = sort.value
+  const field = storedFields.value.find(field => field.id === first.key)
+  return field && isDateField(field) ? [first, { key: 'createdAt', direction: 'desc' }] : [first]
+})
+const selection = computed(() => {
+  const fields = props.fields.map(field => ({ key: field.id, field: { fieldId: field.id } }))
+  const extra = props.widgetSource?.extraSelect?.filter(item => rowOrder.value.some(order => order.key === item.key))
+  return extra?.length ? [...fields, ...extra] : fields
+})
 const tableSorting = computed(() => [{ id: sort.value.key, desc: sort.value.direction === 'desc' }])
 const columns = computed<TableColumn<RecordRow>[]>(() => [
   ...(tableFields.value.some(field => !field.computed) ? [] : [{ id: 'record', header: 'Запись' }]),
@@ -249,11 +264,11 @@ async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
   loadError.value = ''
   const offset = append ? nextOffset : 0
   const wanted = mode === 'refresh' ? Math.max(pageSize, nextOffset) : pageSize
+  const orderBy = rowOrder.value
   const select = selection.value
   const collectionId = props.collection.id
   const source = props.widgetSource?.query
   const filter = tableFilter.value
-  const orderBy = [sort.value]
   const track = read?.()
   try {
     const fetched: RecordRow[] = []
@@ -308,10 +323,18 @@ function refresh() {
   if (filterTimer === undefined) void loadRows()
 }
 
+function sortAvailable({ key }: Sort) {
+  if (key === 'createdAt' || key === 'updatedAt') return true
+  const linked = props.widgetSource?.extraSelect?.find(item => item.key === key)?.field
+  if (linked) return storedFields.value.some(f => f.id === linked.via) && props.catalog.fields.some(f => f.id === linked.fieldId && !f.archived)
+  return storedFields.value.some(field => field.id === key)
+}
+
 function changeSort(key: string, direction: Sort['direction']) {
   if (key === sort.value.key && direction === sort.value.direction) return
-  if (key !== 'createdAt' && !storedFields.value.some(field => field.id === key)) return
-  sort.value = { key, direction }
+  const order = { key, direction }
+  if (!sortAvailable(order)) return
+  chosenOrder.value = [order]
   void loadRows('first-page')
 }
 
@@ -336,7 +359,7 @@ function clearFilter() {
   searchInput.value?.inputRef?.focus()
 }
 
-defineExpose({ changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
+defineExpose({ sort, changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
 
 function toggleSort(key: string) {
   changeSort(key, sort.value.key === key && sort.value.direction === 'asc' ? 'desc' : 'asc')
@@ -497,6 +520,7 @@ onScopeDispose(() => {
 })
 
 watch([() => props.collection.id, eventDateFieldId], ([collectionId], [priorId]) => {
+  chosenOrder.value = []
   if (collectionId !== priorId) {
     search.value = ''
     filterOpen.value = false
@@ -508,16 +532,12 @@ watch([() => props.collection.id, eventDateFieldId], ([collectionId], [priorId])
 
 watch([
   () => props.collection.id, () => props.widgetSource, () => props.revision, () => props.catalog.schemaVersion, () => props.timeZone,
-  searchText, from, to,
+  searchText, from, to, eventDateFieldId,
 ], ([collectionId, source, , , , text, start, end], [priorId, priorSource, , , , priorText, priorStart, priorEnd]) => {
-  if (collectionId !== priorId) {
-    sort.value = initialSort
-    closeDialog()
-  }
-  else if (sort.value.key !== 'createdAt' && !storedFields.value.some(field => field.id === sort.value.key)) {
-    sort.value = initialSort
-  }
+  if (collectionId !== priorId) closeDialog()
   const sourceChanged = collectionId !== priorId || source !== priorSource
+  if (sourceChanged) chosenOrder.value = source?.orderBy ?? []
+  if (!chosenOrder.value.every(sortAvailable)) chosenOrder.value = []
   const datesChanged = start !== priorStart || end !== priorEnd
   if (!sourceChanged && !datesChanged && text === priorText) return refresh()
   rowRequest?.abort()
@@ -543,7 +563,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
 
 <template>
   <section ref="recordsRoot" class="min-w-0 space-y-3 text-sm" data-testid="records" aria-label="Записи">
-    <div v-if="widgetSource" data-testid="widget-filters" class="flex min-w-0 flex-wrap items-center justify-between gap-x-3">
+    <div v-if="widgetSource?.query" data-testid="widget-filters" class="flex min-w-0 flex-wrap items-center justify-between gap-x-3">
       <p class="min-w-0 text-sm wrap-anywhere text-muted">Фильтры виджета «{{ widgetSource.title }}»</p>
       <UButton
         label="Сбросить фильтры" icon="i-lucide-x" color="neutral" variant="ghost"
@@ -603,7 +623,7 @@ watch([() => props.requestedRecordId, () => props.collection.id], () => { void o
     </div>
 
     <p v-else-if="hasLoaded && !rows.length" class="py-4 text-sm text-muted">
-      {{ filterActive ? 'По этому отбору записей нет.' : widgetSource ? 'По фильтрам виджета записей нет.' : emptyExample }}
+      {{ filterActive ? 'По этому отбору записей нет.' : widgetSource?.query ? 'По фильтрам виджета записей нет.' : emptyExample }}
     </p>
 
     <UTable

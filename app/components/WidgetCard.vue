@@ -81,8 +81,7 @@ const cssColors = computed(() => ({
 }))
 const source = computed(() => {
   const slot = primaryWidgetSlot(props.widget)
-  const primary = slot ? props.widget.sources[slot] : undefined
-  return primary ?? Object.values(props.widget.sources)[0]
+  return slot ? props.widget.sources[slot] : undefined
 })
 const canOpen = computed(() => props.catalog.collections.some(collection => collection.id === source.value?.collectionId))
 const startsWithTitle = computed(() => {

@@ -2,12 +2,14 @@
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { CollectionMeta, FieldMeta, SectionMeta } from '#shared/model'
 import type { Command } from '#shared/commands'
+import type { Query } from '#shared/query'
 
 const props = defineProps<{
   section: SectionMeta
   collection?: CollectionMeta
   schemaVersion?: number
   sortFields?: FieldMeta[]
+  sort?: Query['orderBy'][number]
   overviewEditing?: boolean
 }>()
 const emit = defineEmits<{
@@ -71,6 +73,14 @@ async function finishOverviewEditing() {
   focusMenu()
 }
 
+function sortOption(label: string, key: string, direction: 'asc' | 'desc'): DropdownMenuItem {
+  return {
+    type: 'checkbox', label,
+    checked: props.sort?.key === key && props.sort.direction === direction,
+    onSelect: () => emit('sort', key, direction),
+  }
+}
+
 const items = computed(() => {
   const groups: DropdownMenuItem[][] = []
   const { section, collection, sortFields } = props
@@ -86,11 +96,11 @@ const items = computed(() => {
     groups.push([{
       label: 'Сортировка',
       children: [
-        { label: 'Сначала новые', onSelect: () => emit('sort', 'createdAt', 'desc') },
-        { label: 'Сначала старые', onSelect: () => emit('sort', 'createdAt', 'asc') },
+        sortOption('Сначала новые', 'createdAt', 'desc'),
+        sortOption('Сначала старые', 'createdAt', 'asc'),
         ...sortFields.filter(field => !field.computed).flatMap(field => [
-          { label: field.name + ' ↑', onSelect: () => emit('sort', field.id, 'asc') },
-          { label: field.name + ' ↓', onSelect: () => emit('sort', field.id, 'desc') },
+          sortOption(field.name + ' ↑', field.id, 'asc'),
+          sortOption(field.name + ' ↓', field.id, 'desc'),
         ]),
       ],
     }])

@@ -1,5 +1,6 @@
 import { formatCell } from '#shared/format'
-import { widgetCell, type WidgetBlock, type WidgetCell, type WidgetCommand, type WidgetView } from '#shared/widgets'
+import type { Query } from '#shared/query'
+import { widgetCell, type WidgetBlock, type WidgetCell, type WidgetCommand, type WidgetSource, type WidgetView } from '#shared/widgets'
 
 export type ManualWidgetCommand = Extract<WidgetCommand, { op: 'pin' | 'resize' | 'move' | 'remove' }>
 
@@ -27,5 +28,32 @@ function mainSlot(block: WidgetBlock): string | undefined {
 }
 
 export function primaryWidgetSlot(widget: WidgetView) {
-  return mainSlot(widget.root) ?? blockSlots(widget.root)[0]
+  const slot = mainSlot(widget.root) ?? blockSlots(widget.root)[0]
+  return slot && widget.sources[slot] ? slot : Object.keys(widget.sources)[0]
+}
+
+export type TableSource = { title: string, query?: WidgetSource, orderBy?: Query['orderBy'], extraSelect?: Query['select'] }
+
+export function tableSource(widget: WidgetView, source: WidgetSource): TableSource | undefined {
+  const filtered = source.filters.length || source.sinceLast || source.recordIds || source.excludeMarked
+    || source.excludeMarkers || source.timeline || source.movements !== undefined
+  const result: TableSource = { title: widget.title, query: filtered ? source : undefined }
+  const slot = primaryWidgetSlot(widget)
+  const binding = slot ? widget.bindings[slot] : undefined
+  const query = binding?.kind === 'query' ? binding.query : undefined
+  // Порядок групп и агрегатов не задаёт порядок отдельных записей.
+  if (query && query.orderBy.length && !query.aggregates.length && !query.groupBy.length) {
+    const extraSelect: Query['select'] = []
+    const orderBy = query.orderBy.map(({ key, direction }, index) => {
+      const field = query.select.find(item => item.key === key)?.field
+      if (!field) return { key, direction } // createdAt или updatedAt
+      if (!field.via) return { key: field.fieldId, direction }
+      // Связанный столбец нужен для сортировки, но его нет среди столбцов самой таблицы.
+      const alias = 'via' + index
+      extraSelect.push({ key: alias, field })
+      return { key: alias, direction }
+    })
+    return { ...result, orderBy, extraSelect }
+  }
+  if (filtered) return result
 }

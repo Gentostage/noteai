@@ -79,8 +79,8 @@ test('вычисляемые поля видны в записях и обнов
   if (isMobile) {
     await button('Меню раздела').tap()
     await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
-    await expect(page.getByRole('menuitem', { name: 'Группа ↑', exact: true })).toBeVisible()
-    await expect(page.getByRole('menuitem', { name: /^(Итого|Операций) [↑↓]$/ })).toHaveCount(0)
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Группа ↑', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitemcheckbox', { name: /^(Итого|Операций) [↑↓]$/ })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
   } else {

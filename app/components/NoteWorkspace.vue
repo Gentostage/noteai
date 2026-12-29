@@ -14,6 +14,7 @@ import type { ChatView } from '~/composables/useNoteChat'
 import type { EntryArea } from '#shared/planner'
 import type { EntryDraft } from '~/composables/useEntryDrafts'
 import type { EntryTarget, MemoryPage } from '~/composables/usePlannerPages'
+import { tableSource, type TableSource } from '~/utils/widget-render'
 
 const props = defineProps<{ session: Session }>()
 const storage = useAccountStorage()
@@ -99,7 +100,7 @@ const usersOpen = computed(() => users.value && props.session.account.admin)
 const plannerRevision = ref(0)
 const taskDrafts = computed(() => entryDrafts.drafts.value.filter(d => d.area === 'planner' && !d.expiresAt))
 const transitionName = ref<string>()
-const widgetSource = shallowRef<{ title: string, query: WidgetSource }>()
+const widgetSource = shallowRef<TableSource>()
 const requestedRecordId = ref<string>()
 const sections = computed(() => {
   const model = catalog.value
@@ -544,10 +545,7 @@ function showSource(source: WidgetSource, widget: WidgetView) {
   if (!target) return
   if (target.sectionId !== sectionId.value) openArea(target.sectionId)
   selectTab(source.collectionId)
-  widgetSource.value = source.filters.length || source.sinceLast || source.recordIds || source.excludeMarked
-    || source.excludeMarkers || source.timeline || source.movements !== undefined
-    ? { title: widget.title, query: source }
-    : undefined
+  widgetSource.value = tableSource(widget, source)
   void nextTick(() => selectedTab()?.focus({ preventScroll: true }))
 }
 
@@ -704,7 +702,7 @@ const sidebarEvents = {
         <SessionControls
           v-if="section && !memory && !plannerPage" ref="sectionControls"
           :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
-          :sort-fields="!wide ? fields : undefined" :overview-editing="overviewEditing"
+          :sort-fields="!wide ? fields : undefined" :sort="records?.sort" :overview-editing="overviewEditing"
           @sort="(key, direction) => records?.changeSort(key, direction)"
           @changed="refresh" @memory="openMemory('section')" @quick-archive="pages.showOverlay('archive')"
           @configure-overview="configureOverview"

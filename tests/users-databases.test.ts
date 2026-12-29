@@ -154,6 +154,7 @@ test('обновление дважды сохраняет все прежние
   })
 }, 45_000)
 
+// При параллельной работе DROP DATABASE может ждать контрольной точки PostgreSQL дольше обычного предела теста.
 test('при перезапуске завершаются прерванные создание и удаление, файлы соседей сохраняются', async () => {
   await withAccountDatabases(async (config) => {
     const initial = await openRegistry(config)
@@ -199,7 +200,7 @@ test('при перезапуске завершаются прерванные 
     }
     finally { await restarted.close() }
   })
-})
+}, 45_000)
 
 test('ошибка миграции изолирована, перезапуск повторяет её для пострадавшей базы', async () => {
   await withAccountDatabases(async (config) => {

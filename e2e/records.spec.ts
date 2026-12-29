@@ -110,7 +110,7 @@ test('страницы чата и таблицы, ручное добавлен
     if (isMobile) {
       await page.getByRole('button', { name: 'Меню раздела', exact: true }).tap()
       await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
-      await page.getByRole('menuitem', { name: 'Страниц ' + arrow, exact: true }).tap()
+      await page.getByRole('menuitemcheckbox', { name: 'Страниц ' + arrow, exact: true }).tap()
       return
     }
     await records.getByRole('button', { name: 'Страниц', exact: true }).click()

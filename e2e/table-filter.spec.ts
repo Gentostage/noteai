@@ -137,7 +137,7 @@ test('поиск, период, итоги, страницы, полная за�
   if (isMobile) {
     await page.getByRole('button', { name: 'Меню раздела', exact: true }).tap()
     await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
-    await page.getByRole('menuitem', { name: 'Название ↑', exact: true }).tap()
+    await page.getByRole('menuitemcheckbox', { name: 'Название ↑', exact: true }).tap()
   }
   else {
     await records.getByRole('button', { name: 'Название', exact: true }).click()
