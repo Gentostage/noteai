@@ -11,6 +11,18 @@ repo_dir=$(cd -- "$ios_dir/.." && pwd -P)
 fixture="$ios_dir/UITests/Server.json"
 build_dir="$ios_dir/build"
 
+print_test_failures() {
+  xcrun xcresulttool get test-results summary --path "$1" | node --input-type=module -e '
+    import { readFileSync } from "node:fs"
+    const { testFailures = [] } = JSON.parse(readFileSync(0, "utf8"))
+    for (const failure of testFailures) {
+      const location = [failure.fileName, failure.lineNumber].filter(Boolean).join(":")
+      const test = failure.testIdentifierString || failure.testName
+      console.error([test, location, failure.failureText].filter(Boolean).join(": "))
+    }
+  '
+}
+
 export_screens() {
   local result=$1 appearance=$2 status=$3
   local attachments="$scratch/attachments-$appearance"
@@ -60,6 +72,9 @@ run_theme() {
     -parallel-testing-enabled NO -derivedDataPath "$scratch/DerivedData" \
     -resultBundlePath "$result" "$@" || status=$?
 
+  if (( status != 0 )) && [[ -d "$result" ]]; then
+    print_test_failures "$result" || printf 'NoteAI iOS: не удалось прочитать ошибки тестов из xcresult.\n' >&2
+  fi
   if ! export_screens "$result" "$appearance" "$status" && [[ "$status" == 0 ]]; then
     status=1
   fi

@@ -56,6 +56,7 @@ private struct ServerScreen: View {
             profile = ServerProfile.load()
             checkSettings()
             ready = true
+            await Self.removeUnusedStores()
         }
         .onChange(of: phase) { _, phase in
             if phase == .active { checkSettings() }
@@ -77,7 +78,23 @@ private struct ServerScreen: View {
         changing = false
         if let previous, previous != next {
             webTheme = nil
-            Task { try? await WKWebsiteDataStore.remove(forIdentifier: previous.storeID) }
+            Task { await Self.removeUnusedStores() }
+        }
+    }
+
+    @MainActor
+    private static func removeUnusedStores() async {
+        // До первого WKWebView у WebKit может ещё не быть главного RunLoop.
+        _ = WKWebsiteDataStore.default()
+        let identifiers = await WKWebsiteDataStore.allDataStoreIdentifiers
+        // Пока ждали WebKit, адрес мог измениться. Сверяемся с сохранённым профилем.
+        for id in identifiers where id != ServerProfile.load()?.storeID {
+            do {
+                try await WKWebsiteDataStore.remove(forIdentifier: id)
+            } catch {
+                // Прежний WKWebView может ещё удерживать хранилище до закрытия страницы.
+                NSLog("NoteAI: очистка старого хранилища будет повторена при следующем запуске.")
+            }
         }
     }
 
@@ -86,17 +103,17 @@ private struct ServerScreen: View {
     private func prepareUITest() async {
         let environment = ProcessInfo.processInfo.environment
         if environment["NOTEAI_UI_RESET"] == "1" {
-            if let previous = ServerProfile.load() {
-                try? await WKWebsiteDataStore.remove(forIdentifier: previous.storeID)
-            }
             UserDefaults.standard.removeObject(forKey: "server")
             UserDefaults.standard.removeObject(forKey: "changeServer")
+        }
+        if environment["NOTEAI_UI_CHANGE_SERVER"] == "1" {
+            UserDefaults.standard.set(true, forKey: "changeServer")
         }
         if environment["NOTEAI_UI_OFFLINE"] == "1", let offline = ServerOrigin("http://127.0.0.1:1") {
             _ = ServerProfile.select(offline)
         }
         if let text = environment["NOTEAI_UI_RECORD"] {
-            var intent = RecordIntent()
+            let intent = RecordIntent()
             intent.text = text
             _ = try? await intent.perform()
         }

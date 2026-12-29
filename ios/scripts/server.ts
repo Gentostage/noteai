@@ -10,6 +10,7 @@ import { modelKey } from '../../e2e/model-config'
 const bundle = '.output/server/index.mjs'
 const [configPath, executable, ...args] = process.argv.slice(2)
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+const stopTimeout = 7000
 type StopSignal = typeof signals[number]
 
 class FixtureError extends Error {}
@@ -44,23 +45,45 @@ async function waitFor<T>(work: Promise<T>, signal: AbortSignal, message: string
   finally { timer.abort() }
 }
 
-function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
-  try { return process.kill(-pid, signal) }
+function sendSignal(pid: number, signal: NodeJS.Signals | 0) {
+  try { return process.kill(pid, signal) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
     throw error
   }
 }
 
-async function stopChild({ child, closed }: Running, signal: StopSignal = 'SIGTERM') {
+async function stopTests({ child, closed }: Running, signal: StopSignal = 'SIGTERM') {
   const pid = child.pid
-  if (pid && signalGroup(pid, signal)) {
+  if (pid && sendSignal(-pid, signal)) {
     // У xcodebuild могут остаться дочерние процессы после выхода самой команды.
-    const expires = performance.now() + 7000
-    while (signalGroup(pid, 0) && performance.now() < expires) await deadline(50)
-    signalGroup(pid, 'SIGKILL')
+    const expires = performance.now() + stopTimeout
+    while (sendSignal(-pid, 0) && performance.now() < expires) await deadline(50)
+    sendSignal(-pid, 'SIGKILL')
   }
   await closed
+}
+
+async function stopServer({ child, closed }: Running) {
+  const pid = child.pid
+  if (!pid || child.exitCode !== null || child.signalCode !== null || !sendSignal(pid, 'SIGTERM')) {
+    await closed
+    return
+  }
+  // На macOS проверка группы может вернуть EPERM, пока ядро освобождает завершившийся процесс.
+  const timer = new AbortController()
+  try {
+    const result = await Promise.race([closed, deadline(stopTimeout, undefined, { signal: timer.signal })])
+    if (!result) {
+      sendSignal(pid, 'SIGKILL')
+      await closed
+      throw new FixtureError('Сервер не завершился за 7 секунд после SIGTERM.')
+    }
+    if (result.code !== 0 && result.signal !== 'SIGTERM') {
+      throw new FixtureError(`Сервер завершился с ошибкой (${result.signal ?? result.code}).`)
+    }
+  }
+  finally { timer.abort() }
 }
 
 async function checkHealth(origin: string, signal: AbortSignal) {
@@ -77,8 +100,10 @@ async function checkHealth(origin: string, signal: AbortSignal) {
 
 async function cleanup(action: () => Promise<unknown>, message: string) {
   try { await action() }
-  catch {
-    console.error(`iOS: ${message}`)
+  catch (error) {
+    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
+    const detail = error instanceof FixtureError ? error.message : code ? `Код ошибки ${code}.` : ''
+    console.error(`iOS: ${message}${detail ? ' ' + detail : ''}`)
     process.exitCode ||= 1
   }
 }
@@ -172,10 +197,10 @@ async function run(path: string, command: string, testDatabaseUrl: string) {
   finally {
     shutdown.abort()
     await cleanup(async () => {
-      if (tests) await stopChild(tests, signal)
+      if (tests) await stopTests(tests, signal)
     }, 'Не удалось остановить команду проверки.')
     await cleanup(async () => {
-      if (nitro) await stopChild(nitro)
+      if (nitro) await stopServer(nitro)
     }, 'Не удалось остановить тестовый сервер.')
     await cleanup(async () => {
       if (!database) return

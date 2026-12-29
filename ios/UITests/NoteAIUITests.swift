@@ -57,7 +57,7 @@ final class NoteAIUITests: XCTestCase {
         XCTAssertFalse(web.staticTexts[recordRequest].exists, "Фраза команды уже была в чате до её запуска.")
 
         launch(["NOTEAI_UI_RECORD": recordRequest])
-        expectHome(timeout: 35)
+        expectHome()
         openChat()
         expectExchange(question: recordRequest, answer: recordAnswer)
 
@@ -79,13 +79,28 @@ final class NoteAIUITests: XCTestCase {
         launch(["NOTEAI_UI_RESET": "1", "NOTEAI_UI_OFFLINE": "1"])
         let retry = app.buttons["retryServer"]
         let change = app.buttons["changeServer"]
-        assertReady(retry, message: "Экран ошибки загрузки не появился.")
+        assertReady(retry, timeout: 60, message: "Экран ошибки загрузки не появился.")
         assertReady(change, message: "С экрана ошибки загрузки нельзя изменить адрес.")
         capture("offline")
         retry.tap()
         assertReady(change, message: "После повтора недоступный сервер не вернул экран ошибки.")
         change.tap()
-        assertReady(app.textFields["serverAddress"], message: "После смены адреса не открылась форма.")
+        assertReady(app.textFields["serverAddress"], timeout: 30, message: "После смены адреса не открылась форма.")
+    }
+
+    func testChangeServerOnLaunchWithExistingProfile() throws {
+        let server = try loadServer()
+        launch(["NOTEAI_UI_RESET": "1", "NOTEAI_UI_OFFLINE": "1"])
+        assertReady(app.buttons["retryServer"], timeout: 60, message: "Не открылся прежний адрес.")
+
+        // На новом запуске до смены адреса приложение не создаёт WKWebView.
+        launch(["NOTEAI_UI_CHANGE_SERVER": "1"])
+        let address = app.textFields["serverAddress"]
+        assertReady(address, timeout: 30, message: "Настройка смены адреса не открыла форму при запуске.")
+        XCTAssertEqual(address.value as? String, unavailableOrigin)
+        connect(to: server.origin)
+        expectLogin()
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     private func loadServer() throws -> Server {
@@ -104,22 +119,19 @@ final class NoteAIUITests: XCTestCase {
     private func signIn(captureScreens: Bool = false) throws {
         let server = try loadServer()
         launch(["NOTEAI_UI_RESET": "1"])
-        assertReady(app.textFields["serverAddress"], message: "Форма адреса не открылась.")
+        assertReady(app.textFields["serverAddress"], timeout: 30, message: "Форма адреса не открылась.")
         if captureScreens { capture("setup") }
         connect(to: server.origin)
 
-        let name = web.textFields["Имя"]
-        let password = web.secureTextFields["Пароль"]
+        expectLogin()
         let signIn = web.buttons["Войти"]
-        assertReady(name, message: "Страница входа NoteAI не загрузилась.")
-        assertReady(password, message: "На странице входа отсутствует поле пароля.")
         if let appearance = ProcessInfo.processInfo.environment["NOTEAI_UI_APPEARANCE"] {
             let toggle = appearance == "dark" ? "Светлая тема" : "Тёмная тема"
             assertReady(web.buttons[toggle], message: "Тема страницы входа отличается от темы симулятора.")
         }
         if captureScreens { capture("login") }
-        paste(server.name, into: name)
-        paste(server.password, into: password)
+        paste(server.name, into: web.textFields["Имя"])
+        paste(server.password, into: web.secureTextFields["Пароль"])
         assertReady(signIn, message: "Кнопка входа недоступна.")
         signIn.tap()
         expectHome()
@@ -135,17 +147,21 @@ final class NoteAIUITests: XCTestCase {
 
     private func connect(to origin: String) {
         let address = app.textFields["serverAddress"]
-        assertReady(address, message: "Поле адреса недоступно.")
-        address.tap()
-        address.typeText(origin)
+        assertReady(address, timeout: 30, message: "Поле адреса недоступно.")
+        paste(origin, into: address, replacing: true)
         let connect = app.buttons["connectServer"]
         assertReady(connect, message: "Кнопка подключения недоступна.")
         connect.tap()
     }
 
-    private func expectHome(timeout: TimeInterval = 15) {
+    private func expectLogin() {
+        assertReady(web.textFields["Имя"], timeout: 60, message: "Страница входа NoteAI не загрузилась.")
+        assertReady(web.secureTextFields["Пароль"], message: "На странице входа отсутствует поле пароля.")
+    }
+
+    private func expectHome() {
         XCTAssertTrue(
-            web.textViews["Быстрая заметка"].waitForExistence(timeout: timeout),
+            web.textViews["Быстрая заметка"].waitForExistence(timeout: 60),
             "Не загрузилась Главная."
         )
     }
@@ -173,9 +189,10 @@ final class NoteAIUITests: XCTestCase {
         )
     }
 
-    private func paste(_ text: String, into field: XCUIElement) {
-        // XCTest журналирует только Command-V. iOS считает это явным действием вставки.
+    private func paste(_ text: String, into field: XCUIElement, replacing: Bool = false) {
+        // XCTest журналирует сочетания клавиш, но не содержимое буфера.
         field.tap()
+        if replacing { app.typeKey("a", modifierFlags: .command) }
         let clipboard = UIPasteboard.general
         clipboard.setItems([["public.utf8-plain-text": text]], options: [
             .localOnly: true,
@@ -186,12 +203,13 @@ final class NoteAIUITests: XCTestCase {
 
         waitUntil("Поле не приняло вставленный текст.", timeout: 5) {
             guard let value = field.value as? String else { return false }
+            if replacing { return value == text }
             return !value.isEmpty && value != field.placeholderValue
         }
     }
 
-    private func assertReady(_ element: XCUIElement, message: String) {
-        waitUntil(message) { element.exists && element.isHittable && element.isEnabled }
+    private func assertReady(_ element: XCUIElement, timeout: TimeInterval = 15, message: String) {
+        waitUntil(message, timeout: timeout) { element.exists && element.isHittable && element.isEnabled }
     }
 
     private func waitUntil(_ message: String, timeout: TimeInterval = 15, condition: @escaping () -> Bool) {

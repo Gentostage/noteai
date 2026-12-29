@@ -13,34 +13,24 @@ permissions:
 concurrency: {group: ios, cancel-in-progress: true}
 
 jobs:
+  # Один Mac на всё: свободных у GitHub мало, вторая задача может не дождаться своего.
   app:
-    name: Сборка
+    name: Сборка и проверка
     runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - &checkout
-        uses: actions/checkout@v7
-        with: {persist-credentials: false}
-      - &xcodegen
-        run: brew install --quiet xcodegen
-      - run: bash ios/scripts/build.sh
-      - uses: actions/upload-artifact@v7
-        with: {name: NoteAI-ipa, path: ios/build/NoteAI.ipa, if-no-files-found: error, retention-days: 30}
-
-  tests:
-    name: Проверка на симуляторе
-    runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       TEST_DATABASE_URL: postgresql://noteai:noteai_local@127.0.0.1:15433/noteai_test
     steps:
-      - *checkout
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: brew install --quiet xcodegen postgresql@17
+      - run: bash ios/scripts/build.sh
+      - uses: actions/upload-artifact@v7
+        with: {name: NoteAI-ipa, path: ios/build/NoteAI.ipa, if-no-files-found: error, retention-days: 30}
       - uses: actions/setup-node@v7
         with: {node-version: 24, cache: npm}
-      - *xcodegen
       - name: PostgreSQL
         run: |
-          brew install --quiet postgresql@17
           bin=$(brew --prefix postgresql@17)/bin
           echo "$bin" >> "$GITHUB_PATH"
           printf noteai_local > "$RUNNER_TEMP/pw"
