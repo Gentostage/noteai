@@ -112,7 +112,7 @@ if [[ "${1:-}" == --with-fixture ]]; then
       rm -f -- "$build_dir/screens/$appearance/$screen.png"
     done
   done
-  xcrun simctl bootstatus "$device" -b || fail 'Симулятор iPhone с iOS 26.5 не загрузился.'
+  xcrun simctl bootstatus "$device" -b || fail 'Выбранный симулятор iPhone не загрузился.'
   original_appearance=$(xcrun simctl ui "$device" appearance | tr '[:upper:]' '[:lower:]')
 
   light_status=0
@@ -135,15 +135,29 @@ for program in xcodegen xcodebuild xcrun node; do
   command -v "$program" >/dev/null || fail "Команда $program недоступна."
 done
 
+sdk=$(xcrun --sdk iphonesimulator --show-sdk-version) || fail 'Не удалось определить версию SDK симулятора iPhone.'
+[[ "$sdk" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "Неизвестный формат версии SDK симулятора: $sdk."
 device=$(xcrun simctl list devices available --json | node --input-type=module -e '
   import { readFileSync } from "node:fs"
+  const sdk = process.argv[1].split(".").map(Number)
   const { devices } = JSON.parse(readFileSync(0, "utf8"))
-  const phones = (devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"] ?? [])
-    .filter(device => device.isAvailable && device.name.startsWith("iPhone "))
-  const phone = phones.find(device => device.state === "Booted") ?? phones[0]
-  if (phone) process.stdout.write(phone.udid)
-') || fail 'Не удалось прочитать список симуляторов Xcode.'
-[[ -n "$device" ]] || fail 'Нет доступного симулятора iPhone с iOS 26.5.'
+  const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] ?? 0) - (b[2] ?? 0)
+  const runtimes = Object.keys(devices)
+    .filter(key => /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-26-\d+(-\d+)?$/.test(key))
+    .map(key => ({ key, version: key.split("-").slice(1).map(Number) }))
+    .filter(({ version }) => compare(version, sdk) <= 0)
+    .sort((a, b) => compare(b.version, a.version))
+  for (const { key, version } of runtimes) {
+    const phones = devices[key].filter(device => device.isAvailable &&
+      (device.deviceTypeIdentifier?.startsWith("com.apple.CoreSimulator.SimDeviceType.iPhone-") ?? device.name.startsWith("iPhone ")))
+    const phone = phones.find(device => device.state === "Booted") ?? phones[0]
+    if (!phone) continue
+    console.error(`NoteAI iOS: выбран ${phone.name}, iOS ${version.join(".")} (SDK ${sdk.join(".")}, ${phone.udid}).`)
+    process.stdout.write(phone.udid)
+    break
+  }
+' "$sdk") || fail 'Не удалось прочитать список симуляторов Xcode.'
+[[ -n "$device" ]] || fail "Нет доступного симулятора iPhone с iOS 26.x не новее SDK $sdk."
 
 cd -- "$repo_dir"
 if [[ ! -s .output/server/index.mjs || ! -d .output/public ]]; then
