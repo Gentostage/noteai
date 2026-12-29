@@ -1,4 +1,4 @@
-import type { NotebookTree } from '#shared/planner'
+import { entryTitle, type NotebookTree } from '#shared/planner'
 
 export type SidebarGroup = 'tables' | 'notes'
 export type SidebarEntry = NotebookTree['items'][number]
@@ -10,6 +10,10 @@ export type SidebarTreeRow = {
 }
 
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' })
+
+function titleOf(entry: SidebarEntry) {
+  return entryTitle({ title: entry.title, preview: '' })
+}
 
 export function useSidebarTree(items: () => SidebarEntry[], temporary: () => SidebarEntry | undefined) {
   const storage = useAccountStorage()
@@ -100,5 +104,5 @@ export function useSidebarTree(items: () => SidebarEntry[], temporary: () => Sid
     }
   })
 
-  return { groups, expanded, byId, children, folders, rows, path, expandTo, toggleFolder, folderHeight, canMove }
+  return { groups, expanded, byId, children, folders, rows, path, expandTo, toggleFolder, folderHeight, canMove, titleOf }
 }

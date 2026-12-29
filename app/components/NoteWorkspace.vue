@@ -1,57 +1,18 @@
 <script setup lang="ts">
 import { today } from '@internationalized/date'
-import type { AccountInfo } from '#shared/accounts'
 import type { ChatItem, ChatTransition } from '#shared/chat'
 import type { GoalView } from '#shared/goals'
-import type { HomePage as HomeSnapshot } from '#shared/home'
-import type { RestoreResult } from '#shared/restore'
 import type { DataChange, DataTarget } from '#shared/live'
-import type { Catalog, Session } from '#shared/model'
-import { calculationFields } from '#shared/record-labels'
+import type { Session } from '#shared/model'
 import type { UpcomingItem } from '#shared/upcoming'
-import type { Overview, WidgetCommand, WidgetSource, WidgetView } from '#shared/widgets'
-import type { ChatView } from '~/composables/useNoteChat'
-import type { EntryArea } from '#shared/planner'
+import type { WidgetSource, WidgetView } from '#shared/widgets'
+import type { ChatView } from '~/composables/useChatAreas'
 import type { EntryDraft } from '~/composables/useEntryDrafts'
-import type { EntryTarget, MemoryPage } from '~/composables/usePlannerPages'
-import { tableSource, type TableSource } from '~/utils/widget-render'
+import type { MemoryPage } from '~/composables/usePlannerPages'
+import { overviewTab } from '~/composables/useWorkspaceSection'
+import { tableSource } from '~/utils/widget-render'
 
 const props = defineProps<{ session: Session }>()
-const storage = useAccountStorage()
-const api = useNoteApi()
-const toast = useToast()
-const account = shallowRef<AccountInfo>()
-const accountLoading = ref(false)
-const accountError = ref('')
-const quotaWarning = computed(() => accountQuotaWarning(account.value))
-const chatBlocked = computed(() => {
-  const info = account.value
-  if (info?.key === 'none') return 'Добавьте ключ модели в профиле, чтобы писать в чат.'
-  if (info?.quotaMb && info.usedBytes >= (info.quotaMb + 50) * 1024 * 1024) return 'Освободите место, чтобы писать в чат.'
-  return ''
-})
-let accountRevision = 0
-
-function updateAccount(info: AccountInfo) {
-  accountRevision++
-  account.value = info
-  accountError.value = ''
-  if (info.timeZone !== props.session.timeZone) window.location.reload()
-}
-
-async function refreshAccount() {
-  if (accountLoading.value) return
-  const revision = accountRevision
-  accountLoading.value = true
-  try {
-    const info = await api<AccountInfo>('/account')
-    if (revision === accountRevision) updateAccount(info)
-  }
-  catch (error) {
-    if (revision === accountRevision) accountError.value = error instanceof RequestError ? error.message : 'Не удалось загрузить аккаунт.'
-  }
-  finally { accountLoading.value = false }
-}
 const chat = useTemplateRef('chat')
 const workspace = useTemplateRef('workspace')
 const pageContent = useTemplateRef('pageContent')
@@ -59,10 +20,7 @@ const sidebar = useTemplateRef('sidebar')
 const panelButton = useTemplateRef('panelButton')
 const chatButton = useTemplateRef('chatButton')
 const searchOpen = ref(false)
-const records = useTemplateRef('records')
-const addRecordButton = useTemplateRef('addRecordButton')
-const sectionBody = useTemplateRef('sectionBody')
-const sectionTabs = useTemplateRef('sectionTabs')
+const sectionView = useTemplateRef('sectionView')
 const journalOpen = ref(false)
 const journalRevision = ref(0)
 const journalOpener = shallowRef<HTMLElement>()
@@ -76,60 +34,29 @@ const noteDrafts = useNoteDrafts()
 const entryDrafts = useEntryDrafts()
 const panel = useWorkspacePanel(entryDrafts)
 const { layout, tree, groupNames } = panel
-const quickTarget = useAccountState<string | undefined>('open-quick-note')
 const plannerTab = ref('calendar')
 const plannerDay = ref(today(props.session.timeZone).toString())
 const historyOpen = ref(false)
 const historyOpener = shallowRef<HTMLElement>()
-const catalog = shallowRef<Catalog>()
-const home = shallowRef<HomeSnapshot>()
-const overviewCache = shallowRef(new Map<string, Overview>())
-const overviewError = ref(false)
-const overviewEditing = ref(false)
-const revision = ref(0)
-const failure = ref(false)
-const overviewTab = 'overview'
 const tabId = ref(overviewTab)
 const pages = usePlannerPages(tabId, plannerTab, plannerDay)
 const { sectionId, memory, entry: plannerPage, overlay, users } = pages
-const isHome = computed(() => sectionId.value === null)
-const isPlanner = computed(() => !!catalog.value?.planner && sectionId.value === catalog.value.planner.id)
-const isNotebook = computed(() => !!catalog.value?.notes && sectionId.value === catalog.value.notes.id)
+const active = useWorkspaceSection(sectionId, tabId)
+const {
+  catalog, isHome, isPlanner, isNotebook, sections, section, collection, fields, overviewEditing,
+  selectTab, configureOverview, widgetSource, requestedRecordId,
+} = active
+const { account, accountLoading, accountError, quotaWarning, chatBlocked, updateAccount, refreshAccount } =
+  useWorkspaceAccount(toRef(props, 'session'))
+const { wide, reducedMotion, size, keyboardOpen } = useWorkspaceViewport(pages)
 const profileOpen = computed(() => memory.value?.view === 'profile')
 const usersOpen = computed(() => users.value && props.session.account.admin)
 const plannerRevision = ref(0)
 const taskDrafts = computed(() => entryDrafts.drafts.value.filter(d => d.area === 'planner' && !d.expiresAt))
 const transitionName = ref<string>()
-const widgetSource = shallowRef<TableSource>()
-const requestedRecordId = ref<string>()
-const sections = computed(() => {
-  const model = catalog.value
-  if (!model) return []
-  return [...(model.planner ? [model.planner] : []), ...(model.notes ? [model.notes] : []), ...model.sections]
-})
-const section = computed(() => sections.value.find(s => s.id === sectionId.value))
 const sectionName = computed(() => section.value?.name ?? transitionName.value)
 const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Добавь дело на завтра'
   : isNotebook.value ? 'Запиши заметку «Идеи»' : 'Добавь запись за сегодня')
-const overview = computed(() => sectionId.value === null ? undefined : overviewCache.value.get(sectionId.value))
-const collections = computed(() => catalog.value?.collections.filter(c => c.sectionId === sectionId.value) ?? [])
-const tabs = computed(() => [
-  { label: 'Обзор', value: overviewTab },
-  ...collections.value.map(c => ({ label: c.name, value: c.id })),
-])
-const collection = computed(() => collections.value.find(c => c.id === tabId.value))
-const fields = computed(() => {
-  if (!catalog.value || !collection.value) return []
-  const hidden = calculationFields(catalog.value)
-  return catalog.value.fields.filter(field => field.collectionId === tabId.value && !hidden.has(field.id))
-})
-
-const desktop = window.matchMedia('(min-width: 821px)')
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
-const wide = ref(desktop.matches)
-const viewport = window.visualViewport
-const size = ref<{ height: string, top: string }>()
-const keyboardOpen = ref(false)
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes' : tableScreen.value ? 'tables' : 'other')
@@ -226,21 +153,6 @@ watch(overlay, (next, previous) => {
   })
 })
 
-function resize() {
-  wide.value = desktop.matches
-  if (wide.value && (overlay.value === 'sidebar' || overlay.value === 'chat')) pages.back()
-  // Сдвиг нужен только над клавиатурой. На краю прокрутки iOS сообщает такой же offsetTop
-  // и не всегда возвращает ноль, тогда экран остаётся смещённым.
-  const typing = !!document.activeElement?.matches('input, textarea, [contenteditable="true"]')
-  const mobileViewport = !wide.value && viewport?.scale === 1 ? viewport : undefined
-  // На iOS клавиатура уменьшает видимую область, но нижний safe area может остаться прежним.
-  keyboardOpen.value = !!(typing && mobileViewport && window.innerHeight - mobileViewport.height > 100)
-  size.value = mobileViewport
-    ? { height: mobileViewport.height + 'px', top: (typing ? mobileViewport.offsetTop : 0) + 'px' }
-    : undefined
-  if (size.value && !typing && window.scrollY) window.scrollTo(0, 0)
-}
-
 function openSearch() {
   searchOpen.value = true
 }
@@ -259,26 +171,6 @@ function shortcut(event: KeyboardEvent) {
 }
 let initialLoad: ReturnType<typeof setTimeout> | undefined
 onMounted(() => {
-  void refreshAccount()
-  if (takeRestoreNotice(props.session.generation, storage.key('restored'))) {
-    toast.add({
-      title: 'Данные восстановлены', duration: 10000,
-      actions: [{ label: 'Отменить', closeOnClick: true, onClick: async () => {
-        try {
-          afterRestore(await api<RestoreResult>('/restore/undo', { method: 'POST', body: { id: props.session.generation } }), storage.key('restored'))
-        }
-        catch (error) {
-          toast.add({ color: 'error', title: error instanceof Error ? error.message : 'Не удалось вернуть копию.' })
-        }
-      } }],
-    })
-  }
-  resize()
-  desktop.addEventListener('change', resize)
-  viewport?.addEventListener('resize', resize)
-  viewport?.addEventListener('scroll', resize)
-  window.addEventListener('focusin', resize)
-  window.addEventListener('focusout', resize)
   window.addEventListener('keydown', shortcut)
   // Сначала подписываемся, затем читаем снимок, чтобы не потерять правку на старте.
   // Если прокси блокирует SSE, сам экран всё равно доступен.
@@ -292,89 +184,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearTimeout(initialLoad)
-  desktop.removeEventListener('change', resize)
-  viewport?.removeEventListener('resize', resize)
-  viewport?.removeEventListener('scroll', resize)
-  window.removeEventListener('focusin', resize)
-  window.removeEventListener('focusout', resize)
   window.removeEventListener('keydown', shortcut)
-  overviewRequest?.abort()
 })
-
-let request = 0
-// Переход прерывает загрузку структуры. Новый экран должен запросить её заново.
-let catalogStale = false
-let overviewRequest: AbortController | undefined
-const scheduleOverview = useTimeBoundary(() => { void refreshOverview() }, 'sse')
-let overviewStale = false
-const overviewVisible = computed(() => !plannerPage.value && !memory.value && (isHome.value || tabId.value === overviewTab))
-function invalidateOverview() {
-  if (overviewVisible.value) void refreshOverview()
-  else overviewStale = true
-}
-watch(overviewVisible, visible => { if (visible && overviewStale) void refreshOverview() })
-async function refreshOverview() {
-  overviewStale = false
-  const id = sectionId.value
-  overviewRequest?.abort()
-  if (isPlanner.value || isNotebook.value) return
-  const controller = new AbortController()
-  overviewRequest = controller
-  overviewError.value = false
-  const track = chatHighlights.readOverview()
-  try {
-    if (id === null) {
-      const snapshot = await api<HomeSnapshot>('/home', { signal: controller.signal })
-      if (controller.signal.aborted || !isHome.value) return
-      track(snapshot)
-      home.value = snapshot
-      catalog.value = snapshot.catalog
-      catalogStale = false
-      failure.value = false
-      scheduleOverview(timeBoundary(snapshot))
-    }
-    else {
-      const snapshot = await api<Overview>('/overview?' + new URLSearchParams({ sectionId: id }), { signal: controller.signal })
-      if (controller.signal.aborted || sectionId.value !== id) return
-      track(snapshot)
-      overviewCache.value = new Map(overviewCache.value).set(id, snapshot)
-      scheduleOverview(timeBoundary(snapshot))
-    }
-  }
-  catch {
-    if (!controller.signal.aborted && sectionId.value === id) overviewError.value = true
-  }
-}
-
-async function refresh() {
-  const token = ++request
-  catalogStale = true
-  if (isHome.value) return refreshOverview()
-  try {
-    const model = await api<Catalog>('/catalog')
-    if (request !== token) return
-    catalog.value = model
-    catalogStale = false
-    // Обновление каталога могло быть вызвано архивацией открытого раздела.
-    if (sectionId.value !== null && !section.value) openArea(null)
-    else void refreshOverview()
-    if (tabId.value !== overviewTab && !collection.value) selectTab(overviewTab)
-    failure.value = false
-    revision.value++
-  }
-  catch {
-    if (request === token) failure.value = true
-  }
-}
-
-async function saveWidget(command: WidgetCommand) {
-  try {
-    await api('/widgets', { method: 'POST', body: { clientId: newClientId(), commands: [command] } })
-  }
-  finally {
-    await refreshOverview()
-  }
-}
 
 const reminders = useReminders(props.session.timeZone, (id) => {
   if (!catalog.value?.planner) return false
@@ -390,6 +201,8 @@ const chatHighlights = provideChatHighlights(
   () => pageKey.value === 'planner:calendar' ? `${pageKey.value}:${plannerDay.value}` : pageKey.value,
   () => wide.value || (!chatOpen.value && !chatLeaving.value && overlay.value !== 'sidebar'),
 )
+const data = useWorkspaceData(pages, active, chatHighlights, () => openArea(null))
+const { home, overviewError, revision, refresh, refreshOverview, invalidateOverview } = data
 const chatStore = useNoteChat((changes) => {
   clearTimeout(initialLoad)
   if (journalOpen.value) journalRevision.value++
@@ -448,28 +261,7 @@ watch(entryDrafts.revision, () => {
 const visibleListRevision = computed<number>(previous =>
   plannerPage.value || memory.value ? previous ?? 0 : plannerRevision.value)
 
-// Дерево и Главная загружаются параллельно. Сохраняем последний выбор
-// до появления ID встроенного раздела, если человек ещё на той же странице.
-let openAfterCatalog: (() => void) | undefined
-watch(catalog, () => {
-  openAfterCatalog?.()
-  openAfterCatalog = undefined
-}, { once: true })
-
-function openEntry(target: EntryTarget, origin?: string, replace?: boolean) {
-  if (!catalog.value) {
-    const from = window.history.state
-    openAfterCatalog = () => {
-      if (window.history.state === from) openEntry(target, origin, replace)
-    }
-    return
-  }
-  const area = target.area ?? (isNotebook.value ? 'notes' : 'planner')
-  const id = catalog.value[area]?.id
-  if (!id) return
-  const back = origin || (isHome.value ? 'Главная' : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : 'Ежедневник')
-  pages.go({ sectionId: id, entry: { key: newUuid(), back, target: { ...target, area } } }, replace)
-}
+const { openEntry, showEntryList, showQuick } = useEntryNavigation(pages, active, tree, plannerTab)
 
 function openNote(id: string) {
   searchOpen.value = false
@@ -478,21 +270,6 @@ function openNote(id: string) {
     return
   }
   openEntry({ id, area: 'notes' })
-}
-
-function showEntryList(area: EntryArea) {
-  const id = plannerPage.value?.target.id
-  if (area === 'notes' && id && !tree.value.find(item => item.id === id)?.folder) {
-    openEntry({ id, area }, undefined, true)
-    return
-  }
-  plannerTab.value = 'tasks'
-  pages.go({ sectionId: area === 'planner' ? catalog.value?.planner?.id ?? null : null }, true)
-}
-
-function showQuick(id: string) {
-  quickTarget.value = id
-  showEntryList('planner')
 }
 
 watch(plannerPage, (next, previous) => {
@@ -508,19 +285,6 @@ watch(plannerPage, (next, previous) => {
   })
 })
 
-function selectTab(value: string | number) {
-  if (typeof value !== 'string' || value === tabId.value) return
-  tabId.value = value
-  widgetSource.value = undefined
-  requestedRecordId.value = undefined
-  if (value !== overviewTab) overviewEditing.value = false
-}
-
-function configureOverview(editing: boolean) {
-  if (editing) selectTab(overviewTab)
-  overviewEditing.value = editing
-}
-
 function openArea(id: string | null, name?: string) {
   searchOpen.value = false
   transitionName.value = name
@@ -532,23 +296,8 @@ function openArea(id: string | null, name?: string) {
   pages.go({ sectionId: id })
 }
 
-watch(sectionId, () => {
-  request++
-  overviewEditing.value = false
-  widgetSource.value = undefined
-  requestedRecordId.value = undefined
-  scheduleOverview()
-  void (catalogStale ? refresh() : refreshOverview())
-}, { flush: 'sync' })
-
-function selectedTab() {
-  return sectionTabs.value?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-}
-
-watch([sectionId, tabId], () => {
-  if (sectionBody.value) sectionBody.value.scrollTop = 0
-  selectedTab()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-}, { flush: 'post' })
+watch(sectionId, data.changeSection, { flush: 'sync' })
+watch([sectionId, tabId], () => sectionView.value?.scrollToTab(), { flush: 'post' })
 
 function showSource(source: WidgetSource, widget: WidgetView) {
   const target = catalog.value?.collections.find(collection => collection.id === source.collectionId)
@@ -556,12 +305,7 @@ function showSource(source: WidgetSource, widget: WidgetView) {
   if (target.sectionId !== sectionId.value) openArea(target.sectionId)
   selectTab(source.collectionId)
   widgetSource.value = tableSource(widget, source)
-  void nextTick(() => selectedTab()?.focus({ preventScroll: true }))
-}
-
-function clearSource() {
-  widgetSource.value = undefined
-  void nextTick(() => selectedTab()?.focus({ preventScroll: true }))
+  void nextTick(() => sectionView.value?.focusTab())
 }
 
 function openUpcoming(item: Pick<UpcomingItem, 'sectionId' | 'collectionId' | 'id'>) {
@@ -712,8 +456,8 @@ const sidebarEvents = {
         <SessionControls
           v-if="section && !memory && !plannerPage" ref="sectionControls"
           :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
-          :sort-fields="!wide ? fields : undefined" :sort="records?.sort" :overview-editing="overviewEditing"
-          @sort="(key, direction) => records?.changeSort(key, direction)"
+          :sort-fields="!wide ? fields : undefined" :sort="sectionView?.records?.sort" :overview-editing="overviewEditing"
+          @sort="(key, direction) => sectionView?.records?.changeSort(key, direction)"
           @changed="refresh" @memory="openMemory('section')" @quick-archive="pages.showOverlay('archive')"
           @configure-overview="configureOverview"
         />
@@ -727,56 +471,10 @@ const sidebarEvents = {
         <UButton variant="link" class="min-h-11 px-0" @click="openMemory('profile')">Открыть профиль</UButton>
       </div>
       <div ref="pageContent" class="flex min-h-0 min-w-0 flex-1 flex-col">
-        <main
-          v-if="tableScreen" v-show="!memory" ref="sectionBody"
-          class="section-data min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" data-testid="section-data"
-        >
-          <div data-testid="section-content" class="mx-auto max-w-[1060px] pb-8">
-            <UAlert
-              v-if="failure" title="Не удалось обновить раздел" color="error" variant="soft" class="mb-4"
-              :actions="[{ label: 'Повторить', onClick: refresh }]"
-            />
-            <div v-if="catalog && section" :key="section.id" ref="sectionTabs" class="relative">
-              <UTabs
-                :model-value="tabId" :items="tabs" :unmount-on-hide="false" variant="link" size="lg"
-                :ui="{
-                  list: collection ? 'self-start max-w-[calc(100%_-_5.75rem)] overflow-x-auto gap-4 p-0 border-none'
-                    : 'overflow-x-auto gap-4 p-0 border-none',
-                  trigger: 'min-h-11 flex-none px-1 first-of-type:justify-start first-of-type:ps-0',
-                  indicator: 'bottom-0 h-0.5', label: 'max-w-60 truncate',
-                }"
-                @update:model-value="selectTab"
-              >
-                <template #content="{ item }">
-                  <SectionOverview
-                    v-if="item.value === overviewTab"
-                    :items="overview?.items" :goals="overview?.goals" :error="overviewError" :catalog="catalog!" :time-zone="session.timeZone"
-                    :section-name="section!.name" :has-collections="collections.length > 0" :editing="overviewEditing" :save="saveWidget"
-                    @retry="refreshOverview" @open="showSource" @open-goal="showGoal" @suggest="suggestOverview"
-                  />
-                  <LazyCollectionRecords
-                    v-else-if="collection && collection.id === item.value" ref="records"
-                    :collection="collection" :catalog="catalog!" :fields="fields" :revision="revision"
-                    :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
-                    :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="invalidateOverview"
-                  />
-                </template>
-              </UTabs>
-              <div v-if="collection" class="absolute end-0 top-0 flex">
-                <UButton
-                  type="button" aria-label="Поиск и период" title="Поиск и период" icon="i-lucide-search"
-                  :aria-expanded="records?.filterOpen ?? false" :aria-controls="records?.filterOpen ? records.filterId : undefined"
-                  color="neutral" :variant="records?.filterOpen || records?.filterActive ? 'soft' : 'ghost'"
-                  class="size-11 justify-center" :disabled="!records" @click="records?.toggleFilter($event)"
-                />
-                <UButton
-                  ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"
-                  color="neutral" variant="ghost" class="size-11 justify-center" :disabled="!records" @click="records?.openAdd($event)"
-                />
-              </div>
-            </div>
-          </div>
-        </main>
+        <WorkspaceSection
+          v-if="tableScreen" v-show="!memory" ref="sectionView" :active="active" :data="data" :session="session"
+          @open="showSource" @open-goal="showGoal" @suggest="suggestOverview"
+        />
         <PlannerPane
           v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage"
           v-model:tab="plannerTab" v-model:day="plannerDay" class="flex-1"
@@ -895,8 +593,6 @@ const sidebarEvents = {
   inset: 0 3px;
   background: var(--ui-primary);
 }
-.section-data { padding: 8px 18px max(16px, env(safe-area-inset-bottom)); }
-.section-data :deep([role='tablist']) { border-bottom: 1px solid var(--ui-border); }
 .chat-workspace { grid-area: 2 / 2; }
 .chat-open .chat-workspace { grid-area: 1 / 1 / -1 / -1; }
 .reminder { position: absolute; grid-row: 1 / 2; right: 20px; bottom: 12px; z-index: 22; width: 340px; }
@@ -908,7 +604,6 @@ const sidebarEvents = {
   .reminder { inset-inline: 12px; bottom: max(12px, env(safe-area-inset-bottom)); width: auto; }
 }
 @media (min-width: 821px) {
-  .section-data { padding: 14px 32px 32px; }
   .bar-aligned { padding-inline-start: 28px; }
   .chat-open { --right: clamp(288px, 30vw, 350px); }
   .chat-open .chat-workspace { grid-area: 1 / 3 / -1; border-inline-start: 1px solid var(--ui-border); }

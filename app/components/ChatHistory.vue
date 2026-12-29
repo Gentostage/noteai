@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ChatItem } from '#shared/chat'
 import { formatCell } from '#shared/format'
-import { hasChatDraft, type ChatArea, type ChatView } from '~/composables/useNoteChat'
+import { hasChatDraft, type ChatArea, type ChatView } from '~/composables/useChatAreas'
 import { RequestError } from '~/composables/useNoteApi'
 
 const props = defineProps<{

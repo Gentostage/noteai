@@ -61,7 +61,8 @@ jobs:
       - *checkout
       - *node
       - *install
-      - run: npx playwright install --with-deps chromium
+      # Скачивание иногда зависает. Две попытки по три минуты.
+      - run: timeout -k 10 180 npx playwright install --with-deps chromium || timeout -k 10 180 npx playwright install --with-deps chromium
       - run: npm run build
       - run: npx playwright test --shard=${{ matrix.part }}/6
       - uses: actions/upload-artifact@v7

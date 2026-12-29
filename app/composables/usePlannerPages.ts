@@ -1,4 +1,4 @@
-import type { EntryArea, EntryDetail } from '#shared/planner'
+import type { EntryArea, EntryDetail, NotebookTree } from '#shared/planner'
 
 export type EntryTarget = {
   area?: EntryArea, title?: string, path?: EntryDetail['path']
@@ -89,4 +89,53 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
   return { sectionId, memory, entry, users, overlay, go, showOverlay, identify, back: () => window.history.back() }
+}
+
+export function useEntryNavigation(
+  pages: ReturnType<typeof usePlannerPages>, active: ReturnType<typeof useWorkspaceSection>,
+  tree: Readonly<Ref<NotebookTree['items']>>, plannerTab: Ref<string>,
+) {
+  const { catalog, isHome, isNotebook, isPlanner } = active
+  const { entry: plannerPage } = pages
+  const quickTarget = useAccountState<string | undefined>('open-quick-note')
+
+  // Дерево и Главная загружаются параллельно. Сохраняем последний выбор
+  // до появления ID встроенного раздела, если человек ещё на той же странице.
+  let openAfterCatalog: (() => void) | undefined
+  watch(catalog, () => {
+    openAfterCatalog?.()
+    openAfterCatalog = undefined
+  }, { once: true })
+
+  function openEntry(target: EntryTarget, origin?: string, replace?: boolean) {
+    if (!catalog.value) {
+      const from = window.history.state
+      openAfterCatalog = () => {
+        if (window.history.state === from) openEntry(target, origin, replace)
+      }
+      return
+    }
+    const area = target.area ?? (isNotebook.value ? 'notes' : 'planner')
+    const id = catalog.value[area]?.id
+    if (!id) return
+    const back = origin || (isHome.value ? 'Главная' : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : 'Ежедневник')
+    pages.go({ sectionId: id, entry: { key: newUuid(), back, target: { ...target, area } } }, replace)
+  }
+
+  function showEntryList(area: EntryArea) {
+    const id = plannerPage.value?.target.id
+    if (area === 'notes' && id && !tree.value.find(item => item.id === id)?.folder) {
+      openEntry({ id, area }, undefined, true)
+      return
+    }
+    plannerTab.value = 'tasks'
+    pages.go({ sectionId: area === 'planner' ? catalog.value?.planner?.id ?? null : null }, true)
+  }
+
+  function showQuick(id: string) {
+    quickTarget.value = id
+    showEntryList('planner')
+  }
+
+  return { openEntry, showEntryList, showQuick }
 }

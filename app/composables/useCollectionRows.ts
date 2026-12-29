@@ -1,0 +1,223 @@
+import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow } from '#shared/model'
+import type { Query, TableFilter } from '#shared/query'
+import { isDateField } from '~/utils/collectionColumns'
+import type { TableSource } from '~/utils/widget-render'
+
+type Sort = Query['orderBy'][number]
+
+const pageSize = 30
+
+export function recordErrorText(error: unknown) {
+  return error instanceof Error ? error.message : 'Не удалось обработать запрос.'
+}
+
+function isRecord(row: QueryResult['rows'][number]): row is RecordRow {
+  return typeof row.id === 'string' && typeof row.version === 'number'
+}
+
+export function useCollectionRows(props: {
+  collection: CollectionMeta
+  catalog: Catalog
+  fields: FieldMeta[]
+  revision: number
+  timeZone: string
+  widgetSource?: TableSource
+}) {
+  const { read } = useChatHighlights()
+  const api = useNoteApi()
+  const search = ref('')
+  const from = ref('')
+  const to = ref('')
+  const searchText = computed(() => search.value.trim())
+  const rows = shallowRef<RecordRow[]>([])
+  const totals = shallowRef<QueryResult['totals']>()
+  const plannedIds = shallowRef(new Set<string>())
+  const hasLoaded = ref(false)
+  const hasMore = ref(false)
+  const loading = ref<'replace' | 'append'>()
+  const loadError = ref('')
+  const storedFields = computed(() => props.fields.filter(field => !field.archived && !field.computed))
+  const eventDateFieldId = computed(() => props.collection.event?.dateFieldId)
+  const defaultDateFieldId = computed(() => {
+    if (eventDateFieldId.value) return eventDateFieldId.value
+    const dates = storedFields.value.filter(isDateField)
+    return dates.length === 1 ? dates[0]!.id : undefined
+  })
+  const tableFilter = computed<TableFilter | undefined>(() => {
+    const text = searchText.value
+    const dates = eventDateFieldId.value
+      ? { ...(from.value && { from: from.value }), ...(to.value && { to: to.value }) }
+      : {}
+    if (text || dates.from || dates.to) return { ...(text && { text }), ...dates }
+    return undefined
+  })
+  const filterActive = computed(() => !!tableFilter.value)
+  const filterError = computed(() => {
+    const { from, to } = tableFilter.value ?? {}
+    if ([from, to].some(date => date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-')))) {
+      return 'Введите дату с годом от 1 до 9999.'
+    }
+    if (from && to && from > to) return 'Конец периода раньше начала.'
+    return ''
+  })
+  const chosenOrder = shallowRef<Sort[]>([])
+  const sort = computed<Sort>(() => chosenOrder.value[0] ?? { key: defaultDateFieldId.value ?? 'createdAt', direction: 'desc' })
+  const rowOrder = computed<Sort[]>(() => {
+    if (chosenOrder.value.length > 1) return chosenOrder.value
+    const first = sort.value
+    const field = storedFields.value.find(field => field.id === first.key)
+    return field && isDateField(field) ? [first, { key: 'createdAt', direction: 'desc' }] : [first]
+  })
+  const selection = computed(() => {
+    const fields = props.fields.map(field => ({ key: field.id, field: { fieldId: field.id } }))
+    const extra = props.widgetSource?.extraSelect?.filter(item => rowOrder.value.some(order => order.key === item.key))
+    return extra?.length ? [...fields, ...extra] : fields
+  })
+
+  let rowRequest: AbortController | undefined
+  let filterTimer: ReturnType<typeof setTimeout> | undefined
+  let nextOffset = 0
+  let refreshAt = Infinity
+  const scheduleRows = useTimeBoundary(refresh, 'sse')
+
+  async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
+    const append = mode === 'append'
+    if (filterError.value || (append && loading.value)) return
+    clearTimeout(filterTimer)
+    filterTimer = undefined
+    rowRequest?.abort()
+    const controller = new AbortController()
+    rowRequest = controller
+    loading.value = append ? 'append' : 'replace'
+    loadError.value = ''
+    const offset = append ? nextOffset : 0
+    const wanted = mode === 'refresh' ? Math.max(pageSize, nextOffset) : pageSize
+    const orderBy = rowOrder.value
+    const select = selection.value
+    const collectionId = props.collection.id
+    const source = props.widgetSource?.query
+    const filter = tableFilter.value
+    const track = read?.()
+    try {
+      const fetched: RecordRow[] = []
+      const fetchedPlans = new Set<string>()
+      let fetchedTotals: QueryResult['totals']
+      let deadline = append ? refreshAt : Infinity
+      while (fetched.length <= wanted) {
+        const limit = Math.min(1000, wanted + 1 - fetched.length)
+        const response = await api<QueryResult>('/query', {
+          method: 'POST', signal: controller.signal,
+          body: {
+            ...source, ...(filter && { tableFilter: filter }), collectionId, select, orderBy, offset: offset + fetched.length, limit,
+          },
+        })
+        if (controller.signal.aborted) return
+        if (!response.rows.every(isRecord)) throw new Error('Не удалось прочитать записи.')
+        fetched.push(...response.rows)
+        fetchedTotals = response.totals
+        for (const id of response.plannedIds ?? []) fetchedPlans.add(id)
+        deadline = Math.min(deadline, timeBoundary(response))
+        if (response.rows.length < limit) break
+      }
+      const page = fetched.slice(0, wanted)
+      if (track) {
+        page.forEach(track)
+        track(fetchedTotals)
+      }
+      const existing = append ? rows.value : []
+      const visiblePlans = new Set(append ? plannedIds.value : [])
+      for (const row of page) {
+        if (fetchedPlans.has(row.id)) visiblePlans.add(row.id)
+        else visiblePlans.delete(row.id)
+      }
+      rows.value = [...new Map([...existing, ...page].map(row => [row.id, row])).values()]
+      totals.value = fetchedTotals
+      plannedIds.value = visiblePlans
+      nextOffset = offset + page.length
+      hasMore.value = fetched.length > wanted
+      hasLoaded.value = true
+      refreshAt = deadline
+      scheduleRows(refreshAt)
+    }
+    catch (error) {
+      if (!controller.signal.aborted) loadError.value = recordErrorText(error)
+    }
+    finally {
+      if (!controller.signal.aborted) loading.value = undefined
+    }
+  }
+
+  function refresh() {
+    if (filterTimer === undefined) void loadRows()
+  }
+
+  function sortAvailable({ key }: Sort) {
+    if (key === 'createdAt' || key === 'updatedAt') return true
+    const linked = props.widgetSource?.extraSelect?.find(item => item.key === key)?.field
+    if (linked) return storedFields.value.some(f => f.id === linked.via) && props.catalog.fields.some(f => f.id === linked.fieldId && !f.archived)
+    return storedFields.value.some(field => field.id === key)
+  }
+
+  function changeSort(key: string, direction: Sort['direction']) {
+    if (key === sort.value.key && direction === sort.value.direction) return
+    const order = { key, direction }
+    if (!sortAvailable(order)) return
+    chosenOrder.value = [order]
+    void loadRows('first-page')
+  }
+
+  async function loadRecord(id: string, signal: AbortSignal) {
+    const result = await api<QueryResult>('/query', {
+      method: 'POST', signal,
+      body: { collectionId: props.collection.id, recordIds: [id], select: selection.value, limit: 1 },
+    })
+    if (signal.aborted) return
+    const record = result.rows.find(row => row.id === id)
+    if (!record || !isRecord(record)) throw new Error('Запись удалена или недоступна.')
+    return record
+  }
+
+  onScopeDispose(() => {
+    clearTimeout(filterTimer)
+    rowRequest?.abort()
+  })
+
+  watch([() => props.collection.id, eventDateFieldId], ([collectionId], [priorId]) => {
+    chosenOrder.value = []
+    if (collectionId !== priorId) search.value = ''
+    from.value = ''
+    to.value = ''
+  }, { flush: 'sync' })
+
+  watch([
+    () => props.collection.id, () => props.widgetSource, () => props.revision, () => props.catalog.schemaVersion, () => props.timeZone,
+    searchText, from, to, eventDateFieldId,
+  ], ([collectionId, source, , , , text, start, end], [priorId, priorSource, , , , priorText, priorStart, priorEnd]) => {
+    const sourceChanged = collectionId !== priorId || source !== priorSource
+    if (sourceChanged) chosenOrder.value = source?.orderBy ?? []
+    if (!chosenOrder.value.every(sortAvailable)) chosenOrder.value = []
+    const datesChanged = start !== priorStart || end !== priorEnd
+    if (!sourceChanged && !datesChanged && text === priorText) return refresh()
+    rowRequest?.abort()
+    clearTimeout(filterTimer)
+    filterTimer = undefined
+    rows.value = []
+    totals.value = undefined
+    plannedIds.value = new Set()
+    nextOffset = 0
+    hasMore.value = false
+    hasLoaded.value = false
+    loading.value = undefined
+    loadError.value = ''
+    refreshAt = Infinity
+    scheduleRows()
+    if (filterError.value) return
+    if (sourceChanged || datesChanged || !text) void loadRows('first-page')
+    else filterTimer = setTimeout(() => { void loadRows('first-page') }, 250)
+  }, { immediate: true })
+
+  return {
+    rows, totals, plannedIds, hasLoaded, hasMore, loading, loadError, loadRows, loadRecord, refresh,
+    search, from, to, filterActive, filterError, storedFields, eventDateFieldId, defaultDateFieldId, sort, changeSort,
+  }
+}

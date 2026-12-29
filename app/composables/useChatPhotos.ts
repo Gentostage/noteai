@@ -1,7 +1,7 @@
 import { maxFileSize, type FileInfo } from '#shared/files'
 import { FilePreparationError, hasHeifNameOrType, prepareFileForUpload } from '~/utils/heic'
 import { RequestError } from './useNoteApi'
-import type { ChatView } from './useNoteChat'
+import type { ChatView } from './useChatAreas'
 
 const maxChatPhotos = 5
 const photoTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']

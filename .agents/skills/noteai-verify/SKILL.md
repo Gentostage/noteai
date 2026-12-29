@@ -9,7 +9,7 @@ description: Проверить готовую версию NoteAI на сним
 
 ```sh
 D=.agents/skills/noteai-verify/scripts
-$D/snapshot.sh <метка>                 # снимок кода и сборка, печатает путь
+$D/snapshot.sh <метка> [коммит]        # снимок папки или коммита и сборка, печатает путь
 $D/copy.sh noteai_check_<метка> <снимок> <порт>   # копия базы, миграции, запуск
 $D/cleanup.sh noteai_check_<метка>     # остановка и удаление копии
 ```

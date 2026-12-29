@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ChatTransition, MessageItem, ProposalPart } from '#shared/chat'
 import { RequestError } from '~/composables/useNoteApi'
-import type { RuleDecision } from '~/composables/useNoteChat'
+import type { RuleDecision } from '~/composables/useChatMessages'
 
 const props = defineProps<{
   message: MessageItem

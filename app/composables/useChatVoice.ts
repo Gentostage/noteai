@@ -1,7 +1,7 @@
 import processorUrl from '~/utils/chat-audio-processor.js?url&no-inline'
 import { chatRecordingSeconds, chatSampleLimit, chatSampleRate, chatWav } from '~/utils/chatWav'
 import { RequestError } from './useNoteApi'
-import type { ChatView } from './useNoteChat'
+import type { ChatView } from './useChatAreas'
 
 export type VoiceDraft = {
   status: 'idle' | 'starting' | 'recording' | 'finishing' | 'transcribing'
