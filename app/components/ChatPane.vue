@@ -101,18 +101,6 @@ watch([() => props.state?.key, () => props.state?.loaded, () => lastReply.value?
       replyNotice.value = status === 'done' ? 'Есть ответ' : 'Ответ не получен'
     }
   })
-const context = computed(() => {
-  const details = props.state?.details
-  if (!details) return ''
-  const { tokens, unknown: unknownTokens } = details.totalTokens
-  const { cost, unknown: unknownCost } = details.totalCost
-  const totals = [
-    tokens === null ? '' : (unknownTokens ? 'от ' : '') + formatTokens(tokens),
-    cost === null ? '' : (unknownCost ? 'от ' : '') + formatUsd(cost),
-  ].filter(Boolean).join(' · ')
-  return totals ? totals + ' за чат' : ''
-})
-
 const { readScroll, toBottom, earlier } = useChatScroll(props, list, lastMessage)
 
 async function suggest(text: string) {
@@ -238,9 +226,7 @@ function startVoice() {
             >
               {{ title }}
             </h2>
-            <p v-if="context" data-testid="chat-context" class="mt-0.5 text-[12.5px] leading-5 text-muted">
-              {{ context }}
-            </p>
+            <ChatContext v-if="!collapsed && state?.details" :key="state.details.id" :chat="state.details" />
             <span data-testid="connection-status" role="status" class="text-[13px] text-muted" :class="{ 'sr-only': connected }">
               {{ connected ? 'На связи' : 'Нет связи' }}
             </span>
@@ -435,8 +421,8 @@ function startVoice() {
   mask-image: linear-gradient(transparent, black 20px);
 }
 .chat-header { padding: 10px 8px 6px 18px; }
-.chat-header button { justify-content: center; padding: 0; color: var(--ui-text-muted); }
-.chat-header button :deep(span) { width: 17px; height: 17px; }
+.chat-header > button { justify-content: center; padding: 0; color: var(--ui-text-muted); }
+.chat-header > button :deep(span) { width: 17px; height: 17px; }
 @media (max-width: 820px) {
   .chat-pane { background: transparent; }
   .chat-composer { z-index: 1; max-width: none; background: var(--ui-bg); }
@@ -454,6 +440,6 @@ function startVoice() {
   }
 }
 @media (min-width: 821px) and (pointer: fine) {
-  .chat-header button { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+  .chat-header > button { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 }
 </style>

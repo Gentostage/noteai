@@ -233,15 +233,21 @@ it('учитывает каждую диктовку черновика и ша�
     expect(items).toHaveLength(2)
     expect(items[0]!.text).toBe(input.text)
     expect(items[1]!.outcome!.usage).toMatchObject({ input: 200, output: 40, cached: 0, cost: '0.000625000' })
+    const tokens = {
+      contextTokens: 100, newTokens: { tokens: 240, unknown: false }, cachedTokens: { tokens: 0, unknown: false },
+      totalTokens: { tokens: 240, unknown: false },
+    }
     expect(details).toMatchObject({
-      totalCost: { cost: '0.000625000', unknown: false }, totalTokens: { tokens: 240, unknown: false },
+      ...tokens, totalCost: { cost: '0.000625000', unknown: false },
     })
     const after = (await spending(pool, [day], 'UTC', new Date())).days[day]!
     const { rows } = await pool.query('select $1::numeric - $2::numeric = 0.000625 as correct', [after.cost, before.cost ?? '0'])
     expect(rows[0].correct).toBe(true)
 
     await send(wave(), { ...headersFor(randomUUID()), 'X-NoteAI-Chat': user.chatId })
-    expect((await readChat(pool, user.chatId))!.totalCost).toEqual({ cost: '0.000700000', unknown: false })
+    const withDictation = await readChat(pool, user.chatId)
+    expect(withDictation?.totalCost).toEqual({ cost: '0.000700000', unknown: false })
+    expect(withDictation).toMatchObject(tokens)
     const second = await chat.send({ ...input, clientId: randomUUID() })
     await chat.idle()
     expect((await attempts(draftId)).every(r => r.messageId === user.id)).toBe(true)

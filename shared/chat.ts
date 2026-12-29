@@ -16,12 +16,16 @@ export type ProposalPart = {
   text?: string
   chatId?: string
 }
+type TokenTotal = { tokens: number | null, unknown: boolean }
 export type ChatItem = {
   id: string
   sectionId: string | null
   title: string
   updatedAt: string
-  totalTokens: { tokens: number | null, unknown: boolean }
+  contextTokens: number | null
+  newTokens: TokenTotal
+  cachedTokens: TokenTotal
+  totalTokens: TokenTotal
   totalCost: CostTotal
   longChat: boolean
 }

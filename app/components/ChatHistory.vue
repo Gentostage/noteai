@@ -168,8 +168,8 @@ function dateLabel(item: ChatItem) {
                 <span class="max-w-full truncate text-sm font-medium text-highlighted">{{ item.title }}</span>
                 <span :id="id + '-activity-' + item.id" class="text-[13px] text-muted">
                   <time :datetime="item.updatedAt">{{ dateLabel(item) }}</time>
-                  <template v-if="item.totalTokens.tokens !== null">
-                    · {{ item.totalTokens.unknown ? 'от ' : '' }}{{ formatTokens(item.totalTokens.tokens) }}
+                  <template v-if="item.contextTokens !== null">
+                    · Контекст {{ formatTokenCount(item.contextTokens) }}
                   </template>
                 </span>
               </UButton>

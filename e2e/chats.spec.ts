@@ -11,7 +11,7 @@ import {
 } from './chat-scenario'
 import { closeChat, expect, openApp, openChat, openJournal, openSection, test } from './server'
 
-type Usage = Pick<typeof modelRequests.$inferInsert, 'input' | 'output' | 'cost' | 'outcome'>
+type Usage = Pick<typeof modelRequests.$inferInsert, 'input' | 'cached' | 'output' | 'cost' | 'outcome'>
 type SeedTurn = { question: string, answer: string, requests?: Usage[], needsNewChat?: boolean }
 
 async function seedChat(pool: Pool, chat: typeof chats.$inferInsert, turns: SeedTurn[]) {
@@ -27,7 +27,7 @@ async function seedChat(pool: Pool, chat: typeof chats.$inferInsert, turns: Seed
     if (requests?.length) {
       const start = chat.updatedAt?.getTime() ?? Date.now()
       await database.insert(modelRequests).values(requests.map((usage, index) => ({
-        outcome: 'success' as const, ...usage, messageId: userId, model: 'gpt-6.1-terra', cached: 0, durationMs: 200,
+        outcome: 'success' as const, cached: 0, ...usage, messageId: userId, model: 'gpt-6.1-terra', durationMs: 200,
         startedAt: new Date(start + 200 * index),
       })))
     }
@@ -55,6 +55,77 @@ function chatControls(page: Page) {
     newChat: chat.getByRole('button', { name: 'Новый чат', exact: true }),
   }
 }
+
+test('Контекст и расход чата открываются рядом с заголовком и обновляются после ответа', async ({ app, page, isMobile }) => {
+  await seedChat(app.pool, { title: 'Подготовка к выставке', updatedAt: new Date(Date.now() - 60_000) }, [{
+    question: 'Когда начнём собирать стенды?', answer: 'Монтаж запланирован на четверг, в 11:00.',
+    requests: [
+      { input: 430_000, cached: 410_000, output: 1000, cost: '0.11' },
+      { input: 310_000, cached: 164_000, output: 500, cost: '0.10' },
+      { input: 20_000, cached: 16_000, output: 500, cost: '0.06' },
+    ],
+  }])
+  await openApp(page, app)
+  await openChat(page)
+  const { chat, title, input, say, replies } = chatControls(page)
+  const button = chat.getByRole('button', { name: /^Контекст .*за чат/ })
+  const details = page.getByRole('dialog', { name: /Контекст/ })
+  const values = details.getByRole('definition')
+  await expect(button).toHaveText('Контекст 20 тыс. · $0,27 за чат')
+  if (isMobile) {
+    // Видимая часть экрана сдвинута над клавиатурой, как в мобильном чате.
+    await input.focus()
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!
+      Object.defineProperty(viewport, 'offsetTop', { configurable: true, value: 100 })
+      Object.defineProperty(viewport, 'height', { configurable: true, value: 360 })
+      viewport.dispatchEvent(new Event('resize'))
+    })
+    await button.tap()
+    await expect.poll(() => details.evaluate((node) => {
+      const viewport = window.visualViewport!
+      const box = node.getBoundingClientRect()
+      return box.top >= viewport.offsetTop && box.bottom <= viewport.offsetTop + viewport.height
+    })).toBe(true)
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!
+      Reflect.deleteProperty(viewport, 'offsetTop')
+      Reflect.deleteProperty(viewport, 'height')
+      viewport.dispatchEvent(new Event('resize'))
+    })
+  }
+  else await button.click()
+  await expect(details.getByRole('term')).toHaveText([
+    'Контекст сейчас', 'Новых токенов за чат', 'Повторно из кеша', 'Стоимость',
+  ])
+  await expect(values).toHaveText(['20 тыс.', '172 тыс.', '590 тыс.', '$0,27'])
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(colorScheme === 'dark')
+    await expect(details).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: test.info().outputPath('context-' + colorScheme + '.png'), animations: 'disabled' })
+  }
+  await page.keyboard.press('Escape')
+  await expect(details).toBeHidden()
+  await expect(button).toBeFocused()
+  await button.press('Enter')
+  await expect(details).toBeVisible()
+  if (isMobile) await title.tap()
+  else await title.click()
+  await expect(details).toBeHidden()
+  await expect(button).toBeFocused()
+
+  await say(heldPhrase)
+  await app.draft
+  try {
+    await button.click()
+    await expect(details).toBeVisible()
+  }
+  finally { await app.completeResponse() }
+  await expect(replies.last()).toContainText(heldReply)
+  await expect(button).toHaveText('Контекст 10 тыс. · $0,28 за чат')
+  await expect(values).toHaveText(['10 тыс.', '174,5 тыс.', '598 тыс.', '$0,28'])
+})
 
 test('Главная и чаты разделов: контекст, черновики, история и переходы по ответам', async ({ app, page, isMobile }) => {
   const { refs } = await applyPlan([
@@ -107,7 +178,7 @@ test('Главная и чаты разделов: контекст, черно�
   await expect(input).toHaveAttribute('placeholder', 'Спросите или настройте…')
   await expect(replies.last()).toContainText(lastMainReply)
   await expect(replies).toHaveCount(2)
-  await expect(chatContext).toHaveText(/^103,7\s*тыс\.\s*токенов\s*·\s*\$0,14\s*за чат$/)
+  await expect(chatContext).toHaveText('Контекст 92 тыс. · $0,14 за чат')
   const lastOutcome = replies.last().getByRole('button', { name: 'Ничего не изменено', exact: true })
   await lastOutcome.click()
   await expect(replies.last().getByTestId('outcome-usage')).toHaveText(/^\$0,12\s*·/)
@@ -116,7 +187,7 @@ test('Главная и чаты разделов: контекст, черно�
   await historyButton.press('Enter')
   await expect(historyItems).toHaveCount(1)
   await expect(historyItems.first()).toContainText(mainTitle)
-  await expect(historyItems.first()).toContainText(/103,7\s*тыс\.\s*токенов/)
+  await expect(historyItems.first()).toContainText('Контекст 92 тыс.')
   await expect(history).not.toContainText(previousTitle)
   await expect(history).not.toContainText(archiveTitle)
   await page.keyboard.press('Escape')
@@ -140,7 +211,12 @@ test('Главная и чаты разделов: контекст, черно�
   await expect(input).toHaveValue('')
   await input.fill('Черновик расходов')
   await expect(replies.last()).toContainText(previousReply)
-  await expect(chatContext).toHaveText(/^от 4\s*тыс\.\s*токенов\s*·\s*от \$0,01\s*за чат$/)
+  await expect(chatContext).toHaveText('Контекст 3,1 тыс. · от $0,01 за чат')
+  await chatContext.click()
+  await expect(page.getByRole('dialog', { name: /Контекст/ }).getByRole('definition'))
+    .toHaveText(['3,1 тыс.', 'от 4 тыс.', '0', 'от $0,01'])
+  await page.keyboard.press('Escape')
+  await expect(chatContext).toBeFocused()
   await switchSection('Спорт')
   await openChat(page)
   await expect(input).toHaveValue('')
@@ -180,7 +256,7 @@ test('Главная и чаты разделов: контекст, черно�
   await expect(historyItems).toHaveCount(1)
   await expect(historyItems.first()).toContainText(previousTitle)
   await expect(historyItems.first()).toContainText('Вчера')
-  await expect(historyItems.first()).toContainText(/от 4\s*тыс\.\s*токенов/)
+  await expect(historyItems.first()).toContainText('Контекст 3,1 тыс.')
   await history.getByRole('button', { name: 'Новый чат', exact: true }).click()
   await expect(history).toBeHidden()
   await expect(replies).toHaveCount(0)

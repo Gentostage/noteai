@@ -44,6 +44,7 @@ it('создаёт чат вместе с первой фразой, не пло
     {
       title: 'Первая фраза про глину', id: a.chatId, sectionId: null,
       totalTokens: { tokens: null, unknown: true }, totalCost: { cost: null, unknown: true },
+      contextTokens: null, newTokens: { tokens: null, unknown: true }, cachedTokens: { tokens: null, unknown: true },
     },
   ])
   const other = await chat.send(input('С другой стороны'))
@@ -58,6 +59,18 @@ it('создаёт чат вместе с первой фразой, не пло
   expect((await chat.send(phrase)).id).toBe(a.id)
   expect((await chat.list({ chatId: a.chatId })).items.map(m => m.text)).toEqual(['Первая   фраза\nпро   глину', 'Принято.'])
   expect(await database.select().from(chats)).toHaveLength(2)
+})
+
+it('показывает пустой чат без токенов и неизвестного расхода', async () => {
+  connect()
+  const [empty] = await database.insert(chats).values({ title: 'Пустой чат' }).returning({ id: chats.id })
+  const listed = (await listChats(pool, {})).items.find(item => item.id === empty!.id)
+  expect(listed).toMatchObject({
+    contextTokens: null,
+    newTokens: { tokens: null, unknown: false }, cachedTokens: { tokens: null, unknown: false },
+    totalTokens: { tokens: null, unknown: false }, totalCost: { cost: null, unknown: false },
+  })
+  expect(await chat.list({ chatId: empty!.id })).toEqual({ chat: listed, items: [], nextBefore: null })
 })
 
 it('сохраняет область в журнале, исключает архивный раздел из навигации и не принимает туда сообщения', async () => {
@@ -182,32 +195,67 @@ it('суммирует токены и стоимость всех запрос�
       messageId: id, startedAt: new Date(0), model: 'gpt-6.1-terra', outcome: 'error',
       input: 300, cached: 40, output: 12, reasoning: 2, cost: '0.00000005',
     },
-    { messageId: other.id, startedAt: new Date(), model: 'gpt-6.1-terra', outcome: 'success', input: 20, output: 5, cost: '10' },
+    { messageId: other.id, startedAt: new Date(9000), model: 'gpt-6.1-terra', outcome: 'success', input: 20, output: 5, cost: '10' },
   ])
   for (let i = 0; i < 5; i++) {
     const { id } = await chat.send(input('Короткий вопрос ' + i, null, chatId))
     await chat.idle()
     await database.insert(modelRequests).values([1, 2].map(n => ({
       messageId: id, startedAt: new Date(i * 1000 + n), model: 'gpt-6.1-terra', outcome: 'success' as const,
-      input: 100_000 + i * 10 + n, output: 100, cost: n === 1 ? '0.00123456' : '0.00200001',
+      input: 100_000 + i * 10 + n, cached: 25, output: 100, cost: n === 1 ? '0.00123456' : '0.00200001',
     })))
   }
   expect(await readChat(pool, chatId)).toMatchObject({
     totalTokens: { tokens: 1_001_527, unknown: false }, totalCost: { cost: '0.01617290', unknown: false }, longChat: false,
+    contextTokens: 100_042,
+    newTokens: { tokens: 1_001_237, unknown: false }, cachedTokens: { tokens: 290, unknown: false },
   })
   const latest = await chat.send(input('Статистика неполная', null, chatId))
   await chat.idle()
   await database.insert(modelRequests).values([
-    { messageId: latest.id, model: 'Другая', startedAt: new Date(), input: 6400, outcome: 'error' },
-    { messageId: latest.id, model: 'Другая', startedAt: new Date(), output: 60, outcome: 'error' },
+    { messageId: latest.id, model: 'Другая', startedAt: new Date(6000), input: 6400, cached: 400, outcome: 'error' },
+    { messageId: latest.id, model: 'Другая', startedAt: new Date(7000), output: 60, cached: 5, outcome: 'error' },
   ])
   const { items } = await listChats(pool, {})
-  expect(items.find(item => item.id === chatId)).toMatchObject({
+  const listed = items.find(item => item.id === chatId)
+  expect(listed).toMatchObject({
     totalTokens: { tokens: 1_007_987, unknown: true }, totalCost: { cost: '0.01617290', unknown: true },
+    contextTokens: 6400,
+    newTokens: { tokens: 1_007_297, unknown: true }, cachedTokens: { tokens: 695, unknown: false },
   })
+  expect((await chat.list({ chatId, limit: 1 })).chat).toEqual(listed)
   expect(items.find(item => item.id === other.chatId)).toMatchObject({
     totalTokens: { tokens: 25, unknown: false }, totalCost: { cost: '10', unknown: false },
+    contextTokens: 20,
+    newTokens: { tokens: 5, unknown: true }, cachedTokens: { tokens: null, unknown: true },
   })
+
+  await database.insert(modelRequests).values({
+    messageId: latest.id, model: 'Другая', startedAt: new Date(8000), outcome: 'interrupted',
+  })
+  expect((await chat.list({ chatId })).chat).toEqual({
+    ...listed,
+    cachedTokens: { tokens: 695, unknown: true },
+  })
+})
+
+it('выбирает известный контекст по времени запроса, при совпадении по позиции сообщения и ID запроса', async () => {
+  connect()
+  const first = await chat.send(input('Первый вопрос'))
+  const second = await chat.send(input('Второй вопрос', null, first.chatId))
+  await chat.idle()
+  const request = { model: 'gpt-6.1-terra', startedAt: new Date(2000), outcome: 'success' as const }
+  await database.insert(modelRequests).values([
+    { ...request, id: '00000000-0000-4000-8000-000000000005', messageId: first.id, input: 1000 },
+    { ...request, id: '00000000-0000-4000-8000-000000000003', messageId: second.id, input: 700 },
+    { ...request, id: '00000000-0000-4000-8000-000000000002', messageId: second.id, input: 800 },
+  ])
+  expect((await readChat(pool, first.chatId))?.contextTokens).toBe(700)
+
+  await database.insert(modelRequests).values({
+    ...request, id: '00000000-0000-4000-8000-000000000001', messageId: first.id, startedAt: new Date(3000), input: 500,
+  })
+  expect((await readChat(pool, first.chatId))?.contextTokens).toBe(500)
 })
 
 it('предлагает новый чат по размеру одной переписки, при жёстком пределе не теряет начало и не вызывает модель', async () => {

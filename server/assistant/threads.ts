@@ -121,14 +121,29 @@ export async function updateChat(pool: Pool, input: unknown) {
 // Считаем только историю, которая исчезнет в новом чате. Каталог и инструменты останутся.
 const longHistoryTokens = 20_000
 
+type ChatUsage = Pick<ChatItem, 'contextTokens' | 'newTokens' | 'cachedTokens' | 'totalTokens' | 'totalCost'>
+
 async function readChats(pool: Pool, filter: { id?: string, sectionId?: string }, latestOnly = false) {
   const where = filter.id ? eq(chats.id, filter.id) : and(
     area(filter.sectionId), eq(chats.archived, false), sql`(${chats.sectionId} is null or not ${sections.archived})`,
   )
   const query = db(pool).select({
     id: chats.id, title: chats.title, sectionId: chats.sectionId, updatedAt: chats.updatedAt,
-    totals: sql<Pick<ChatItem, 'totalCost' | 'totalTokens'>>`(
+    // У последней попытки может не быть статистики. Для контекста берём последний
+    // известный вход, для сумм — известные части всех попыток этого чата.
+    totals: sql<ChatUsage>`(
       select json_build_object(
+        'contextTokens', (array_agg(r.input order by r.started_at desc, r.position desc, r.id desc)
+          filter (where r.input is not null))[1],
+        'newTokens', json_build_object(
+          'tokens', sum(coalesce(r.new_input, 0) + coalesce(r.output, 0))
+            filter (where r.new_input is not null or r.output is not null),
+          'unknown', count(*) filter (where r.tokens and (r.new_input is null or r.output is null)) > 0
+        ),
+        'cachedTokens', json_build_object(
+          'tokens', sum(r.cached),
+          'unknown', count(*) filter (where r.tokens and r.cached is null) > 0
+        ),
         'totalCost', json_build_object('cost', sum(r.cost)::text, 'unknown', count(r.cost) < count(*)),
         'totalTokens', json_build_object(
           'tokens', sum(coalesce(r.input, 0)::bigint + coalesce(r.output, 0))
@@ -137,11 +152,13 @@ async function readChats(pool: Pool, filter: { id?: string, sectionId?: string }
         )
       )
       from (
-        select r.cost, r.input, r.output, true as tokens
+        select r.cost, r.input, r.output, true as tokens, r.cached, r.input::bigint - r.cached as new_input,
+          r.started_at, m.position, r.id
         from app.messages m left join app.model_requests r on r.message_id = m.id
         where m.chat_id = ${chats.id} and m.role = 'user' and m.status <> 'processing'
         union all
-        select cost, null, null, false from app.transcriptions where chat_id = ${chats.id} and outcome <> 'pending'
+        select cost, null, null, false, null, null, null, null, null
+        from app.transcriptions where chat_id = ${chats.id} and outcome <> 'pending'
       ) r
     )`,
     longChat: sql<boolean>`(
