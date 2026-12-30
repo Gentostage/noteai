@@ -25,7 +25,7 @@ const endpoints = [
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
-  'POST /widgets', 'POST /goals/detail', 'POST /query', 'POST /undo', 'POST /plan', 'POST /upcoming',
+  'POST /widgets', 'POST /goals/detail', 'POST /query', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
   'POST /planner/entries', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
 ]
 
@@ -153,6 +153,15 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           const suffix = path.endsWith('calendar') ? '?from=2021-08-01&to=2021-08-05' : ''
           clean(await ok(a, path + suffix))
         }
+        const search = { query: scope }
+        const empty = { items: [], more: false }
+        expect(await ok(a, 'POST /search', search)).toEqual({ notes: empty, planner: empty, records: empty })
+        expect(await ok(b, 'POST /search', search)).toMatchObject({
+          notes: { items: [{ id: entry.id, title: scope }], more: false },
+          planner: { items: [{ title: scope }], more: false },
+          records: { items: [{ id: r, title: scope, collectionId: c }], more: false },
+        })
+        expect((await a('POST /search', { ...search, accountId: userB.id })).status).toBe(400)
         async function reject(path: string, body?: unknown, headers?: Record<string, string>) {
           const result = await a(path, body, headers)
           const payload = await result.json()

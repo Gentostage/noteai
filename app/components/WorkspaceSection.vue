@@ -83,7 +83,8 @@ defineExpose({ records, scrollToTab, focusTab })
               v-else-if="collection && collection.id === item.value" ref="records"
               :collection="collection" :catalog="catalog!" :fields="fields" :revision="revision"
               :currency="session.currency" :time-zone="session.timeZone" :widget-source="widgetSource"
-              :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @clear-source="clearSource" @changed="invalidateOverview"
+              :add-button="addRecordButton?.$el" :requested-record-id="requestedRecordId" @record-closed="requestedRecordId = undefined"
+              @clear-source="clearSource" @changed="invalidateOverview"
             />
           </template>
         </UTabs>

@@ -12,6 +12,7 @@
 | Ежедневник | [Устройство](docs/plans/planner.md), [время и границы подзаписей](docs/plans/planner-time.md) |
 | Напоминания | [Правила](docs/plans/remind.md), [Web Push](docs/plans/push.md), [устройство](docs/architecture.md#напоминания) |
 | Заметки, панель, обновления между окнами | [Заметки](docs/plans/notes.md), [страница и переходы из чата](docs/plans/notes-page.md), [панель](docs/plans/shell.md), [архитектура](docs/architecture.md#история-правок-и-обновления) |
+| Общий поиск по Ctrl+K | [План](docs/plans/search.md), [панель и переходы](docs/architecture.md#общая-панель-и-переходы), [API](docs/api.md) |
 | Вложения, фото и голос | [Вложения](docs/plans/files.md), [фото и голос](docs/plans/voice.md), [архитектура](docs/architecture.md#вложения-записей) |
 | Экспорт и восстановление | [Экспорт](docs/plans/export.md), [восстановление](docs/plans/restore.md), [формат](docs/architecture.md#экспорт-данных) |
 | Пользователи, роли, ключи, квоты | [План](docs/plans/users.md), [изоляция](docs/architecture.md#изоляция-аккаунтов) |
@@ -59,7 +60,8 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 | `server/export/` и `server/restore/` | ZIP, потоковый `noteai.json`, проверка данных, замена и возврат к копии |
 | `server/db/schema.ts` | Системные таблицы Drizzle, миграции в `drizzle/` |
 | `app/components/` | `NoteWorkspace.vue` каркас, `HomePage.vue` Главная, `WorkspaceSection.vue` вкладки, `SectionOverview.vue` обзор, `CollectionRecords.vue` отбор и итоги, `CollectionRecordList.vue` таблица и мобильные карточки, `CollectionRecordDialog.vue` окно записи |
-| `app/components/WorkspaceSidebar.vue` | `SidebarNotesTree.vue` дерево и клавиатура, `SidebarActions.vue` меню и подтверждение, `SidebarFolderPicker.vue` выбор папки, `sidebar-rows.css` общие стили, `NotebookSearch.vue` поиск |
+| `app/components/WorkspaceSidebar.vue` | `SidebarNotesTree.vue` дерево и клавиатура, `SidebarActions.vue` меню и подтверждение, `SidebarFolderPicker.vue` выбор папки, `sidebar-rows.css` общие стили |
+| `app/components/NotebookSearch.vue` | Общий поиск и переходы. `useWorkspaceSearch` догружает группы, `shared/search.ts` задаёт формат `POST /api/search`, `server/engine/search.ts` ищет в заметках, делах и записях таблиц |
 | `app/components/NotebookEditor.vue` | `NotebookOutline`, `NotebookFind`, `editor-code.ts` работают поверх CodeMirror. `NotebookVersions.vue` читает историю из `server/engine/entry-versions.ts`, сравнение выполняется в `notebook-diff.worker.ts` |
 | `app/components/` | `ChatPane.vue` чат, `ChatContext.vue` контекст и расход чата, `NotesPane.vue` память и профиль, `PlannerPane.vue` ежедневник, `QuickNotes.vue` быстрые заметки, `PlannerEditor.vue` общая карточка, `NotebookEditor.vue` CodeMirror 6, `PlannerDay.vue` расписание, `PlannerDates.vue` выбор времени |
 | `app/composables/` | `useWorkspaceViewport` размер и клавиатура, `useWorkspaceSection` выбор раздела и вкладки, `useWorkspaceData` каталог, Главная и обзоры, `useAccountSession` аккаунт и квота, `usePlannerPages` переходы, `useMemoryList` список памяти |

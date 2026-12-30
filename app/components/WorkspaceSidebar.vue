@@ -23,7 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   hide: []
-  search: []
+  search: [opener: HTMLElement]
   select: [id: string | null]
   profile: []
   createSection: []
@@ -97,7 +97,7 @@ function sectionTarget(section: SectionMeta): SectionTarget {
   <nav ref="sidebar" class="workspace-sidebar" aria-label="Разделы" data-testid="sidebar">
     <div class="sidebar-top">
       <b>NoteAI</b>
-      <button type="button" class="sidebar-icon" aria-label="Найти, Ctrl+K" aria-keyshortcuts="Control+k Meta+k" title="Найти, Ctrl+K" @click="emit('search')">
+      <button type="button" class="sidebar-icon" aria-label="Найти, Ctrl+K" aria-keyshortcuts="Control+k Meta+k" title="Найти, Ctrl+K" @click="emit('search', $event.currentTarget as HTMLElement)">
         <UIcon name="i-lucide-search" aria-hidden="true" />
       </button>
       <button type="button" class="sidebar-icon" aria-label="Скрыть панель" title="Скрыть панель" @click="emit('hide')">

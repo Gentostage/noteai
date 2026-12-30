@@ -167,7 +167,7 @@ test('Составной ввод сохраняет кириллицу, Ctrl+К
   }
   await expectSaved(page, app.origin, id, 'Цвет зелёный')
   await body.dispatchEvent('keydown', { code: 'KeyK', key: 'л', ctrlKey: true })
-  const query = page.getByRole('searchbox', { name: 'Найти или создать заметку' })
+  const query = page.getByRole('searchbox', { name: 'Поиск', exact: true })
   await expect(query).toBeFocused()
   await query.fill('зелёный')
   await expect(page.getByRole('option', { name: /Набор/ })).toBeVisible()
@@ -175,6 +175,7 @@ test('Составной ввод сохраняет кириллицу, Ctrl+К
   await expect(query).toBeFocused()
   await query.press('Escape')
   await expect(query).toBeHidden()
+  await expect(body).toBeFocused()
   await expect(body).toHaveText('Цвет зелёный')
 })
 

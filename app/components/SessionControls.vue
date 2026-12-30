@@ -192,7 +192,7 @@ async function submit() {
           <UButton variant="ghost" color="neutral" :disabled="busy" @click="close">
             Отмена
           </UButton>
-          <UButton type="submit" :loading="busy" :disabled="!selection.archive && !name.trim()">
+          <UButton type="submit" :color="selection.archive ? 'error' : 'primary'" :loading="busy" :disabled="!selection.archive && !name.trim()">
             {{ selection.archive ? 'Убрать' : 'Сохранить' }}
           </UButton>
         </div>

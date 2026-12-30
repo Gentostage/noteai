@@ -18,7 +18,7 @@ const props = defineProps<{
   requestedRecordId?: string
 }>()
 
-const emit = defineEmits<{ changed: [], clearSource: [] }>()
+const emit = defineEmits<{ changed: [], clearSource: [], recordClosed: [] }>()
 const { vChatNumber } = useChatHighlights()
 const formId = useId()
 const filterId = useId()
@@ -155,7 +155,13 @@ onScopeDispose(() => {
   openRequest?.abort()
 })
 
-watch([() => props.requestedRecordId, () => props.collection.id], () => { void openRequestedRecord() }, { immediate: true })
+watch([() => props.requestedRecordId, () => props.collection.id], ([id], [previous]) => {
+  if (!id && previous && dialog.value?.row?.id === previous) dialog.value = undefined
+  void openRequestedRecord()
+}, { immediate: true })
+watch(dialog, (open) => {
+  if (!open && props.requestedRecordId) emit('recordClosed')
+})
 </script>
 
 <template>

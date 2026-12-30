@@ -31,10 +31,12 @@ export function useWorkspaceSection(sectionId: Readonly<Ref<string | null>>, tab
     requestedRecordId.value = undefined
   }
 
+  // Вкладка меняется и через «Назад», минуя selectTab.
+  watch(tabId, clearRecordTarget, { flush: 'sync' })
+
   function selectTab(value: string | number) {
     if (typeof value !== 'string' || value === tabId.value) return
     tabId.value = value
-    clearRecordTarget()
     if (value !== overviewTab) overviewEditing.value = false
   }
 

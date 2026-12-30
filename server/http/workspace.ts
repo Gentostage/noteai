@@ -8,6 +8,7 @@ import {
   saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse } from '../engine/errors'
+import { search } from '../engine/search'
 import { readSidebar, renameSidebarGroup } from '../engine/sidebar'
 import type { ApiContext, ApiRequest } from './api'
 import { readJson } from './body'
@@ -80,6 +81,7 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     catalog: () => describeCatalog({ pool }),
     charts: () => listCharts({ pool }),
     query: async (event: H3Event) => runQuery(await readJson(event), { pool, timeZone }),
+    search: async (event: H3Event) => search(await readJson(event), { pool, timeZone }),
     goalDetail: async (event: H3Event) => readGoal(await readJson(event), { pool, timeZone }),
     upcoming: async (event: H3Event) => upcoming(await readJson(event), { pool, timeZone }),
   }

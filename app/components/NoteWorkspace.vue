@@ -19,7 +19,8 @@ const pageContent = useTemplateRef('pageContent')
 const sidebar = useTemplateRef('sidebar')
 const panelButton = useTemplateRef('panelButton')
 const chatButton = useTemplateRef('chatButton')
-const searchOpen = ref(false)
+const search = useTemplateRef('search')
+const searchOpen = computed(() => search.value?.opened)
 const sectionView = useTemplateRef('sectionView')
 const journalOpen = ref(false)
 const journalRevision = ref(0)
@@ -42,6 +43,8 @@ const historyOpener = shallowRef<HTMLElement>()
 const tabId = ref(overviewTab)
 const pages = usePlannerPages(tabId, plannerTab, plannerDay)
 const { sectionId, memory, entry: plannerPage, overlay, users } = pages
+const mobileSidebar = useTemplateRef('mobileSidebar')
+const searchPanel = computed(() => overlay.value === 'sidebar' ? mobileSidebar.value?.$el : undefined)
 const active = useWorkspaceSection(sectionId, tabId)
 const {
   catalog, isHome, isPlanner, isNotebook, sections, section, collection, fields, overviewEditing,
@@ -119,7 +122,6 @@ function togglePanel() {
 }
 
 function openMemory(view: MemoryPage['view'], id = sectionId.value) {
-  searchOpen.value = false
   pages.go({ sectionId: view === 'profile' ? null : id, memory: { view } })
   if (view === 'profile') {
     void refreshAccount()
@@ -149,6 +151,7 @@ watch(usersOpen, (next, previous) => {
   if (previous && !next && profileOpen.value) void nextTick(() => notesPane.value?.focusHeading())
 })
 watch(overlay, (next, previous) => {
+  search.value?.close()
   if (next) return
   void nextTick(() => {
     if (previous === 'sidebar') panelButton.value?.$el.focus({ preventScroll: true })
@@ -157,8 +160,8 @@ watch(overlay, (next, previous) => {
   })
 })
 
-function openSearch() {
-  searchOpen.value = true
+function openSearch(opener?: HTMLElement) {
+  search.value?.show(opener)
 }
 
 function shortcut(event: KeyboardEvent) {
@@ -175,7 +178,7 @@ function shortcut(event: KeyboardEvent) {
     return
   }
   if ((event.ctrlKey || event.metaKey) && event.code === 'KeyK'
-    && (overlay.value === 'sidebar' || !document.querySelector('[role="dialog"]'))) {
+    && (overlay.value === 'sidebar' || !document.querySelector('[role="dialog"]:not([data-state="closed"])'))) {
     event.preventDefault()
     openSearch()
   }
@@ -258,7 +261,7 @@ const chatStore = useNoteChat((changes) => {
   if (profileOpen.value) void reminders.settings.refresh()
 }, chatHighlights.changed, (target) => {
   const field = document.activeElement
-  if (!chatOpen.value || versions.value || entryEditor.value?.editing || notesPane.value?.editing
+  if (!chatOpen.value || searchOpen.value || versions.value || entryEditor.value?.editing || notesPane.value?.editing
     || document.querySelector('[role="dialog"], [role="menu"]')
     || (field?.matches('input, textarea, [contenteditable="true"]') && !field.closest('.chat-pane'))) return
   openChatTarget(target)
@@ -297,7 +300,6 @@ const visibleListRevision = computed<number>(previous =>
 const { openEntry, showEntryList, showQuick } = useEntryNavigation(pages, active, tree, plannerTab)
 
 function openNote(id: string) {
-  searchOpen.value = false
   if (plannerPage.value?.target.id === id) {
     if (versions.value && !overlay.value) pages.closeVersions()
     else if (overlay.value) pages.back()
@@ -320,7 +322,6 @@ watch(plannerPage, (next, previous) => {
 })
 
 function openArea(id: string | null, name?: string) {
-  searchOpen.value = false
   transitionName.value = name
   if (id === sectionId.value && !memory.value && !plannerPage.value && !usersOpen.value) {
     if (overlay.value) pages.back()
@@ -377,10 +378,28 @@ function afterCalculationClose() {
   calculationOpener = undefined
 }
 
+// В текущей таблице «Назад» закрывает только запись. В другой таблице
+// переход вместе с окном занимает один шаг и возвращает на исходный экран.
+const recordOverlay = computed(() => overlay.value?.startsWith('record:') ? overlay.value.slice(7) : undefined)
+watch(recordOverlay, (id) => { requestedRecordId.value = id })
+watch(requestedRecordId, (id) => {
+  if (!id && recordOverlay.value) pages.back()
+})
+
+function openTable(id: string, table: string, record?: string) {
+  if (id === sectionId.value && table === tabId.value && !memory.value && !plannerPage.value) {
+    if (record) pages.showOverlay(`record:${record}`)
+    else if (overlay.value) pages.back()
+    return
+  }
+  pages.go({ sectionId: id })
+  if (sectionId.value !== id || memory.value || plannerPage.value) return
+  selectTab(table)
+  requestedRecordId.value = record
+}
+
 function openUpcoming(item: Pick<UpcomingItem, 'sectionId' | 'collectionId' | 'id'>) {
-  openArea(item.sectionId)
-  selectTab(item.collectionId)
-  requestedRecordId.value = item.id
+  openTable(item.sectionId, item.collectionId, item.id)
 }
 
 function showGoal(goal: GoalView, opener: HTMLElement) {
@@ -491,7 +510,6 @@ function selectDraft(state: ChatView) {
 function reloadChats() { void chatStore.refreshArea(area.value) }
 
 function searchJournal() {
-  searchOpen.value = false
   if (overlay.value === 'sidebar') pages.back()
   openJournal()
 }
@@ -529,7 +547,7 @@ const sidebarEvents = {
       :ui="{ overlay: 'bg-black/35', content: 'w-[calc(100vw-52px)] max-w-[350px] bg-muted pt-[env(safe-area-inset-top)] ring-0', header: 'sr-only', body: 'p-0! min-h-0 flex-1' }"
       @update:open="!$event && overlay === 'sidebar' && pages.back()"
     >
-      <template #body><WorkspaceSidebar v-bind="sidebarProps" v-on="sidebarEvents" /></template>
+      <template #body><WorkspaceSidebar ref="mobileSidebar" v-bind="sidebarProps" v-on="sidebarEvents" /></template>
     </USlideover>
 
     <div class="workspace-page" :data-testid="plannerPage ? 'planner-editor' : undefined" :inert="!wide && chatOpen">
@@ -541,6 +559,10 @@ const sidebarEvents = {
         <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1">
           <h1 v-if="section && !memory && !plannerPage" class="page-title">{{ section.name }}</h1>
         </div>
+        <UButton
+          v-if="!wide && isHome && !memory && !usersOpen && !plannerPage" icon="i-lucide-search" variant="ghost" color="neutral"
+          aria-label="Поиск" title="Поиск" @click="openSearch($event.currentTarget as HTMLElement)"
+        />
         <UButton
           v-if="notesPage" icon="i-lucide-square-pen" variant="ghost" color="neutral" aria-label="Новая заметка"
           title="Новая заметка" @click="openEntry({ area: 'notes' })"
@@ -634,11 +656,18 @@ const sidebarEvents = {
     />
     <ReminderCard v-if="catalog && reminders.card.items.length" :card="reminders.card" class="reminder" />
     <PlannerArchive v-if="overlay === 'archive'" :revision="plannerRevision" @back="pages.back" @changed="plannerChanged" />
-    <NotebookSearch
-      v-if="searchOpen" :planner="catalog?.planner" :notes="catalog?.notes" :sections="catalog?.sections ?? []" :tree="tree" :tables-title="groupNames.tables"
-      @close="searchOpen = false" @open="openNote" @profile="openMemory('profile')" @journal="searchJournal"
-      @select="openArea" @changed="treeChanged"
-    />
+    <!-- Панель ставит aria-hidden на соседей. Обёртка остаётся в каркасе,
+         само окно переносим в область фокуса панели без этого атрибута. -->
+    <div class="contents">
+      <Teleport :to="searchPanel" :disabled="!searchPanel">
+        <NotebookSearch
+          ref="search" :catalog="catalog" :tree="tree" :tables-title="groupNames.tables"
+          :style="{ '--search-top': size?.top, '--search-height': size?.height }"
+          @open="openNote" @profile="openMemory('profile')" @journal="searchJournal"
+          @select="openArea" @table="openTable" @task="id => openEntry({ id, area: 'planner' })" @changed="treeChanged"
+        />
+      </Teleport>
+    </div>
     <ChatHistory
       v-model:open="historyOpen" :fullscreen="!wide" :time-zone="session.timeZone" :area="area"
       :opener="historyOpener" :reload="reloadChats" :save="chatStore.changeChat"

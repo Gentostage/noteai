@@ -48,9 +48,11 @@ test('Страница заметок открывается отдельно о
   await expect(chevron).toHaveAttribute('aria-expanded', String(expanded !== 'true'))
   await expect(page.getByTestId('home-page')).toBeVisible()
   if (expanded === 'true') await chevron.press('Enter')
-  await button(panel, 'Заметки').press('Enter')
+  const notesButton = button(panel, 'Заметки')
+  await expect(notesButton).toBeEnabled()
+  await notesButton.press('Enter')
   if (isMobile) await expect(panel).toBeHidden()
-  else await expect(button(panel, 'Заметки')).toHaveAttribute('aria-current', 'page')
+  else await expect(notesButton).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveURL(/\?page=notes$/)
   await expect(pinned(page).getByRole('listitem')).toHaveCount(2)
   await page.reload()
@@ -249,7 +251,9 @@ test('Ссылки из разговора на Главной открываю�
   const top = await position()
   expect(top).toBeGreaterThan(0)
   for (const [label, tab] of [['Постановки', 'Обзор'], ['Декорации', 'Декорации'], ['Площадка', null]] as const) {
-    await conversation(page).getByRole('link', { name: label }).click()
+    // Ссылки уже видны. При повторной проверке во время выезда чата
+    // Playwright может сам выровнять ссылку по верхнему краю.
+    await conversation(page).getByRole('link', { name: label }).click({ scroll: 'none' })
     if (tab) await expect(page.getByRole('tab', { name: tab, exact: true })).toHaveAttribute('aria-selected', 'true')
     else await expect(title(page)).toHaveValue(label)
     await expect(conversation(page)).toBeVisible({ visible: !isMobile })

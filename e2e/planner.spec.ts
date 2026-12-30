@@ -209,7 +209,7 @@ test('Из календаря можно назначить время, доба
   const body = taskText(page)
   await expect(body).toBeFocused()
   await page.keyboard.insertText('## Зал\n**Нижний** ряд')
-  await body.press('Control+Home')
+  await body.press('ControlOrMeta+Home')
   await body.press('Escape')
   await saved(page)
   await expect(taskText(page).locator('strong')).toHaveText('Нижний')

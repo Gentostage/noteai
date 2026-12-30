@@ -131,6 +131,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
       case 'PATCH /api/sidebar': return workspace.renameGroup(request)
       case 'GET /api/catalog': return workspace.catalog()
       case 'POST /api/query': return workspace.query(event)
+      case 'POST /api/search': return workspace.search(event)
       case 'POST /api/goals/detail': return workspace.goalDetail(event)
       case 'POST /api/upcoming': return workspace.upcoming(event)
       case 'GET /api/overview': return workspace.overview(event)

@@ -37,6 +37,15 @@ function displayLabel(field: Field, alias: typeof baseAlias, index: number, join
   }
 }
 
+export function previewFieldLabel(field: Field, index: number, joins: SQL[], targetTitle?: Field) {
+  if (field.type !== 'link') return displayLabel(field, baseAlias, index, joins)
+  if (!field.targetCollectionId || !targetTitle || targetTitle.computed || targetTitle.type === 'link') return
+
+  const linked = sql.identifier(`label_record_${index}`)
+  joins.push(sql`LEFT JOIN ${table(field.targetCollectionId)} AS ${linked}
+    ON ${linked}.id = ${baseAlias}.${column(field.id)} AND NOT ${linked}.deleted`)
+  return displayLabel(targetTitle, linked, index, joins)
+}
 
 // Подпись выбираем по всей видимой группе строк, как в таблице и виджете.
 // Идентификаторы ссылок и варианты не уходят на клиент вместо названия.
@@ -47,17 +56,12 @@ export function previewColumns(collection: EventTable, catalog: Map<string, Even
   for (const field of collection.fields.values()) {
     if (field.computed || !['text', 'link', 'choice'].includes(field.type)) continue
     const index = keys.length
-    if (field.type === 'link') {
-      const target = field.targetCollectionId && catalog.get(field.targetCollectionId)
-      if (!target || target.meta.sectionId !== collection.meta.sectionId || !target.meta.titleFieldId) continue
-      const title = target.fields.get(target.meta.titleFieldId)
-      if (!title || title.computed || title.type === 'link') continue
-      const linked = sql.identifier(`label_record_${index}`)
-      joins.push(sql`LEFT JOIN ${table(target.meta.id)} AS ${linked}
-        ON ${linked}.id = ${baseAlias}.${column(field.id)} AND NOT ${linked}.deleted`)
-      labels.push(displayLabel(title, linked, index, joins))
-    }
-    else labels.push(displayLabel(field, baseAlias, index, joins))
+    const target = field.targetCollectionId && catalog.get(field.targetCollectionId)
+    const title = target && target.meta.sectionId === collection.meta.sectionId && target.meta.titleFieldId
+      ? target.fields.get(target.meta.titleFieldId) : undefined
+    const label = previewFieldLabel(field, index, joins, title)
+    if (!label) continue
+    labels.push(label)
     keys.push(sql`${field.id}`)
   }
   return {
