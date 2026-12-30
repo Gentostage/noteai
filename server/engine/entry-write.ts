@@ -1,5 +1,5 @@
 import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
-import type { EntryArea, EntryCommand } from '../../shared/planner'
+import type { EntryArea, EntryCommand, NotebookRestoreCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
@@ -10,6 +10,7 @@ import { linkTitle, syncEntryLinks } from './entry-links'
 import { entryPeriod, reminderFor, rescheduled, shiftedPeriod, type EntryShift } from './entry-time'
 import { checkEntryTree } from './entry-tree'
 import { activeEntry, archiveUntil } from './entry-read'
+import { savedNotebookContent } from './entry-versions'
 import { EngineError } from './errors'
 import { scopeViolation, type ChatAccess } from './scope'
 
@@ -145,7 +146,7 @@ async function reposition(tx: Tx, section: string, area: EntryArea, row: Row, pa
   return { position: places[index]!, changes }
 }
 
-export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Clock, access?: ChatAccess) {
+export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookRestoreCommand], clock: Clock, access?: ChatAccess) {
   const { now, timeZone } = clock
   const at = now.toISOString()
   const builtin = await tx.select({ id: sections.id, area: sections.builtin }).from(sections).where(isNotNull(sections.builtin))
@@ -157,7 +158,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     if (!id) invalidEntry('Локальная ссылка ещё не объявлена.')
     return id
   }
-  async function run(cmd: EntryCommand) {
+  async function run(cmd: EntryCommand | NotebookRestoreCommand) {
     const before = cmd.op === 'create' ? null : await writable(tx, resolve(cmd.id), clock, access, cmd.op === 'restore')
     if (before && 'expectedVersion' in cmd) checkVersion(before, cmd.expectedVersion)
     const parentId = cmd.op === 'create' || cmd.op === 'move'
@@ -172,14 +173,23 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     access?.requireArea(area)
     if (parent && parent.area !== area) invalidEntry('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
     if (parent?.area === 'notes' && !parent.folder) invalidEntry('В «Заметках» можно положить запись только в папку. Выберите папку или корень.')
+    const section = builtin.find(row => row.area === area)?.id
+    if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
+    if ('restoreVersion' in cmd) {
+      if (access) scopeViolation()
+      if (!before || area !== 'notes' || folder) throw new EngineError('NOT_FOUND', 'Заметка не найдена или удалена.')
+      const { title, body, links } = await savedNotebookContent(tx, before.id, cmd.restoreVersion)
+      const after = await save(tx, before, { title, body }, now)
+      await syncEntryLinks(tx, before, after, at, links, undefined, true)
+      changes.push(journalRow(section, before, after))
+      return
+    }
     if (folder && (cmd.op === 'create' || cmd.op === 'update')) {
       if (cmd.links?.length || (cmd.op === 'update' && (cmd.append || cmd.replace || cmd.linkTo))) {
         invalidEntry('В папке нет текста и ссылок. Сохраните их в отдельной заметке.')
       }
       if (!(cmd.title ?? before?.title)) invalidEntry('Укажите название папки.')
     }
-    const section = builtin.find(row => row.area === area)?.id
-    if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
     if (parent?.expiresAt) invalidEntry('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)

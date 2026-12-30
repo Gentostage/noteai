@@ -61,6 +61,7 @@ const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Д�
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value)
 const notesPage = computed(() => isNotebook.value && !memory.value && !plannerPage.value)
+const versions = computed(() => plannerPage.value?.versions)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes' : tableScreen.value ? 'tables' : 'other')
 const chatOpen = computed(() => !usersOpen.value && (wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat'))
 const chatIcon = computed(() => !!memory.value || (isNotebook.value && !!plannerPage.value))
@@ -74,7 +75,7 @@ watch([wide, usersOpen], ([isWide, showingUsers]) => {
 const pageKey = computed(() => {
   if (usersOpen.value) return 'users'
   if (memory.value) return `memory:${sectionId.value}:${memory.value.view}:${memory.value.entry?.key ?? ''}`
-  if (plannerPage.value) return `entry:${plannerPage.value.key}`
+  if (plannerPage.value) return `entry:${plannerPage.value.key}${versions.value ? ':versions:' + versions.value : ''}`
   if (isHome.value) return 'home'
   if (isPlanner.value) return `planner:${plannerTab.value}`
   if (isNotebook.value) return 'notes'
@@ -162,6 +163,13 @@ function openSearch() {
 
 function shortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || searchOpen.value) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+    && (event.code === 'KeyF' || event.key.toLowerCase() === 'f') && isNotebook.value && !versions.value
+    && !overlay.value && !document.querySelector('[role="dialog"], [role="menu"]')
+    && entryEditor.value?.find()) {
+    event.preventDefault()
+    return
+  }
   if (event.key === 'Escape' && overlay.value === 'chat' && !document.querySelector('[role="dialog"]')) {
     pages.back()
     return
@@ -250,7 +258,7 @@ const chatStore = useNoteChat((changes) => {
   if (profileOpen.value) void reminders.settings.refresh()
 }, chatHighlights.changed, (target) => {
   const field = document.activeElement
-  if (!chatOpen.value || entryEditor.value?.editing || notesPane.value?.editing
+  if (!chatOpen.value || versions.value || entryEditor.value?.editing || notesPane.value?.editing
     || document.querySelector('[role="dialog"], [role="menu"]')
     || (field?.matches('input, textarea, [contenteditable="true"]') && !field.closest('.chat-pane'))) return
   openChatTarget(target)
@@ -291,7 +299,8 @@ const { openEntry, showEntryList, showQuick } = useEntryNavigation(pages, active
 function openNote(id: string) {
   searchOpen.value = false
   if (plannerPage.value?.target.id === id) {
-    if (overlay.value) pages.back()
+    if (versions.value && !overlay.value) pages.closeVersions()
+    else if (overlay.value) pages.back()
     return
   }
   openEntry({ id, area: 'notes' })
@@ -526,7 +535,7 @@ const sidebarEvents = {
     <div class="workspace-page" :data-testid="plannerPage ? 'planner-editor' : undefined" :inert="!wide && chatOpen">
       <header class="workspace-bar text-muted" :class="{ 'bar-aligned': hasPanel }">
         <UButton
-          v-if="!hasPanel" ref="panelButton" variant="ghost" color="neutral" icon="i-lucide-panel-left"
+          v-if="!hasPanel && !versions" ref="panelButton" variant="ghost" color="neutral" icon="i-lucide-panel-left"
           aria-label="Показать панель" title="Показать панель" @click="togglePanel"
         />
         <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1">
@@ -545,7 +554,7 @@ const sidebarEvents = {
           @configure-overview="configureOverview"
         />
         <UButton
-          v-if="!usersOpen && !chatOpen && chatIcon" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
+          v-if="!usersOpen && !chatOpen && chatIcon && !versions" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
           title="Чат" aria-label="Чат" @click="openChatFromIcon"
         />
       </header>
@@ -591,10 +600,18 @@ const sidebarEvents = {
           @open-calculation="showCalculation"
         />
         <PlannerEditor
-          v-else-if="plannerPage && catalog" ref="entryEditor" :key="plannerPage.key" class="flex-1" :target="plannerPage.target" :back="plannerPage.back"
+          v-else-if="plannerPage && catalog" v-show="!versions" ref="entryEditor" :key="plannerPage.key" class="flex-1"
+          :target="plannerPage.target" :back="plannerPage.back" :desktop="wide" :versions="!!versions"
           :sections="catalog.sections" :store="entryDrafts" :updates="entryUpdates" :time-zone="session.timeZone"
           @identify="pages.identify" @back="pages.back" @changed="treeChanged" @list="showEntryList"
+          @versions="pages.showVersions()" @close-versions="pages.closeVersions"
           @open="openEntry" @quick="showQuick" @memory="openMemory('section')" @archive="pages.showOverlay('archive')"
+        />
+        <LazyNotebookVersions
+          v-if="versions && plannerPage?.target.id" :id="plannerPage.target.id" :key="'versions-' + plannerPage.key" class="flex-1"
+          :title="entryEditor?.name ?? ''" :time-zone="session.timeZone" :desktop="wide"
+          :selected="versions === 'list' ? undefined : versions" :revision="plannerRevision"
+          @select="pages.showVersions" @back="pages.back" @restored="treeChanged(); pages.closeVersions()"
         />
       </div>
     </div>

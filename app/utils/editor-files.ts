@@ -1,10 +1,11 @@
 import { isolateHistory } from '@codemirror/commands'
-import { Prec, StateEffect, StateField, type Text } from '@codemirror/state'
+import { Prec, StateEffect, StateField, type EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view'
 import { createVNode, render, type AppContext } from 'vue'
 import { entryFileTokens, type EntryFile } from '#shared/entry-links'
 import { fileKey, isPicture, type FileInfo } from '#shared/files'
 import AttachmentBlock from '~/components/AttachmentBlock.vue'
+import { searchOverlaps, searchState } from './editor-find'
 
 export type FileBlock = { name: string, file?: FileInfo, loading?: boolean, progress?: number, error?: string, retryable?: boolean }
 type Controls = {
@@ -92,8 +93,9 @@ function removeBlock(view: EditorView, token: EntryFile) {
 }
 
 export function editorFiles(controls: Controls) {
-  function display(doc: Text, tokens: EntryFile[], slots: Map<string, number>, drop: number | null) {
-    const ranges = tokens.map((token) => {
+  function display(state: EditorState, tokens: EntryFile[], slots: Map<string, number>, drop: number | null) {
+    const { doc } = state
+    const ranges = tokens.filter(token => !searchOverlaps(state, token.from, token.to)).map((token) => {
       const row = doc.lineAt(token.from)
       const widget = new FileWidget(controls, token, controls.lookup(token.name))
       return Decoration.replace({
@@ -125,10 +127,11 @@ export function editorFiles(controls: Controls) {
   // У незавершённых файлов есть только позиция в документе. Любая правка,
   // в том числе из другого окна, сдвигает её тем же ChangeSet, что и курсор.
   const field = StateField.define<ReturnType<typeof display>>({
-    create: state => display(state.doc, entryFileTokens(state.doc.toString()), new Map(), null),
+    create: state => display(state, entryFileTokens(state.doc.toString()), new Map(), null),
     update(value, tr) {
       const effect = tr.effects.find(e => e.is(fileChange))
-      if (!tr.docChanged && !effect) return value
+      if (!tr.docChanged && !effect
+        && tr.startState.field(searchState, false)?.query === tr.state.field(searchState, false)?.query) return value
       const slots = new Map<string, number>()
       for (const [id, pos] of value.slots) {
         if (effect?.value.remove !== id) slots.set(id, tr.changes.mapPos(pos, 1))
@@ -137,7 +140,7 @@ export function editorFiles(controls: Controls) {
       if (add) for (const id of add.ids) slots.set(id, add.at)
       const tokens = tr.docChanged ? entryFileTokens(tr.newDoc.toString()) : value.tokens
       const drop = effect?.value.drop === undefined ? (tr.docChanged ? null : value.drop) : effect.value.drop
-      return display(tr.newDoc, tokens, slots, drop)
+      return display(tr.state, tokens, slots, drop)
     },
     provide: f => [EditorView.decorations.from(f, value => value.blocks), EditorView.atomicRanges.of(v => v.state.field(f).atomic)],
   })

@@ -1,0 +1,84 @@
+.md-body .cm-editor {
+  --md-code-keyword: #76329d;
+  --md-code-string: #166341;
+  --md-code-comment: #515e72;
+  --md-code-number: #934319;
+  --md-code-name: #174e9c;
+  --md-code-tag: #7a2c61;
+}
+
+.dark .md-body .cm-editor {
+  --md-code-keyword: #dcb2ff;
+  --md-code-string: #98d5aa;
+  --md-code-comment: #adb5c2;
+  --md-code-number: #f1b386;
+  --md-code-name: #9ac5ff;
+  --md-code-tag: #efaad8;
+}
+
+:where(.md-body .md-code-keyword) { color: var(--md-code-keyword); }
+:where(.md-body .md-code-string) { color: var(--md-code-string); }
+:where(.md-body .md-code-comment) { color: var(--md-code-comment); }
+:where(.md-body .md-code-number) { color: var(--md-code-number); }
+:where(.md-body .md-code-name) { color: var(--md-code-name); }
+:where(.md-body .md-code-tag) { color: var(--md-code-tag); }
+
+.md-body .cm-editor .cm-line.md-code-fence-space { font-size: 2px; line-height: 4px; }
+.md-body .cm-editor .cm-line.md-code-end {
+  padding-block-end: .25rem;
+  border-end-start-radius: .5rem;
+  border-end-end-radius: .5rem;
+}
+
+.md-body .md-code-controls {
+  position: relative;
+  height: 8px;
+  border-start-start-radius: .5rem;
+  border-start-end-radius: .5rem;
+  background: var(--ui-bg-elevated);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Кнопка стоит рядом с первой строкой, даже когда открывается ограда Markdown. */
+.md-body .md-code-controls + .cm-line.md-raw:not(.md-code-fence-space),
+.md-body .md-code-controls + .md-code-fence-space + .cm-line.md-raw {
+  padding-inline-end: 8.25rem;
+}
+
+/* Добавляем место под кнопку только в конце короткого блока, чтобы не раздвигать строки. */
+.md-body .md-code-controls + .md-code-end,
+.md-body .md-code-controls + .md-code-fence-space + .md-code-end { min-height: 32px; }
+
+.md-body .md-code-copy {
+  position: absolute;
+  inset: 0 .25rem auto auto;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 38px;
+  max-width: 7.9rem;
+  white-space: normal;
+  padding-inline: .5rem;
+  border-radius: .375rem;
+  color: var(--ui-text-muted);
+  font: .8125rem/1.3 var(--font-sans, system-ui, sans-serif);
+  cursor: pointer;
+}
+
+.md-body .md-code-copy::before {
+  content: '';
+  flex-shrink: 0;
+  width: 9px;
+  height: 11px;
+  margin-inline-start: 4px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: var(--ui-bg-elevated);
+  box-shadow: -3px -3px 0 -1px var(--ui-bg-elevated), -3px -3px 0 0 currentColor;
+}
+
+.md-body .md-code-copy:hover { color: var(--ui-text-highlighted); }
+.md-body .md-code-copy:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.md-body .md-code-selecting .md-code-copy { visibility: hidden; }

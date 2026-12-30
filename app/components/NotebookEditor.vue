@@ -8,9 +8,14 @@ import { bindingsIn, editorLinks, linkIndex, refreshLinks, type FollowLink } fro
 import { editorChanges } from '~/utils/editor-changes'
 import { markdownDisplay } from '~/utils/editor-markdown'
 import { fileChange } from '~/utils/editor-files'
+import { findHighlights, searchState, type NoteMatches } from '~/utils/editor-find'
+import { noteHeadings, readHeadings, type NoteHeading } from '~/utils/editor-headings'
+import { editorCode } from '~/utils/editor-code'
+import '~/assets/css/editor-code.css'
 
 const props = defineProps<{
   text: string, label: string, autofocus?: boolean, links: EntryLink[], chosen?: EntryBinding[], files?: FileInfo[], quick?: boolean
+  noteTitle?: string, desktop: boolean
 }>()
 const emit = defineEmits<{
   edit: [patch: { body: string, links: EntryBinding[] }], follow: [link: FollowLink], uploading: [value: boolean]
@@ -19,10 +24,21 @@ const api = useNoteApi()
 const root = useTemplateRef('root')
 const active = ref(false)
 const fromServer = Annotation.define<boolean>()
-let view: EditorView | undefined
-const attachments = useEditorFiles(() => view, value => emit('uploading', value))
+const instance = shallowRef<EditorView>()
+const attachments = useEditorFiles(() => instance.value, value => emit('uploading', value))
 const { viewer } = attachments
 let separator = /\r\n?|\n/.exec(props.text)?.[0] ?? '\n'
+const finder = useTemplateRef('finder')
+const matches = shallowRef<NoteMatches>()
+const headings = shallowRef<NoteHeading[]>([])
+let cancelRead: (() => void) | undefined
+
+function updateHeadings(view: EditorView) {
+  cancelRead?.()
+  cancelRead = readHeadings(view, (state) => {
+    headings.value = noteHeadings(state, state.field(linkIndex))
+  })
+}
 
 const buttons = [
   { title: 'Ссылка на запись', symbol: '[[ ]]', prefix: '[[', suffix: ']]' },
@@ -34,6 +50,7 @@ const buttons = [
 ]
 
 function apply(prefix: string, suffix?: string) {
+  const view = instance.value
   if (!view) return
   const { doc, selection } = view.state
   const { from, to } = selection.main
@@ -69,9 +86,11 @@ function continueList(view: EditorView) {
   return true
 }
 
-function startEditing() { view?.focus() }
-function finish() { view?.contentDOM.blur() }
-defineExpose({ startEditing, finish, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
+function startEditing() { instance.value?.focus() }
+function finish() { instance.value?.contentDOM.blur() }
+function find(opener: HTMLElement) { finder.value?.open(opener) }
+function closeFind() { finder.value?.close(false) }
+defineExpose({ startEditing, finish, find, closeFind, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
 
 function chosenLinks() {
   const known = new Map(props.links.map(item => [item.targetId, item]))
@@ -86,6 +105,7 @@ function state() {
         open: link => emit('follow', link),
         find: (query, signal) => api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query }), { signal }),
       }, props.chosen?.length ? chosenLinks() : props.links),
+      props.noteTitle === undefined ? [] : [searchState, findHighlights, editorCode],
       markdownDisplay, EditorView.lineWrapping, placeholder('Пишите здесь…'),
       props.quick ? [] : attachments.extension,
       EditorView.contentAttributes.of({ 'aria-label': props.label, lang: 'ru', spellcheck: 'true' }),
@@ -97,6 +117,10 @@ function state() {
       ]),
       EditorView.updateListener.of((update) => {
         if (update.focusChanged) active.value = update.view.hasFocus
+        if (props.noteTitle !== undefined) {
+          matches.value = update.state.field(searchState)
+          if (update.docChanged || update.startState.field(linkIndex) !== update.state.field(linkIndex)) updateHeadings(update.view)
+        }
         if (update.docChanged && !props.quick) attachments.changed()
         if (update.transactions.some(tr => !tr.annotation(fromServer)
           && (tr.docChanged || tr.startState.field(linkIndex) !== tr.state.field(linkIndex)))) emit('edit', {
@@ -133,11 +157,17 @@ function keepScroll(view: EditorView, changes: ChangeSet) {
 
 onMounted(() => {
   attachments.remember(props.files ?? [])
-  view = new EditorView({ parent: root.value!, state: state() })
+  const view = new EditorView({ parent: root.value!, state: state() })
+  instance.value = view
+  if (props.noteTitle !== undefined) {
+    matches.value = view.state.field(searchState)
+    updateHeadings(view)
+  }
   if (!props.quick) attachments.changed()
   if (props.autofocus) view.focus()
 })
 watch([() => props.text, () => props.links, () => props.files], ([text, links, files], [, oldLinks, oldFiles]) => {
+  const view = instance.value
   if (!view) return
   separator = /\r\n?|\n/.exec(text)?.[0] ?? separator
   const anchor = view.hasFocus ? view.state.selection.main.from : Math.floor((view.viewport.from + view.viewport.to) / 2)
@@ -152,11 +182,20 @@ watch([() => props.text, () => props.links, () => props.files], ([text, links, f
   })
   restoreScroll?.()
 })
-onBeforeUnmount(() => view?.destroy())
+onBeforeUnmount(() => {
+  cancelRead?.()
+  instance.value?.destroy()
+})
 </script>
 
 <template>
   <div ref="root" class="md-body" data-testid="notebook-editor" />
+  <template v-if="instance && noteTitle !== undefined && matches">
+    <Teleport to="#entry-outline">
+      <NotebookOutline v-if="headings.length >= 3" :view="instance" :items="headings" :desktop="desktop" />
+    </Teleport>
+    <NotebookFind ref="finder" :view="instance" :title="noteTitle" :matches="matches" />
+  </template>
   <input v-if="!quick" ref="attachmentPicker" hidden type="file" multiple @change="attachments.picked">
   <AttachmentViewer v-if="viewer" v-model:index="viewer.index" :images="viewer.images" @close="viewer = undefined" />
   <Teleport defer to="#entry-toolbar">

@@ -4,7 +4,7 @@ import type { ChatScope } from '../../shared/chat'
 import type { ChartWrite } from '../../shared/charts'
 import type { Plan } from '../../shared/commands'
 import type { DataChange } from '../../shared/live'
-import type { EntryCommand } from '../../shared/planner'
+import type { EntryCommand, NotebookRestoreCommand } from '../../shared/planner'
 import type { ruleSchema } from '../../shared/rules'
 import type { WidgetPlan } from '../../shared/widgets'
 import type { Tx } from '../db'
@@ -25,7 +25,7 @@ import { setupOverview, writeWidgets } from './widgets'
 
 export type VerifyPlan = (tx: Tx, phase: 'before' | 'after', changes: Change[]) => Promise<void>
 type EditOperation = { note: NoteWrite, editId?: string }
-  | { entries: EntryCommand[], editId?: string, windowId?: string, photoNames?: string[] }
+  | { entries: EntryCommand[] | [NotebookRestoreCommand], editId?: string, windowId?: string, photoNames?: string[] }
 export type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | EditOperation
 

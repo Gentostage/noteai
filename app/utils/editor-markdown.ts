@@ -4,6 +4,7 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemir
 import type { SyntaxNode } from '@lezer/common'
 import { entryMarkdown } from '#shared/entry-links'
 import type { EntryLink } from '#shared/planner'
+import { searchOverlaps, searchState } from './editor-find'
 import { linkAt, linkIndex } from './editor-links'
 import { linkHref } from './noteMarkdown'
 
@@ -79,7 +80,7 @@ function format(state: EditorState, focused: boolean) {
   syntaxTree(state).iterate({
     enter(part) {
       const { name, from, to } = part
-      const editing = active && active.from <= to && active.to >= from
+      const editing = (active && active.from <= to && active.to >= from) || searchOverlaps(state, from, to)
       if (name.startsWith('ATXHeading') || name.startsWith('SetextHeading')) {
         const level = name.at(-1)!
         ranges.push(Decoration.line({ attributes: { class: 'md-heading md-h' + level, role: 'heading', 'aria-level': level } }).range(doc.lineAt(from).from))
@@ -124,7 +125,7 @@ function format(state: EditorState, focused: boolean) {
           break
         case 'Image': return false
         case 'EntryLink':
-          if (!editing || state.selection.main.head <= from || state.selection.main.head >= to) {
+          if (!searchOverlaps(state, from, to) && (!editing || state.selection.main.head <= from || state.selection.main.head >= to)) {
             ranges.push(Decoration.replace({ widget: linkAt(state, from, to) }).range(from, to))
           }
           break
@@ -159,6 +160,7 @@ const preview = StateField.define<DecorationSet>({
     const next = tr.state
     const editing = next.field(focused)
     if (!tr.docChanged && editing === prev.field(focused) && syntaxTree(prev) === syntaxTree(next)
+      && prev.field(searchState, false)?.query === next.field(searchState, false)?.query
       && prev.field(linkIndex) === next.field(linkIndex) && (!editing || !tr.selection)) return value
     return format(next, editing)
   },

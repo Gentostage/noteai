@@ -6,7 +6,7 @@ import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { messageSchema, planSchema, type Message } from '../../shared/commands'
 import type { DataChange } from '../../shared/live'
 import { noteWriteSchema } from '../../shared/notes'
-import { entryCommandsSchema, type EntryResult } from '../../shared/planner'
+import { manualEntryCommandsSchema, type EntryResult } from '../../shared/planner'
 import { ruleSchema } from '../../shared/rules'
 import { widgetPlanSchema } from '../../shared/widgets'
 import { withTransaction } from '../db'
@@ -20,6 +20,7 @@ import { authorizeUndoTarget } from './undo'
 
 export { listNotes, listRules, readNote } from './rules'
 export { findEntries, readEntry, readNotebookPage, readNotebookTree } from './entry-read'
+export { readNotebookVersion, readNotebookVersions } from './entry-versions'
 export { findEntryLinks, savedEntryLinks } from './entry-links'
 export { clearExpiredEntries } from './entry-life'
 export { plannerCalendar } from './planner-calendar'
@@ -97,9 +98,12 @@ export async function changeWidgets(commands: unknown, context: ChangeContext) {
 }
 
 export async function changeEntries(input: unknown, context: ChangeContext & { editId?: string, windowId?: string, photoNames?: string[] }): Promise<EntryResult> {
-  const entries = parse(entryCommandsSchema, input)
+  const entries = parse(manualEntryCommandsSchema(input), input)
   const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
   const first = entries[0]!
+  if ('restoreVersion' in first && (editId || context.scope || context.messageId)) {
+    throw new EngineError('VALIDATION', 'Возврат версии доступен только отдельной ручной правкой.')
+  }
   if (editId && (context.scope || context.messageId || entries.length !== 1
     || (first.op !== 'create' && !(first.op === 'update' && first.expectedVersion)))) {
     throw new EngineError('VALIDATION', 'Автосохранение доступно только для одной ручной правки с версией или новой записи.')

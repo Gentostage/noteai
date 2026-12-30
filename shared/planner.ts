@@ -64,6 +64,14 @@ export type NotebookPageItem = {
   pinned: boolean
 }
 export type NotebookPage = { pinned: NotebookPageItem[], recent: NotebookPageItem[], more: boolean }
+export type NotebookVersion = { version: number, at: string, chat: boolean }
+export type NotebookVersions = { items: NotebookVersion[], more: boolean, entryVersion: number }
+export type NotebookVersionDetail = {
+  version: number
+  title: string
+  body: string
+  previous: { title: string, body: string } | null
+}
 type EntryReceipt = { id: string, version: number }
 export type EntryResult = { groupId: string, refs: Record<string, string>, entries: EntryReceipt[] }
 
@@ -118,6 +126,17 @@ const entryCommandSchema = z.discriminatedUnion('op', [
 ])
 export const entryCommandsSchema = z.array(entryCommandSchema).min(1).max(100)
 export type EntryCommand = z.infer<typeof entryCommandSchema>
+
+const notebookRestoreSchema = z.strictObject({
+  op: z.literal('update'), id: uuid, expectedVersion: z.int().positive(), restoreVersion: z.int().positive().max(2147483647),
+})
+export type NotebookRestoreCommand = z.infer<typeof notebookRestoreSchema>
+const notebookRestoreCommandsSchema = z.tuple([notebookRestoreSchema])
+
+export function manualEntryCommandsSchema(input: unknown): z.ZodType<EntryCommand[] | [NotebookRestoreCommand]> {
+  const first: unknown = Array.isArray(input) ? input[0] : undefined
+  return first && typeof first === 'object' && 'restoreVersion' in first ? notebookRestoreCommandsSchema : entryCommandsSchema
+}
 
 export type EntryExtension = {
   label: string

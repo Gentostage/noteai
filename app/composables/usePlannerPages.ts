@@ -10,7 +10,7 @@ export type MemoryPage = {
 }
 type Page = {
   sectionId: string | null
-  entry?: { key: string, back: string, target: EntryTarget }
+  entry?: { key: string, back: string, target: EntryTarget, versions?: 'list' | number }
   memory?: MemoryPage
   users?: boolean
 }
@@ -69,6 +69,16 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
     save(replace)
   }
 
+  function showVersions(selected: 'list' | number = 'list') {
+    if (!entry.value?.target.id || entry.value.target.area !== 'notes') return
+    go({ sectionId: sectionId.value, entry: { ...entry.value, versions: selected } }, false)
+  }
+
+  function closeVersions() {
+    // На телефоне выбор версии добавляет ещё один шаг после списка.
+    if (entry.value?.versions) window.history.go(entry.value.versions === 'list' ? -1 : -2)
+  }
+
   function identify(id: string, draftKey: string) {
     if (!entry.value) return
     // После первого сохранения сохраняем точку возврата в календарь или к родителю.
@@ -101,7 +111,8 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   })
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
-  return { sectionId, memory, entry, users, overlay, go, showOverlay, identify, registerNotebook, back: () => window.history.back() }
+  return { sectionId, memory, entry, users, overlay, go, showOverlay, showVersions, closeVersions, identify, registerNotebook,
+    back: () => window.history.back() }
 }
 
 export function useEntryNavigation(

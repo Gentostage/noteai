@@ -20,7 +20,8 @@ const readers = [
 ]
 const admins = ['GET /users', 'POST /users', 'POST /users/invite', 'PATCH /users']
 const endpoints = [
-  ...readers, ...admins, 'GET /events', 'POST /auth/logout', 'DELETE /account', 'PATCH /account', 'POST /account/cleanup',
+  ...readers, ...admins, 'GET /planner/versions', 'GET /planner/version', 'GET /events',
+  'POST /auth/logout', 'DELETE /account', 'PATCH /account', 'POST /account/cleanup',
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
@@ -165,9 +166,12 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         expect((await b('GET /files/' + file.id)).status).toBe(200)
         await reject('GET /notes?id=' + memory.id)
         await reject('GET /planner/entries?id=' + entry.id)
+        await reject('GET /planner/versions?id=' + entry.id)
+        await reject('GET /planner/version?id=' + entry.id + '&version=1')
         clean(await ok(a, 'GET /planner/links?sourceId=' + entry.id + '&version=1'))
         await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'delete', id: entry.id, expectedVersion: 1 }] })
         await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'pin', id: entry.id, expectedVersion: 1, pinned: true }] })
+        await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'update', id: entry.id, expectedVersion: 1, restoreVersion: 1 }] })
         await reject('POST /notes', { clientId: clientId(), note: { id: memory.id, expectedVersion: 1, remove: true } })
         await reject('POST /notes/suggestion', { messageId: replyId, decision: 'accept' })
         expect(await ok(a, 'POST /planner/reminders', { action: 'dismiss', clientIds: [reminder.clientId] })).toEqual({ changed: false })
@@ -208,7 +212,27 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         expect(modelReads.join('')).not.toContain(scope)
         expect(await ok(b, 'GET /planner/entries?id=' + entry.id)).toMatchObject({ entry: { title: scope, version: 1 }, files: [file] })
         expect(await ok(b, 'GET /planner/notes?limit=1')).toMatchObject({ pinned: [], recent: [{ id: entry.id, title: scope }], more: false })
+        expect(await ok(b, 'GET /planner/versions?id=' + entry.id)).toEqual({
+          entryVersion: 1, items: [{ version: 1, at: '2021-08-01T09:00:00.000Z', chat: false }], more: false,
+        })
+        expect(await ok(b, 'GET /planner/version?id=' + entry.id + '&version=1')).toEqual({
+          version: 1, title: scope, body: '![[' + file.name + ']]', previous: null,
+        })
+        expect((await b('GET /planner/version?id=' + entry.id + '&version=0')).status).toBe(400)
+        expect((await b('GET /planner/versions?id=' + entry.id + '&before=0')).status).toBe(400)
         expect((await b('GET /planner/notes?limit=0')).status).toBe(400)
+        const { entries: [updated] } = await ok(b, 'POST /planner/entries', {
+          clientId: clientId(), commands: [{ op: 'update', id: entry.id, expectedVersion: 1, title: 'Другой заголовок' }],
+        })
+        const restoreVersion = {
+          clientId: clientId(), commands: [{ op: 'update', id: entry.id, expectedVersion: updated.version, restoreVersion: 1 }],
+        }
+        const restoredVersion = await ok(b, 'POST /planner/entries', restoreVersion)
+        expect(restoredVersion.entries).toEqual([{ id: entry.id, version: 3 }])
+        expect(await ok(b, 'POST /planner/entries', restoreVersion)).toEqual(restoredVersion)
+        expect(await ok(b, 'GET /planner/version?id=' + entry.id + '&version=3')).toMatchObject({
+          title: scope, previous: { title: 'Другой заголовок' },
+        })
         expect((await ok(b, 'POST /query', query)).rows).toMatchObject([{ title: scope, version: 1 }])
         expect((await bPool.query("select status from app.photo_plans where id=$1", [photoId])).rows[0].status).toBe('pending')
         expect((await bPool.query('select 1 from app.proposal_deliveries')).rowCount).toBe(0)
