@@ -9,6 +9,7 @@ const props = defineProps<{
   error?: string
   retryable?: boolean
   loading?: boolean
+  readOnly?: boolean
 }>()
 const emit = defineEmits<{ open: [], remove: [], retry: [] }>()
 const attachmentUrl = useAttachmentUrl()
@@ -116,7 +117,7 @@ function closeMenuFocus(event: Event) {
           <DropdownMenuItem as-child>
             <a :href="downloadUrl" :download="name">Скачать</a>
           </DropdownMenuItem>
-          <DropdownMenuItem class="is-danger" @select="emit('remove')">Убрать</DropdownMenuItem>
+          <DropdownMenuItem v-if="!readOnly" class="is-danger" @select="emit('remove')">Убрать</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenuPortal>
     </DropdownMenuRoot>
@@ -125,7 +126,7 @@ function closeMenuFocus(event: Event) {
         Повторить
       </button>
       <button
-        type="button" class="attachment-action" :aria-label="uploading ? 'Отменить загрузку' : 'Убрать ' + name"
+        v-if="!readOnly" type="button" class="attachment-action" :aria-label="uploading ? 'Отменить загрузку' : 'Убрать ' + name"
         :title="uploading ? 'Отменить загрузку' : 'Убрать'" @click="emit('remove')"
       >
         <UIcon name="i-lucide-x" class="size-4" aria-hidden="true" />

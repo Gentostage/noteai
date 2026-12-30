@@ -1,8 +1,8 @@
 import { deflateSync } from 'node:zlib'
 import type { Page } from '@playwright/test'
 import { pngChunk, uint32 } from '../tests/image-fixtures'
-import { button, editor, entriesPath, entry, noteText as textField, openNote, openNotebook, readEntry, seedEntries, status, title, writeEntries } from './entries'
-import { type App, expect, openPanel, test } from './server'
+import { button, editNote, editor, entriesPath, entry, noteText as textField, openNote, openNotebook, readEntry, seedEntries, status, title, writeEntries } from './entries'
+import { type App, expect, openJournal, openPanel, openSection, test } from './server'
 
 async function seedNote(page: Page, app: Pick<App, 'origin' | 'password'>, title: string, body: string) {
   const { entries } = await seedEntries(page, app, [{ op: 'create', area: 'notes', title, body }])
@@ -61,10 +61,32 @@ test('Markdown отображается внутри редактора без �
   await expect(body.getByText('Служебная пометка', { exact: false })).toBeVisible()
   await expect(body.locator('img[src], img[srcset], [data-notebook-probe="raw"], [href^="javascript:" i]')).toHaveCount(0)
 
+  await expect(title(page)).not.toBeEditable()
+  await expect(body).not.toBeEditable()
+  await expect(button(editor(page), 'Добавить картинку или файл')).toHaveCount(0)
+  await title(page).press('x')
+  await body.locator('strong').click()
+  await body.press('x')
+  await body.press('Enter')
+  await body.press('ControlOrMeta+b')
+  await body.evaluate((element) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', 'Другой текст')
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    data.items.add(new File(['Лист'], 'проба.txt'))
+    element.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+  })
+  await expect(title(page)).toHaveValue(noteTitle)
+  await expect(body.locator('strong')).toHaveText('Отпечаток')
+  await body.getByRole('cell', { name: 'Бумага' }).click()
+  await expect(body.getByRole('table')).toBeVisible()
+  await expect(page.getByRole('toolbar', { name: 'Оформление' })).toHaveCount(0)
+
+  await editNote(page)
   await body.locator('strong').click()
   await expect(body).toBeFocused()
   await expect(body.getByText('**Отпечаток**', { exact: true })).toBeVisible()
-  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('ControlOrMeta+Home')
   await expect(body.locator('strong')).toHaveText('Отпечаток')
   await page.keyboard.press('Escape')
   await expect(body).not.toBeFocused()
@@ -74,6 +96,69 @@ test('Markdown отображается внутри редактора без �
   expect((await readEntry(page.request, app.origin, id)).entry).toMatchObject({ body: source, version })
   expect(writes).toEqual([])
   expect(imageRequests).toEqual([])
+})
+
+test('Галочка в просмотре сохраняется после перезагрузки и отменяется в журнале', async ({ app, page }) => {
+  const name = 'Перед показом'
+  const initial = '- [ ] Проверить свет'
+  const { id, version } = await seedNote(page, app, name, initial)
+  await openNote(page, id, name)
+  const box = textField(page).getByRole('checkbox', { name: 'Проверить свет' })
+  await box.click()
+  await expectSaved(page, app.origin, id, '- [x] Проверить свет')
+  expect((await readEntry(page.request, app.origin, id)).entry.version).toBe(version + 1)
+  await page.reload()
+  await expect(title(page)).toHaveValue(name)
+  await expect(textField(page)).not.toBeEditable()
+  await expect(box).toBeChecked()
+  await openJournal(page)
+  const step = page.getByTestId('journal-entry').first()
+  await button(step, 'Изменена 1 заметка').click()
+  await button(step, 'Отменить').click()
+  await expect(step).toContainText('Отменено')
+  expect((await readEntry(page.request, app.origin, id)).entry.body).toBe(initial)
+})
+
+test('Просмотр сохраняет правку и историю редактора, но запрещает отмену до возврата в правку', async ({ app, page, isMobile }) => {
+  const initial = 'Сверить список'
+  const name = 'Подготовка'
+  const { id } = await seedNote(page, app, name, initial)
+  await openNote(page, id, name)
+  const body = textField(page)
+  const view = button(editor(page), 'Просмотр')
+  const edit = button(editor(page), 'Редактировать')
+  if (isMobile) {
+    await edit.tap()
+    await expect(body).not.toBeFocused()
+  }
+  else {
+    await button(editor(page), 'Действия с записью').click()
+    await page.keyboard.press('ControlOrMeta+e')
+    await expect(edit).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toBeHidden()
+    await page.keyboard.press('ControlOrMeta+e')
+    await expect(body).toBeFocused()
+  }
+  await expect(body).toBeEditable()
+  await title(page).fill('Новая подготовка')
+  await body.press('ControlOrMeta+End')
+  await page.keyboard.insertText(' гостей')
+  await view.click()
+  await expect(body).not.toBeEditable()
+  await body.press('ControlOrMeta+z')
+  await expectSaved(page, app.origin, id, initial + ' гостей')
+  await editNote(page)
+  await body.press('ControlOrMeta+z')
+  await expect(body).toHaveText(initial)
+  await body.press('ControlOrMeta+Shift+KeyZ')
+  await expect(body).toHaveText(initial + ' гостей')
+  await view.click()
+  await expect(status(page)).toHaveText('Сохранено')
+  await page.reload()
+  await expect(title(page)).toHaveValue('Новая подготовка')
+  await expect(body).toHaveText(initial + ' гостей')
+  await expect(body).not.toBeEditable()
 })
 
 test('Вставка 100 000 знаков кириллицы, отмена и повтор сохраняются и переживают перезагрузку', async ({ app, page }) => {
@@ -87,9 +172,10 @@ test('Вставка 100 000 знаков кириллицы, отмена и п
   const { id } = await seedNote(page, app, noteTitle, initial)
 
   await openNote(page, id, noteTitle)
+  await editNote(page)
   const body = textField(page)
   await body.click()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await body.evaluate((element, value) => {
     const data = new DataTransfer()
     data.setData('text/plain', value)
@@ -97,17 +183,19 @@ test('Вставка 100 000 знаков кириллицы, отмена и п
   }, pasted)
   await expectSaved(page, app.origin, id, pasted)
 
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
   await expect(body).toHaveText(initial)
   await expectSaved(page, app.origin, id, initial)
-  await page.keyboard.press('Control+Shift+KeyZ')
+  await page.keyboard.press('ControlOrMeta+Shift+KeyZ')
   await expectSaved(page, app.origin, id, pasted)
 
   await page.reload()
-  await openNote(page, id, noteTitle)
+  await expect(title(page)).toHaveValue(noteTitle)
+  await expect(body).not.toBeEditable()
   await expect(body.locator('strong')).toHaveText('Начало описи')
+  await editNote(page)
   await body.locator('strong').click()
-  await page.keyboard.press('Control+End')
+  await page.keyboard.press('ControlOrMeta+End')
   await expect(body.getByText('Отчёт завершён.', { exact: true })).toBeVisible()
   expect((await readEntry(page.request, app.origin, id)).entry.body).toBe(pasted)
 })
@@ -122,8 +210,9 @@ test('Редактор восстанавливает черновик посл�
 
   const endpoint = app.origin + entriesPath
   await page.route(endpoint, route => route.abort('internetdisconnected'))
+  await editNote(page)
   await textField(page).click()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.insertText(local)
   await expect(status(page)).toContainText('Черновик остался')
   expect((await readEntry(page.request, app.origin, id)).entry).toMatchObject({ body: initial, version })
@@ -154,9 +243,10 @@ test('Редактор восстанавливает черновик посл�
 test('Составной ввод сохраняет кириллицу, Ctrl+К по физической клавише открывает поиск из текста', async ({ app, page }) => {
   const { id } = await seedNote(page, app, 'Набор', 'Цвет')
   await openNote(page, id, 'Набор')
+  await editNote(page)
   const body = textField(page)
   await body.click()
-  await page.keyboard.press('Control+End')
+  await page.keyboard.press('ControlOrMeta+End')
   const input = await page.context().newCDPSession(page)
   try {
     await input.send('Input.imeSetComposition', { text: ' зел', selectionStart: 4, selectionEnd: 4 })
@@ -187,11 +277,13 @@ test('Нижняя панель форматирует касанием и во�
   const body = textField(page)
   const toolbar = page.getByRole('toolbar', { name: 'Оформление', exact: true })
   await expect(toolbar).toBeHidden()
+  await editNote(page)
+  await expect(body).not.toBeFocused()
 
   await body.getByText(initial, { exact: true }).tap()
   await expect(body).toBeFocused()
   await expect(toolbar).toBeVisible()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await button(toolbar, 'Жирный').tap()
   await expect(body).toBeFocused()
   await expect(body).toHaveText('**Подписать пакет**', { useInnerText: true })
@@ -218,26 +310,44 @@ test('Изображение прикрепляется к заметке, со�
   ])
   const { id } = await seedNote(page, app, name, 'Вариант для печати.')
   await openNote(page, id, name)
+  await editNote(page)
+  await textField(page).press('ControlOrMeta+End')
 
-  const chooser = page.waitForEvent('filechooser')
-  await button(editor(page), 'Добавить картинку или файл').click()
-  await (await chooser).setFiles({ name: file, mimeType: 'image/png', buffer: picture })
+  const upload = Promise.withResolvers<undefined>()
+  await page.route(app.origin + '/api/files', async (route) => {
+    await upload.promise
+    await route.continue()
+  })
+  try {
+    const chooser = page.waitForEvent('filechooser')
+    await button(editor(page), 'Добавить картинку или файл').click()
+    await (await chooser).setFiles({ name: file, mimeType: 'image/png', buffer: picture })
+    await expect(button(textField(page), 'Отменить загрузку')).toBeVisible()
+    await button(editor(page), 'Просмотр').click()
+    await expect(textField(page)).not.toBeEditable()
+  }
+  finally { upload.resolve(undefined) }
   const preview = button(textField(page), 'Открыть ' + file)
   await expect(preview.getByRole('img', { name: file, exact: true })).toHaveJSProperty('naturalWidth', width)
   await expectSaved(page, app.origin, id, 'Вариант для печати.\n![[' + file + ']]\n')
 
   // Дерево уже доступно, пока Главная ещё загружает каталог.
+  await openSection(page, 'Главная')
   const home = Promise.withResolvers<undefined>()
   await page.route('**/api/home', async (route) => {
     await home.promise
     await route.continue()
   })
   try {
-    await page.reload()
+    await Promise.all([page.waitForRequest(app.origin + '/api/home'), page.reload()])
     await entry(await openNotebook(page), id).click()
   }
   finally { home.resolve(undefined) }
   await expect(title(page)).toHaveValue(name)
+  await button(textField(page), 'Меню, ' + file).click()
+  await expect(page.getByRole('menuitem', { name: 'Скачать' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Убрать' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await preview.click()
   const viewer = page.getByRole('dialog', { name: file, exact: true })
   await expect(viewer.getByRole('img', { name: file, exact: true })).toHaveJSProperty('naturalWidth', width)

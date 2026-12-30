@@ -1,5 +1,5 @@
 import type { Locator } from '@playwright/test'
-import { entriesPath, noteText as text, openNote, readEntry as read, seedEntries, status, title as heading, writeEntries as write } from './entries'
+import { editNote, entriesPath, noteText as text, openNote, readEntry as read, seedEntries, status, title as heading, writeEntries as write } from './entries'
 import { expect, test } from './server'
 
 async function selection(line: Locator) {
@@ -52,9 +52,10 @@ test('Чужие правки сохраняют каретку, выделен�
     await expect(status(page)).toHaveText('Сохранено')
   }
   await openNote(page, id)
+  await editNote(page)
   const body = text(page)
   const line = body.getByText(label, { exact: false })
-  await body.press('Control+End')
+  await body.press('ControlOrMeta+End')
   for (let i = 0; i <= fillerLines; i++) await page.keyboard.press('ArrowUp')
   await expect(line).toBeInViewport()
   await page.keyboard.press('End')
@@ -90,13 +91,13 @@ test('Чужие правки сохраняют каретку, выделен�
   await expect.poll(() => selection(line)).toEqual({ anchor: comment.length + annotated.length, head: comment.length, text: annotated })
   expect(writes).toHaveLength(1)
 
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
   const withoutLocal = secondPrefix + rows + comment + annotation + label
   await expected(version + 4, withoutLocal + secondTail)
   const thirdTail = secondTail + 'В архив.\n'
   await update(version + 4, withoutLocal + thirdTail, 'Раскладка образцов в архиве')
   await expect(titleField).toHaveValue('Раскладка образцов в архиве')
-  await page.keyboard.press('Control+Shift+KeyZ')
+  await page.keyboard.press('ControlOrMeta+Shift+KeyZ')
   await expected(version + 6, withoutLocal + local + thirdTail)
   expect(writes).toHaveLength(3)
 })
@@ -115,9 +116,10 @@ test('Локальные отмена и повтор учитывают сдв�
   const saved = () => read(page.request, app.origin, id)
   const { entry: { version } } = await saved()
   await openNote(page, id)
+  await editNote(page)
   const body = text(page)
   await body.focus()
-  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('ControlOrMeta+Home')
   await page.keyboard.press('Shift+End')
   const local = 'Местная пометка.'
   await page.keyboard.insertText(local)
@@ -130,13 +132,13 @@ test('Локальные отмена и повтор учитывают сдв�
     op: 'update', id, expectedVersion: version + 1, body: remote + local + tail, links: [remoteLink],
   }])
   await expect(body.getByRole('link', { name: 'общая ссылка', exact: true })).toBeVisible()
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(saved).toMatchObject({
     entry: { body: remote + previous + tail, version: version + 3 },
     links: [remoteLink, { at: remote.length + previous.indexOf('[['), targetId: refs.a }],
   })
   await expect(status(page)).toHaveText('Сохранено')
-  await page.keyboard.press('Control+Shift+KeyZ')
+  await page.keyboard.press('ControlOrMeta+Shift+KeyZ')
   await expect.poll(saved).toMatchObject({
     entry: { body: remote + local + tail, version: version + 4 },
     links: [remoteLink],

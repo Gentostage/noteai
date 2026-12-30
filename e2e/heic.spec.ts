@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { gpsExif, jpeg, jpegSegment, location, uint32 } from '../tests/image-fixtures'
-import { entry, noteText, openNote, openTasks, readEntry, seedEntries, taskText } from './entries'
+import { editNote, entry, noteText, openNote, openTasks, readEntry, seedEntries, taskText } from './entries'
 import { expect, openApp, openChat, test } from './server'
 
 const heic = Buffer.concat([uint32(20), Buffer.from('ftypheic'), uint32(0), Buffer.from('mif1'), Buffer.from(location)])
@@ -95,6 +95,7 @@ test('Редактор заметки и ежедневника прикрепл
   ])
   const uploads = watchUploads(page)
   await openNote(page, note!.id, 'Пробный оттиск')
+  await editNote(page)
   await attach(noteText(page), 'paste', 'Оттиск.HEIC')
   await expect(noteText(page).getByRole('img', { name: 'Оттиск.jpg', exact: true })).toBeVisible()
   await expect.poll(async () => (await readEntry(page.request, app.origin, note!.id)).entry.body).toContain('![[Оттиск.jpg]]')

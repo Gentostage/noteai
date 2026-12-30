@@ -5,7 +5,7 @@ import { db } from '../server/db'
 import { chats, messages } from '../server/db/schema'
 import { applyPlan, changeEntries } from '../server/engine'
 import { parallelPhrase, parallelReply } from './chat-scenario'
-import { noteText, openNote, title } from './entries'
+import { editNote, noteText, openNote, title } from './entries'
 import { expect, openApp, openChat, openSection, test } from './server'
 
 const timeZone = 'Europe/Moscow'
@@ -130,6 +130,7 @@ test('край прокрутки не сдвигает экран, над кл�
   await openNote(page, refs.note!, 'Заметка о свете')
   const editor = page.getByRole('main', { name: 'Заметка', exact: true })
   await expect(editor).toHaveCSS('padding-bottom', '34px')
+  await editNote(page)
   await noteText(page).focus()
   await expect(editor.getByRole('toolbar', { name: 'Оформление' })).toBeVisible()
   await shiftViewport(page, 0, 500)

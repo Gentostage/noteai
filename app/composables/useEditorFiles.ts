@@ -190,7 +190,7 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
 
   function add(files: FileList, at: number, pasted = false) {
     const view = editor()
-    if (!view || !files.length) return
+    if (!view || view.state.readOnly || !files.length) return
     const ids = []
     for (const source of files) {
       const name = pasted ? clipboardName(source.name, session.value?.timeZone) : source.name || 'Файл'
@@ -207,7 +207,9 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
   }
 
   function pickFiles() {
-    atCursor = !!editor()?.hasFocus
+    const view = editor()
+    if (!view || view.state.readOnly) return
+    atCursor = view.hasFocus
     picker.value?.click()
   }
   function picked() {
@@ -231,6 +233,7 @@ export function useEditorFiles(editor: () => EditorView | undefined, pending: (v
     if (!view || !data?.types.includes('Files')) return
     event.preventDefault()
     event.stopPropagation()
+    if (view.state.readOnly) return
     let drop: number | null = null
     if (event.type === 'dragleave') {
       if (event.relatedTarget instanceof Node && (event.currentTarget as Node).contains(event.relatedTarget)) return

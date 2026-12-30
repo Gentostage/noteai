@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { closeCompletion } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo } from '@codemirror/commands'
-import { Annotation, EditorState, Transaction, type ChangeSet } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, Transaction, type ChangeSet } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import type { FileInfo } from '#shared/files'
 import type { EntryBinding, EntryLink, EntrySuggestions } from '#shared/planner'
@@ -15,7 +16,7 @@ import '~/assets/css/editor-code.css'
 
 const props = defineProps<{
   text: string, label: string, autofocus?: boolean, links: EntryLink[], chosen?: EntryBinding[], files?: FileInfo[], quick?: boolean
-  noteTitle?: string, desktop: boolean
+  noteTitle?: string, desktop: boolean, readOnly?: boolean
 }>()
 const emit = defineEmits<{
   edit: [patch: { body: string, links: EntryBinding[] }], follow: [link: FollowLink], uploading: [value: boolean]
@@ -24,6 +25,15 @@ const api = useNoteApi()
 const root = useTemplateRef('root')
 const active = ref(false)
 const fromServer = Annotation.define<boolean>()
+const mode = new Compartment()
+const viewing = [
+  EditorState.readOnly.of(true),
+  EditorView.editable.of(false),
+  EditorView.contentAttributes.of({ tabindex: '0' }),
+  // readOnly проверяют команды CodeMirror, прямые изменения защищаем здесь.
+  EditorState.transactionFilter.of(tr => !tr.docChanged || tr.annotation(fromServer)
+    || tr.isUserEvent('input.task') || tr.isUserEvent('input.upload') ? tr : []),
+]
 const instance = shallowRef<EditorView>()
 const attachments = useEditorFiles(() => instance.value, value => emit('uploading', value))
 const { viewer } = attachments
@@ -51,7 +61,7 @@ const buttons = [
 
 function apply(prefix: string, suffix?: string) {
   const view = instance.value
-  if (!view) return
+  if (!view || view.state.readOnly) return
   const { doc, selection } = view.state
   const { from, to } = selection.main
   if (suffix) {
@@ -74,6 +84,7 @@ function apply(prefix: string, suffix?: string) {
 }
 
 function continueList(view: EditorView) {
+  if (view.state.readOnly) return false
   const { doc, selection } = view.state
   const { from, empty } = selection.main
   const row = doc.lineAt(from)
@@ -109,6 +120,7 @@ function state() {
       markdownDisplay, EditorView.lineWrapping, placeholder('Пишите здесь…'),
       props.quick ? [] : attachments.extension,
       EditorView.contentAttributes.of({ 'aria-label': props.label, lang: 'ru', spellcheck: 'true' }),
+      mode.of(props.readOnly ? viewing : []),
       keymap.of([
         { key: 'Mod-Shift-z', run: redo, preventDefault: true },
         { key: 'Mod-b', run: () => { apply('**', '**'); return true } },
@@ -131,9 +143,7 @@ function state() {
   })
 }
 
-function keepScroll(view: EditorView, changes: ChangeSet) {
-  // CodeMirror удерживает позицию внешней прокрутки, пока редактор в фокусе.
-  if (view.hasFocus) return
+function keepScroll(view: EditorView, changes?: ChangeSet) {
   let scroller = root.value?.parentElement
   while (scroller && !scroller.scrollTop) scroller = scroller.parentElement
   if (!scroller) return
@@ -142,7 +152,7 @@ function keepScroll(view: EditorView, changes: ChangeSet) {
   const height = outer.getBoundingClientRect().top - view.documentTop
   if (height < 0 || height >= view.contentHeight) return
   const line = view.lineBlockAtHeight(height)
-  const anchor = changes.mapPos(line.from, 1)
+  const anchor = changes?.mapPos(line.from, 1) ?? line.from
   const offset = line.top - height
   return () => {
     const { doc } = view.state
@@ -164,7 +174,18 @@ onMounted(() => {
     updateHeadings(view)
   }
   if (!props.quick) attachments.changed()
-  if (props.autofocus) view.focus()
+  if (props.autofocus && !view.state.readOnly) view.focus()
+})
+watch(() => props.readOnly, (readOnly) => {
+  const view = instance.value
+  if (!view) return
+  const restoreScroll = keepScroll(view)
+  if (readOnly) {
+    closeCompletion(view)
+    finish()
+  }
+  view.dispatch({ effects: mode.reconfigure(readOnly ? viewing : []) })
+  restoreScroll?.()
 })
 watch([() => props.text, () => props.links, () => props.files], ([text, links, files], [, oldLinks, oldFiles]) => {
   const view = instance.value
@@ -174,7 +195,8 @@ watch([() => props.text, () => props.links, () => props.files], ([text, links, f
   const changes = editorChanges(view.state.doc, text.replace(/\r\n?/g, '\n'), anchor)
   if (changes.empty && links === oldLinks && files === oldFiles) return
   if (files !== oldFiles) attachments.remember(files ?? [])
-  const restoreScroll = changes.empty ? undefined : keepScroll(view, changes)
+  // CodeMirror удерживает позицию внешней прокрутки, пока редактор в фокусе.
+  const restoreScroll = changes.empty || view.hasFocus ? undefined : keepScroll(view, changes)
   view.dispatch({
     changes,
     effects: [refreshLinks.of(links === oldLinks ? chosenLinks() : links), fileChange.of({})],
@@ -196,12 +218,12 @@ onBeforeUnmount(() => {
     </Teleport>
     <NotebookFind ref="finder" :view="instance" :title="noteTitle" :matches="matches" />
   </template>
-  <input v-if="!quick" ref="attachmentPicker" hidden type="file" multiple @change="attachments.picked">
+  <input v-if="!quick && !readOnly" ref="attachmentPicker" hidden type="file" multiple @change="attachments.picked">
   <AttachmentViewer v-if="viewer" v-model:index="viewer.index" :images="viewer.images" @close="viewer = undefined" />
   <Teleport defer to="#entry-toolbar">
-    <div v-if="active" role="toolbar" aria-label="Оформление" class="flex justify-around border-t border-default bg-default min-[760px]:hidden">
+    <div v-if="active && !readOnly" role="toolbar" aria-label="Оформление" class="flex justify-around border-t border-default bg-default min-[760px]:hidden">
       <UButton
-        v-for="item of buttons" :key="item.title" variant="ghost" color="neutral" class="size-11 justify-center text-base"
+        v-for="item of buttons" :key="item.title" variant="ghost" color="neutral" class="size-11 justify-center px-0 text-base"
         :class="item.symbol === 'B' && 'font-bold'" :aria-label="item.title"
         @pointerdown.prevent @click="apply(item.prefix, item.suffix)"
       >{{ item.symbol }}</UButton>

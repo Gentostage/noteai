@@ -166,12 +166,19 @@ function openSearch(opener?: HTMLElement) {
 
 function shortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || searchOpen.value) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
-    && (event.code === 'KeyF' || event.key.toLowerCase() === 'f') && isNotebook.value && !versions.value
-    && !overlay.value && !document.querySelector('[role="dialog"], [role="menu"]')
-    && entryEditor.value?.find()) {
-    event.preventDefault()
-    return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && isNotebook.value
+    && !versions.value && !overlay.value && !document.querySelector('[role="dialog"], [role="menu"]')) {
+    if ((event.code === 'KeyF' || event.key.toLowerCase() === 'f') && entryEditor.value?.find()) {
+      event.preventDefault()
+      return
+    }
+    if (wide.value && (event.code === 'KeyE' || event.key.toLowerCase() === 'e')
+      && !event.repeat && event.keyCode !== 229 && !document.querySelector('[role="listbox"][aria-expanded="true"]')) {
+      const field = document.activeElement
+      if (field?.matches('input, textarea, [contenteditable="true"]') && !field.closest('[data-entry-scroll]')) return
+      if (entryEditor.value?.toggleNoteMode()) event.preventDefault()
+      return
+    }
   }
   if (event.key === 'Escape' && overlay.value === 'chat' && !document.querySelector('[role="dialog"]')) {
     pages.back()

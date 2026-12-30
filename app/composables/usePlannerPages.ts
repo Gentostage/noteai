@@ -23,8 +23,14 @@ export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undef
 export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: Ref<string>) {
   const historyKey = useAccountStorage().key('page:' + useSession().value!.generation)
   const notebookAddress = () => new URLSearchParams(window.location.search).get('page') === 'notes'
-  const saved: Address | undefined = notebookAddress() ? window.history.state?.[historyKey] : undefined
-  const page = shallowRef<Page>({ sectionId: saved?.sectionId ?? null })
+  const saved: Address | undefined = window.history.state?.[historyKey]
+  // При перезагрузке самой заметки восстанавливаем адрес записи. Режим выберет редактор.
+  const savedNote = saved?.entry?.target.area === 'notes' && saved.entry.target.id && !saved.entry.versions && !saved.overlay
+    ? saved.entry : undefined
+  const page = shallowRef<Page>({
+    sectionId: savedNote || notebookAddress() ? saved?.sectionId ?? null : null,
+    entry: savedNote,
+  })
   let notebookId: string | undefined
   const overlay = ref<Overlay>()
   const sectionId = computed(() => page.value.sectionId)

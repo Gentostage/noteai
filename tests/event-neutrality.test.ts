@@ -39,6 +39,7 @@ const allowed: Record<string, readonly string[]> = {
   'server/assistant/feed.ts': ['spending'], // импорт того же расчёта для журнала
   'shared/widgets.ts': ['wallet', 'dumbbell', 'book', 'car'], // совместимость ID сохранённых иконок
   'app/components/WidgetBlocks.vue': ['credit', 'wallet', 'dumbbell', 'book', 'car'], // технические имена Lucide
+  'app/components/PlannerEditor.vue': ['book'], // i-lucide-book-open на кнопке «Просмотр»
   'server/runtime.ts': ['rub'], // значение настройки NOTEAI_CURRENCY по умолчанию
   'server/http/api.ts': ['rub'], // та же настройка в HTTP API
   'server/assistant/chat.ts': ['rub'], // та же настройка при создании чата

@@ -58,6 +58,11 @@ export async function openNote(page: Page, id: string, name?: string) {
   await expect(noteText(page)).toBeVisible()
 }
 
+export async function editNote(page: Page) {
+  await button(editor(page), 'Редактировать').click()
+  await expect(noteText(page)).toBeEditable()
+}
+
 export async function openTasks(page: Page) {
   await openSection(page, 'Ежедневник')
   const planner = page.getByTestId('planner')

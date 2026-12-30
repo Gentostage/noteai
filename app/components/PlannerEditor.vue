@@ -45,6 +45,12 @@ const detail = shallowRef<EntryDetail>()
 const initialPath = props.target.path ?? []
 const entryPath = computed(() => detail.value?.path ?? initialPath)
 const notebook = computed(() => (draft.value?.area ?? props.target.area) === 'notes')
+const viewingNote = ref(false)
+const modeAction = computed(() => viewingNote.value ? 'Редактировать' : 'Просмотр')
+// Сохранение и сверка с сервером меняют поля того же черновика.
+watch([draft, notebook], ([item, isNote]) => {
+  viewingNote.value = isNote && !!item?.id && !!item.values.body.trim()
+})
 const links = shallowRef<EntryLink[]>([])
 const choices = shallowRef<{ token: FollowLink, items: EntrySuggestion[] }>()
 const opening = ref(false)
@@ -93,7 +99,7 @@ const reminderMenu = computed<DropdownMenuItem[]>(() => {
   }))
 })
 const name = computed(() => values.value?.title || values.value?.body.split(/\r?\n/)[0]?.slice(0, 60) || 'Запись')
-defineExpose({ name, find, editing: computed(() => dirty.value || !!draft.value?.busy || pending.value || uploading.value || !!modal.value) })
+defineExpose({ name, find, toggleNoteMode, editing: computed(() => dirty.value || !!draft.value?.busy || pending.value || uploading.value || !!modal.value) })
 watch(() => values.value?.title, async (title) => {
   const field = titleBox.value?.textareaRef
   if (!field || field !== document.activeElement || title === undefined || field.value === title) return
@@ -112,6 +118,19 @@ let request: AbortController | undefined
 function focusEditor() {
   if (backButton.value) backButton.value.$el.focus({ preventScroll: true })
   else editor.value?.focus({ preventScroll: true })
+}
+
+function toggleNoteMode() {
+  if (!notebook.value || !draft.value || draft.value.conflict || props.versions || pending.value) return false
+  if (!props.desktop) focusEditor()
+  viewingNote.value = !viewingNote.value
+  if (props.desktop) void nextTick(() => markdown.value?.startEditing())
+  return true
+}
+
+function renameNote() {
+  viewingNote.value = false
+  requestAnimationFrame(() => titleBox.value?.textareaRef?.select())
 }
 
 function find(fromMenu = false) {
@@ -159,7 +178,7 @@ watch([() => props.versions, dirty, uploading], ([open, unsaved, sending]) => {
 })
 
 function enterText(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
+  if (viewingNote.value || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   if (richText.value) markdown.value?.startEditing()
   else void textBox.value?.startEditing()
@@ -459,7 +478,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
   const current = draft.value!
   const actions: DropdownMenuItem[] = notebook.value ? [
     { label: 'Найти в заметке', onSelect: () => { find(true) } },
-    { label: 'Переименовать', onSelect: () => requestAnimationFrame(() => titleBox.value?.textareaRef?.select()) },
+    { label: 'Переименовать', onSelect: renameNote },
   ] : [
     { label: 'Дата и время', onSelect: () => openDates() },
     { label: current.values.done === null ? 'Сделать делом' : 'Убрать галочку дела',
@@ -528,11 +547,17 @@ const menu = computed<DropdownMenuItem[][]>(() => {
           :class="showStatus ? 'flex-1' : 'sr-only'" status-test-id="entry-save-status" @retry="retry"
         />
         <UButton
-          v-if="attachable" aria-label="Добавить картинку или файл" title="Добавить картинку или файл"
+          v-if="attachable && !viewingNote" aria-label="Добавить картинку или файл" title="Добавить картинку или файл"
           icon="i-lucide-paperclip" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center"
           @pointerdown.prevent @click="markdown?.pickFiles()"
         />
         <div v-if="notebook" id="entry-outline" class="contents" />
+        <UButton
+          v-if="notebook && draft && !draft.conflict" :icon="viewingNote ? 'i-lucide-pencil' : 'i-lucide-book-open'"
+          :aria-label="modeAction" :title="modeAction" :aria-keyshortcuts="desktop ? 'Control+E Meta+E' : undefined"
+          variant="ghost" color="neutral" class="size-11 shrink-0 justify-center text-highlighted!"
+          :disabled="pending" @click="toggleNoteMode"
+        />
         <UDropdownMenu v-if="draft && !draft.conflict" :items="menu" :modal="!notebook" :content="{ align: 'end', onCloseAutoFocus: closeMenu }">
           <UButton ref="menuButton" aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center" />
         </UDropdownMenu>
@@ -559,11 +584,11 @@ const menu = computed<DropdownMenuItem[][]>(() => {
               />
               <div class="relative min-w-0 flex-1">
                 <UTextarea
-                  ref="titleBox" :model-value="values.title" placeholder="Заголовок" aria-label="Заголовок"
+                  ref="titleBox" :model-value="values.title" :readonly="viewingNote" placeholder="Заголовок" aria-label="Заголовок"
                   :rows="1" autoresize :maxlength="300" variant="none" class="w-full"
                   :ui="{ base: 'resize-none p-0 pb-3.5 text-[27px]! max-[820px]:text-[23px]! leading-tight font-semibold tracking-tight text-highlighted focus-visible:ring-2 focus-visible:ring-primary' }"
                   :class="{ 'line-through text-muted': values.done }"
-                  @update:model-value="edit({ title: String($event) })"
+                  @update:model-value="!viewingNote && edit({ title: String($event) })"
                   @keydown.enter="enterText"
                 />
                 <div
@@ -592,7 +617,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
             </div>
             <LazyNotebookEditor
               v-if="richText" :key="draft.area" ref="markdown" :text="values.body" :autofocus="!!target.title"
-              :note-title="notebook ? values.title : undefined" :desktop="desktop"
+              :note-title="notebook ? values.title : undefined" :desktop="desktop" :read-only="viewingNote"
               :label="notebook ? 'Текст заметки' : 'Текст записи'" :links="links" :chosen="values.links"
               :files="detail?.files" :quick="!!draft.expiresAt" @uploading="uploading = $event"
               @edit="edit" @follow="follow"

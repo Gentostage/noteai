@@ -1,4 +1,4 @@
-import { noteText, openNote, seedEntries, status } from './entries'
+import { editNote, noteText, openNote, seedEntries, status } from './entries'
 import { expect, openSection, test } from './server'
 
 test('Скачать всё, восстановить заметку из ZIP и вернуться к данным до замены', async ({ app, page }) => {
@@ -15,7 +15,8 @@ test('Скачать всё, восстановить заметку из ZIP и
   const archive = await file.path()
 
   await openNote(page, id, title)
-  await noteText(page).press('Control+a')
+  await editNote(page)
+  await noteText(page).press('ControlOrMeta+a')
   await page.keyboard.insertText(second)
   await expect(noteText(page)).toHaveText(second)
   await expect(status(page)).toHaveText('Сохранено')

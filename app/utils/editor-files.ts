@@ -31,13 +31,15 @@ class Line extends WidgetType {
 
 // Контейнером владеет CodeMirror, содержимым и меню — тот же Vue, что у страницы.
 class FileWidget extends WidgetType {
-  constructor(readonly controls: Controls, readonly target: EntryFile | string, readonly data: FileBlock) { super() }
+  constructor(
+    readonly controls: Controls, readonly target: EntryFile | string, readonly data: FileBlock, readonly readOnly: boolean,
+  ) { super() }
 
   override eq(other: FileWidget) {
     const a = this.target
     const b = other.target
     const equal = typeof a === 'string' || typeof b === 'string' ? a === b : a.from === b.from && a.to === b.to
-    return equal && this.data.name === other.data.name && this.data.file?.id === other.data.file?.id
+    return equal && this.readOnly === other.readOnly && this.data.name === other.data.name && this.data.file?.id === other.data.file?.id
       && this.data.error === other.data.error && this.data.progress === other.data.progress && this.data.loading === other.data.loading
   }
 
@@ -53,8 +55,10 @@ class FileWidget extends WidgetType {
     const { controls, target, data } = this
     const block = createVNode(AttachmentBlock, {
       ...data,
+      readOnly: this.readOnly,
       onRetry: () => typeof target === 'string' ? controls.retry(target) : controls.resolve(data.name),
       onRemove: () => {
+        if (view.state.readOnly) return
         if (typeof target === 'string') return controls.cancel(target)
         if (removeBlock(view, target)) controls.removed(view)
       },
@@ -97,7 +101,7 @@ export function editorFiles(controls: Controls) {
     const { doc } = state
     const ranges = tokens.filter(token => !searchOverlaps(state, token.from, token.to)).map((token) => {
       const row = doc.lineAt(token.from)
-      const widget = new FileWidget(controls, token, controls.lookup(token.name))
+      const widget = new FileWidget(controls, token, controls.lookup(token.name), state.readOnly)
       return Decoration.replace({
         widget, block: true, inclusiveStart: token.from === row.from, inclusiveEnd: token.to === row.to,
       }).range(token.from, token.to)
@@ -116,7 +120,7 @@ export function editorFiles(controls: Controls) {
     const atomic = Decoration.set(runs.map(({ from, to }) => Decoration.mark({}).range(from, to)))
     const extras = []
     for (const [id, at] of slots) {
-      const widget = new FileWidget(controls, id, controls.upload(id))
+      const widget = new FileWidget(controls, id, controls.upload(id), state.readOnly)
       extras.push(Decoration.widget({ widget, block: true, side: 1 }).range(at))
     }
     if (drop !== null) extras.push(Decoration.widget({ widget: new Line(), block: true, side: 2 }).range(drop))
@@ -130,8 +134,9 @@ export function editorFiles(controls: Controls) {
     create: state => display(state, entryFileTokens(state.doc.toString()), new Map(), null),
     update(value, tr) {
       const effect = tr.effects.find(e => e.is(fileChange))
-      if (!tr.docChanged && !effect
-        && tr.startState.field(searchState, false)?.query === tr.state.field(searchState, false)?.query) return value
+      const { state, startState } = tr
+      if (!tr.docChanged && !effect && startState.readOnly === state.readOnly
+        && startState.field(searchState, false)?.query === state.field(searchState, false)?.query) return value
       const slots = new Map<string, number>()
       for (const [id, pos] of value.slots) {
         if (effect?.value.remove !== id) slots.set(id, tr.changes.mapPos(pos, 1))
@@ -139,14 +144,15 @@ export function editorFiles(controls: Controls) {
       const add = effect?.value.add
       if (add) for (const id of add.ids) slots.set(id, add.at)
       const tokens = tr.docChanged ? entryFileTokens(tr.newDoc.toString()) : value.tokens
-      const drop = effect?.value.drop === undefined ? (tr.docChanged ? null : value.drop) : effect.value.drop
-      return display(tr.state, tokens, slots, drop)
+      const drop = state.readOnly ? null : effect?.value.drop === undefined ? (tr.docChanged ? null : value.drop) : effect.value.drop
+      return display(state, tokens, slots, drop)
     },
     provide: f => [EditorView.decorations.from(f, value => value.blocks), EditorView.atomicRanges.of(v => v.state.field(f).atomic)],
   })
 
   function erase(view: EditorView, back: boolean) {
     const { state } = view
+    if (state.readOnly) return false
     const { empty, head } = state.selection.main
     if (!empty || state.selection.ranges.length > 1) return false
     const line = state.doc.lineAt(head)
@@ -175,9 +181,9 @@ export function editorFiles(controls: Controls) {
     const at = tokens.find(t => t.from < pos && t.to > pos)?.to ?? pos
     const line = doc.lineAt(at)
     const insert = (at > line.from ? '\n' : '') + `![[${file.name}]]` + (at < line.to || at === doc.length ? '\n' : '')
-    const follow = selection.main.empty && selection.main.head === at
+    const follow = !view.state.readOnly && selection.main.empty && selection.main.head === at
     view.dispatch({
-      changes: { from: at, insert }, userEvent: 'input', effects: fileChange.of({ remove: id }),
+      changes: { from: at, insert }, userEvent: 'input.upload', effects: fileChange.of({ remove: id }),
       selection: follow ? { anchor: at + insert.length + (at === line.to && at < doc.length ? 1 : 0) } : undefined,
       scrollIntoView: follow && view.hasFocus, annotations: isolateHistory.of('full'),
     })

@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { changeEntries, describeCatalog } from '../server/engine'
 import { db } from '../server/db'
 import { chats, messages } from '../server/db/schema'
-import { button, editor, entriesPath, entryAction, noteText, openNote, readEntry, seedEntries, status, title, writeEntries } from './entries'
+import { button, editNote, editor, entriesPath, entryAction, noteText, openNote, readEntry, seedEntries, status, title, writeEntries } from './entries'
 import { expect, openApp, test } from './server'
 
 async function screens(page: Page, name: string) {
@@ -56,7 +56,8 @@ test('Оглавление ведёт к дальнему заголовку б�
   await expect(noteText(page).getByText('неба', { exact: true })).toBeInViewport()
   await writeEntries(page.request, app.origin, [{ op: 'update', id, expectedVersion: version, body: '# Первая часть\n\n## Вторая часть' }])
   await expect(outline).toHaveCount(0)
-  await noteText(page).press('Control+End')
+  await editNote(page)
+  await noteText(page).press('ControlOrMeta+End')
   await page.keyboard.press('Enter')
   await page.keyboard.insertText('## Третья часть')
   await outline.click()
@@ -82,6 +83,7 @@ test('Поиск охватывает название, скрытую разм�
   const field = page.getByRole('textbox', { name: 'Найти в заметке' })
   const count = page.getByRole('search').getByRole('status')
   const current = page.locator('mark.note-match-current')
+  await expect(noteText(page)).not.toBeEditable()
   await title(page).focus()
   await title(page).evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(6, 10))
   expect(await commandF()).toBe(false)
@@ -89,9 +91,9 @@ test('Поиск охватывает название, скрытую разм�
   await expect(current).toHaveText('птиц')
   await field.press('Escape')
   await expect(title(page)).toBeFocused()
-  await noteText(page).press('Control+Home')
-  await page.keyboard.press('Control+Shift+ArrowRight')
-  await page.keyboard.press('Control+f')
+  await noteText(page).press('ControlOrMeta+Home')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.press('ControlOrMeta+f')
   await expect(field).toBeFocused()
   await expect(field).toHaveValue('Полёт')
   await expect(count).toHaveText('2 из 7')
@@ -102,6 +104,12 @@ test('Поиск охватывает название, скрытую разм�
   await expect(count).toHaveText('7 из 7')
   await expect(current).toBeInViewport()
   await expect(current.locator('..')).toContainText('Дальний')
+  await editNote(page)
+  await expect(count).toHaveText('7 из 7')
+  await expect(current).toBeInViewport()
+  await button(editor(page), 'Просмотр').click()
+  await expect(field).toHaveValue('Полёт')
+  await expect(current).toBeInViewport()
   await field.press('Escape')
   await expect(noteText(page)).toBeFocused()
   await expect(field).toBeHidden()
@@ -155,9 +163,9 @@ test('Код копируется без ограды и кнопки, отка�
   })
   await copies.last().click()
   await expect(button(page, 'Не удалось скопировать')).toBeVisible()
-  await text.press('Control+a')
+  await text.press('ControlOrMeta+a')
   expect(await page.evaluate(() => window.getSelection()!.toString())).not.toMatch(/копир/i)
-  await page.keyboard.press('Control+f')
+  await page.keyboard.press('ControlOrMeta+f')
   await expect(find).toHaveValue(body)
   await expect(page.getByRole('search').getByRole('status')).toHaveText('1 из 1')
   await find.press('Escape')
@@ -226,6 +234,7 @@ test('История показывает отличия, возврат соз�
   await changeEntries([{ op: 'update', id, title: 'Чистовой альбом', body: 'Листы готовы.' }], context(15))
   await openApp(page, app)
   await openNote(page, id, 'Чистовой альбом')
+  await editNote(page)
   await title(page).fill('Альбом оттисков')
   await entryAction(page, 'Прошлые версии')
   const list = page.getByRole('region', { name: 'Список версий' })
@@ -278,6 +287,7 @@ test('История ждёт сохранения черновика и пов�
   const { entries } = await seedEntries(page, app, [{ op: 'create', area: 'notes', title: 'Раскладка', body: 'Три листа' }])
   const id = entries[0]!.id
   await openNote(page, id)
+  await editNote(page)
   const endpoint = app.origin + entriesPath
   await page.route(endpoint, route => route.abort('internetdisconnected'))
   await title(page).fill('Новая раскладка')

@@ -129,6 +129,7 @@ function option(title: string, item?: EntrySuggestion): Completion {
     label: item ? title : `Создать «${title}»`,
     detail: item && [item.area === 'notes' ? 'Заметки' : 'Ежедневник', ...item.path].join(' / '),
     apply(view, completion, from, to) {
+      if (view.state.readOnly) return
       const at = from - 2
       const end = view.state.doc.sliceString(to, to + 2) === ']]' ? to + 2 : to
       const insert = title + ']]'
@@ -144,6 +145,7 @@ function option(title: string, item?: EntrySuggestion): Completion {
 }
 
 async function completeLink(ctx: CompletionContext) {
+  if (ctx.state.readOnly) return null
   const found = ctx.matchBefore(/\[\[[^[\]\n|]*/)
   if (!found || found.text.length > 302 || (found.from && ctx.state.doc.sliceString(found.from - 1, found.from) === '!')) return null
   const { state } = ctx

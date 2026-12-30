@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Page, Request } from '@playwright/test'
 import { applyPlan, changeEntries } from '../server/engine'
-import { button, editor, entriesPath, entry, folder, headers, noteText as body, openNote, openNotebook, readEntry, status, title, writeEntries } from './entries'
+import { button, editNote, editor, entriesPath, entry, folder, headers, noteText as body, openNote, openNotebook, readEntry, status, title, writeEntries } from './entries'
 import { expect, login, openApp, openChat, openJournal, openPanel, openSection, test } from './server'
 
 type Workspace = { origin: string, password: string, otherPage(): Promise<Page> }
@@ -26,7 +26,7 @@ async function pair(desktop: Page, app: Workspace, observe?: (mobile: Page) => v
 }
 
 async function updateBody(page: Page, value: string) {
-  await body(page).press('Control+a')
+  await body(page).press('ControlOrMeta+a')
   await page.keyboard.insertText(value)
   await expect(body(page)).toHaveText(value)
 }
@@ -62,6 +62,7 @@ test('Заметка создаётся из панели и сохраняет 
   await name.fill('Развеска работ')
   await name.press('Enter')
   await expect(title(page)).toHaveValue('Развеска работ')
+  await expect(body(page)).toBeEditable()
   const requests = observeRequests(page)
   await saveEntry(page, () => updateBody(page, 'Сверить расположение эскизов.'))
   await expect(body(page)).toHaveText('Сверить расположение эскизов.')
@@ -173,11 +174,13 @@ test.describe('Два окна рабочего пространства', { tag
     const desktopStart = desktopRequests.length
     const mobileStart = mobileRequests.length
 
+    await editNote(desktop)
     await saveEntry(desktop, async () => {
-      await body(desktop).press('Control+End')
+      await body(desktop).press('ControlOrMeta+End')
       await desktop.keyboard.insertText(' ' + addedText)
     })
     await expect(body(mobile)).toContainText(addedText)
+    await expect(body(mobile)).not.toBeEditable()
     await expect(body(mobile).getByRole('link', { name: 'списком меток' })).toBeVisible()
     expectOwnDetailNotRead(desktopRequests.slice(desktopStart), note!)
 
@@ -185,6 +188,7 @@ test.describe('Два окна рабочего пространства', { tag
     await expect(row(desktop, note!)).toContainText(noteTitle)
     const renamed = 'План северной витрины'
     const renameStart = mobileRequests.length
+    await editNote(mobile)
     await saveEntry(mobile, () => title(mobile).fill(renamed))
     await expect(row(desktop, note!)).toContainText(renamed)
     expectOwnDetailNotRead(mobileRequests.slice(renameStart), note!)
@@ -272,6 +276,7 @@ test.describe('Два окна рабочего пространства', { tag
     ])
     const mobile = await pair(desktop, app)
     await openNote(mobile, note!, name)
+    await editNote(mobile)
     await openJournal(desktop)
     const journal = desktop.getByRole('dialog', { name: 'Журнал', exact: true })
     const rows = journal.getByTestId('journal-entry')
@@ -304,6 +309,7 @@ test.describe('Два окна рабочего пространства', { tag
     const mobile = await pair(desktop, app, page => { mobileRequests = observeRequests(page) })
     await Promise.all([desktop, mobile].map(page => openNote(page, note!, noteTitle)))
 
+    await editNote(desktop)
     app.allowApiFailure(entriesPath, 409)
     const offline = (value: boolean) => mobile.context().setOffline(value)
     await offline(true)
@@ -313,6 +319,7 @@ test.describe('Два окна рабочего пространства', { tag
     }
     finally { await offline(false) }
     await expect(body(mobile)).toHaveText(latest)
+    await editNote(mobile)
 
     await offline(true)
     try {
@@ -328,6 +335,7 @@ test.describe('Два окна рабочего пространства', { tag
     await expect(conflict.getByRole('region', { name: 'Текущая версия' })).toContainText(remote)
     await saveEntry(mobile, () => button(conflict, 'Сохранить мой вариант').click())
     await expect(conflict).toBeHidden()
+    await expect(body(mobile)).toBeEditable()
     await expect(body(mobile)).toHaveText(local)
     await expect(body(desktop)).toHaveText(local)
     expect(mobileRequests.filter(request => request.resourceType() === 'document')).toHaveLength(1)
@@ -344,6 +352,7 @@ test.describe('Два окна рабочего пространства', { tag
     ])
     const mobile = await pair(desktop, app)
     await Promise.all([desktop, mobile].map(page => openNote(page, note!, name)))
+    await Promise.all([desktop, mobile].map(editNote))
     const release = Promise.withResolvers<undefined>()
     await desktop.route(app.origin + entriesPath, async (route) => {
       const response = await route.fetch()
@@ -490,6 +499,7 @@ test.describe('Два окна рабочего пространства', { tag
     expect(mobileRequests.filter(request => request.resourceType() === 'document')).toHaveLength(1)
 
     await openNote(mobile, note!, 'Порядок обхода')
+    await editNote(mobile)
     const beforeNoteEdit = desktopRequests.length
     await saveEntry(mobile, () => updateBody(mobile, 'Начать с бокового зала.'))
     await expect(record(desktop, 'Льняная лента')).toBeVisible()

@@ -97,9 +97,10 @@ const codeLayout = StateField.define<{ focused: boolean, decorations: Decoration
     const focused = tr.effects.find(effect => effect.is(focusChange))?.value ?? value.focused
     const { state, startState } = tr
     const query = state.field(searchState, false)?.query
-    if (!tr.docChanged && !tr.selection && focused === value.focused && syntaxTree(state) === syntaxTree(startState)
+    if (!tr.docChanged && !tr.selection && focused === value.focused && state.readOnly === startState.readOnly
+      && syntaxTree(state) === syntaxTree(startState)
       && query === startState.field(searchState, false)?.query) return value
-    return { focused, decorations: layout(state, focused) }
+    return { focused, decorations: layout(state, focused && !state.readOnly) }
   },
   provide: field => EditorView.decorations.from(field, value => value.decorations),
 })

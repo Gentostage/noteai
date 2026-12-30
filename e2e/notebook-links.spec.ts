@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import type { EntryPage } from '../shared/planner'
-import { editor, entriesPath, entry, headers, noteText, openNote, openTasks, readEntry, seedEntries, taskText, title } from './entries'
+import { editNote, editor, entriesPath, entry, headers, noteText, openNote, openTasks, readEntry, seedEntries, taskText, title } from './entries'
 import { expect, test } from './server'
 
 const link = (root: Locator, name: string) => root.getByRole('link', { name, exact: true })
@@ -22,6 +22,7 @@ test('Ссылки с псевдонимами и обратные ссылки 
   ])
 
   await openNote(page, refs.note!)
+  await expect(noteText(page)).not.toBeEditable()
   await link(noteText(page), 'сверить размеры').click()
   await expect(title(page)).toHaveValue(taskTitle)
   const backlinks = editor(page).getByRole('region', { name: 'Ссылаются сюда', exact: true })
@@ -54,6 +55,7 @@ test('Ссылка из дела создаёт и открывает замет
   await missing.click()
   await expect(title(page)).toHaveValue(missingTitle)
   await expect(noteText(page)).toBeVisible()
+  await expect(noteText(page)).toBeEditable()
   await expect.poll(() => noteIds(page, app.origin, missingTitle)).toHaveLength(1)
   const [created] = await noteIds(page, app.origin, missingTitle)
 
@@ -125,19 +127,20 @@ test('Отмена и повтор набора возвращают выбра�
     { op: 'create', area: 'notes', ref: 'source', title: 'Выбор примера', body, links: [{ at: 0, targetId: '$a' }] },
   ])
   await openNote(page, refs.source!)
+  await editNote(page)
   const saved = () => readEntry(page.request, app.origin, refs.source!)
   const textBox = noteText(page)
   await textBox.focus()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.insertText('[[Пример')
   const choice = page.getByRole('option').filter({ hasText: 'Ежедневник' })
   await choice.click()
   await expect.poll(saved).toMatchObject({ entry: { body }, links: [{ targetId: refs.b }] })
-  await page.keyboard.press('Control+z')
-  if (!await link(textBox, label).isVisible()) await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
+  if (!await link(textBox, label).isVisible()) await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(saved).toMatchObject({ entry: { body }, links: [{ targetId: refs.a }] })
   // KeyZ даёт заглавную Z при зажатом Shift, как на физической клавиатуре.
-  await page.keyboard.press('Control+Shift+KeyZ')
-  if (!await link(textBox, label).isVisible()) await page.keyboard.press('Control+Shift+KeyZ')
+  await page.keyboard.press('ControlOrMeta+Shift+KeyZ')
+  if (!await link(textBox, label).isVisible()) await page.keyboard.press('ControlOrMeta+Shift+KeyZ')
   await expect.poll(saved).toMatchObject({ entry: { body }, links: [{ targetId: refs.b }] })
 })

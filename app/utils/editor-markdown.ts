@@ -24,7 +24,7 @@ class TaskBox extends WidgetType {
     box.checked = this.checked
     box.setAttribute('aria-label', this.label || 'Выполнено')
     box.addEventListener('change', () => {
-      view.dispatch({ changes: { from: this.at + 1, to: this.at + 2, insert: box.checked ? 'x' : ' ' }, userEvent: 'input' })
+      view.dispatch({ changes: { from: this.at + 1, to: this.at + 2, insert: box.checked ? 'x' : ' ' }, userEvent: 'input.task' })
     })
     return control
   }
@@ -56,7 +56,7 @@ class TablePreview extends WidgetType {
         }
         if (!empty) td.append(this.doc.sliceString(pos, cell.to))
         td.addEventListener('click', (event) => {
-          if (event.target !== td) return
+          if (view.state.readOnly || event.target !== td) return
           view.dispatch({ selection: { anchor } })
           view.focus()
         })
@@ -158,8 +158,9 @@ const preview = StateField.define<DecorationSet>({
   update(value, tr) {
     const prev = tr.startState
     const next = tr.state
-    const editing = next.field(focused)
-    if (!tr.docChanged && editing === prev.field(focused) && syntaxTree(prev) === syntaxTree(next)
+    const editing = next.field(focused) && !next.readOnly
+    const wasEditing = prev.field(focused) && !prev.readOnly
+    if (!tr.docChanged && editing === wasEditing && syntaxTree(prev) === syntaxTree(next)
       && prev.field(searchState, false)?.query === next.field(searchState, false)?.query
       && prev.field(linkIndex) === next.field(linkIndex) && (!editing || !tr.selection)) return value
     return format(next, editing)
