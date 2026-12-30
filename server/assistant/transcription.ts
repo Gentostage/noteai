@@ -42,7 +42,7 @@ export function openAITranscriber(config: OpenAITranscriptionConfig): Transcribe
         form.append('file', new Blob([Buffer.from(wav)], { type: 'audio/wav' }), 'dictation.wav')
         form.append('languages[]', 'ru')
         form.append('languages[]', 'en')
-        if (requestAccess) access = await requestAccess({ kind: 'transcription', model, priced: cost !== null, signal })
+        if (requestAccess) access = await requestAccess({ kind: 'transcription', model, cost, signal })
         signal.throwIfAborted()
         const apiKey = access?.apiKey ?? staticKey
         const response = await request('https://api.openai.com/v1/audio/transcriptions', {
@@ -53,9 +53,9 @@ export function openAITranscriber(config: OpenAITranscriptionConfig): Transcribe
           await response.body?.cancel().catch(() => undefined)
           throw new Error()
         }
-        confirmedCost = cost
         const result = transcriptionResponse.parse(await response.json())
         signal.throwIfAborted()
+        confirmedCost = cost
         return result.text
       }
       catch (error) {

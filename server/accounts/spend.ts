@@ -1,11 +1,12 @@
 import { addAbortListener } from 'node:events'
 import type { Pool } from 'pg'
-import { ModelAccessError, type ModelRequestAccess } from '../assistant/provider'
+import { ModelAccessError, type ModelAccessInput, type ModelRequestAccess } from '../assistant/provider'
+import { logFailure } from '../log'
 import { decryptKey } from './keys'
 
 type SpendOptions = { apiKey?: string, secret?: string, now?: () => Date }
 type Charge = { id: string, cost: string }
-type AccountQueue = { tail: Promise<void>, unsettled?: Charge }
+type AccountQueue = { chat?: Promise<void>, spend?: Promise<void>, unsettled?: Charge }
 const queues = new WeakMap<Pool, Map<string, AccountQueue>>()
 
 const thisMonth = `date_trunc('month', s.started_at at time zone a.time_zone)
@@ -20,20 +21,26 @@ export async function monthlySpend(pool: Pool, accountId: string, now = new Date
   return rows[0]!
 }
 
-async function waitForTurn(pool: Pool, accountId: string, signal: AbortSignal) {
-  signal.throwIfAborted()
+async function waitForTurn(pool: Pool, accountId: string, lane: 'chat' | 'spend', signal?: AbortSignal) {
+  signal?.throwIfAborted()
   let accounts = queues.get(pool)
   if (!accounts) queues.set(pool, accounts = new Map())
   let queue = accounts.get(accountId)
-  if (!queue) accounts.set(accountId, queue = { tail: Promise.resolve() })
-  const previous = queue.tail
+  if (!queue) accounts.set(accountId, queue = {})
+  const previous = queue[lane] ?? Promise.resolve()
   const { promise: done, resolve } = Promise.withResolvers<undefined>()
   const release = () => resolve(undefined)
-  const tail = queue.tail = previous.then(() => done)
+  const tail = queue[lane] = previous.then(() => done)
   void tail.then(() => {
-    if (queue.tail === tail && !queue.unsettled) accounts.delete(accountId)
+    if (queue[lane] === tail) queue[lane] = undefined
+    if (!queue.chat && !queue.spend && !queue.unsettled) accounts.delete(accountId)
   })
 
+  // Учёт уже начатой попытки доводим до конца даже при отмене запроса.
+  if (!signal) {
+    await previous
+    return { queue, release }
+  }
   const cancellation = Promise.withResolvers<never>()
   const listener = addAbortListener(signal, () => cancellation.reject(signal.reason))
   try {
@@ -71,11 +78,13 @@ const accountingUnavailable = () => new ModelAccessError(
   'MODEL_ACCESS_UNAVAILABLE', 'Не удалось проверить доступ или учесть расход модели.',
 )
 
-/** У реестра один процесс. Очередь удерживает место до записи стоимости, без транзакции на время HTTP. */
+/** На время HTTP место в очереди удерживают только запросы чата и только друг для друга. */
 export function requestAccess(pool: Pool, accountId: string, options: SpendOptions): ModelRequestAccess {
   const { apiKey: sharedKey, secret, now = () => new Date() } = options
-  return async ({ priced, signal }) => {
-    const { queue, release } = await waitForTurn(pool, accountId, signal)
+
+  async function admit(request: ModelAccessInput) {
+    const { signal } = request
+    const { queue, release } = await waitForTurn(pool, accountId, 'spend', signal)
     try {
       // Если запись сорвалась, сохраняем подтверждённую сумму перед следующим допуском.
       await settle(pool, queue)
@@ -102,6 +111,7 @@ export function requestAccess(pool: Pool, accountId: string, options: SpendOptio
         if (account.limit_reached) {
           throw new ModelAccessError('MODEL_SPEND_LIMIT', 'Достигнут месячный предел расхода общего ключа OpenAI.')
         }
+        const priced = request.kind === 'response' ? request.priced : request.cost !== null
         if (account.monthly_limit !== null && !priced) {
           throw new ModelAccessError('MODEL_PRICE_UNKNOWN', 'Тариф модели неизвестен. Общий ключ с месячным пределом недоступен.')
         }
@@ -118,9 +128,38 @@ export function requestAccess(pool: Pool, accountId: string, options: SpendOptio
 
       signal.throwIfAborted()
       const { rows: [receipt] } = await pool.query<{ id: string }>(
-        'insert into public.spend (account_id, started_at, shared) values ($1, $2, $3) returning id',
-        [accountId, startedAt, shared],
+        'insert into public.spend (account_id, started_at, shared, cost) values ($1, $2, $3, $4) returning id',
+        [accountId, startedAt, shared, request.kind === 'transcription' ? request.cost : null],
       )
+      return { apiKey, id: receipt!.id }
+    }
+    finally { release() }
+  }
+
+  async function updateCost(id: string, cost: string | null) {
+    const { queue, release } = await waitForTurn(pool, accountId, 'spend')
+    try {
+      if (cost === null) {
+        await pool.query('update public.spend set cost = null where id = $1', [id])
+      }
+      else {
+        queue.unsettled = { id, cost }
+        await settle(pool, queue)
+      }
+    }
+    catch (error) {
+      if (cost !== null) throw accountingUnavailable()
+      // Оставляем учтённую сумму и исходную ошибку диктовки.
+      logFailure('отмена стоимости диктовки', error)
+    }
+    finally { release() }
+  }
+
+  return async (request) => {
+    const { signal } = request
+    const chat = request.kind === 'response' ? await waitForTurn(pool, accountId, 'chat', signal) : undefined
+    try {
+      const { apiKey, id } = await admit(request)
       let finished = false
       return {
         apiKey,
@@ -128,22 +167,17 @@ export function requestAccess(pool: Pool, accountId: string, options: SpendOptio
           if (finished) return
           finished = true
           try {
-            if (cost !== null) {
-              queue.unsettled = { id: receipt!.id, cost }
-              await settle(pool, queue)
+            if (request.kind === 'transcription') {
+              if (request.cost !== null && cost === null) await updateCost(id, null)
             }
+            else if (cost !== null) await updateCost(id, cost)
           }
-          catch {
-            throw accountingUnavailable()
-          }
-          finally {
-            release()
-          }
+          finally { chat?.release() }
         },
       }
     }
     catch (error) {
-      release()
+      chat?.release()
       signal.throwIfAborted()
       throw error instanceof ModelAccessError ? error : accountingUnavailable()
     }

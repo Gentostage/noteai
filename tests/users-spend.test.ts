@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises'
 import type { Pool } from 'pg'
 import { expect, it, vi } from 'vitest'
 import { encryptKey } from '../server/accounts/keys'
@@ -59,8 +58,8 @@ function sendPhoto(fetch: typeof globalThis.fetch, access: ModelRequestAccess) {
   }).step({ results: [], signal: AbortSignal.timeout(5000), maxOutputTokens: 200, onText: () => {} })
 }
 
-it('проверяет месячный предел после предыдущего запроса, даже если фото и голос начались одновременно', () => withAccounts(async (registry) => {
-  const accountId = await createAccount(registry, '0.000050000')
+it('пока чат ждёт ответа по фото, диктовка завершается, а второй запрос чата ждёт учёта первого', () => withAccounts(async (registry) => {
+  const accountId = await createAccount(registry, '0.000100000')
   const { pool } = registry
   const now = new Date('2026-12-10T12:00:00Z')
   const access = requestAccess(pool, accountId, { apiKey: sharedKey, now: () => now })
@@ -76,23 +75,92 @@ it('проверяет месячный предел после предыдущ
   const photo = sendPhoto(imageFetch, access)
   await Promise.race([inFlight.promise, photo])
 
-  const transcription = voice.transcribe(audio, AbortSignal.timeout(5000), 1000)
-    .then(text => ({ text }), (error: unknown) => ({ error }))
+  const nextPhoto = sendPhoto(imageFetch, access).catch((error: unknown) => error)
   try {
-    await delay(25)
-    expect(voiceFetch).not.toHaveBeenCalled()
+    await expect(voice.transcribe(audio, AbortSignal.timeout(5000), 1000)).resolves.toBe('Диктовка')
+    expect(await monthlySpend(pool, accountId, now)).toEqual({ spent: '0.000075000', incomplete: true })
+    expect(imageFetch).toHaveBeenCalledOnce()
   }
   finally {
     completePhotoRequest.resolve(undefined)
     await photo
   }
 
-  expect(await transcription).toMatchObject({ error: { code: 'MODEL_SPEND_LIMIT' } })
+  expect(await nextPhoto).toMatchObject({ code: 'MODEL_SPEND_LIMIT' })
+  expect(imageFetch).toHaveBeenCalledOnce()
   const sent = imageFetch.mock.calls[0]?.[1]
   expect(new Headers(sent?.headers).get('authorization')).toBe(`Bearer ${sharedKey}`)
   expect(JSON.parse(String(sent?.body)).input[1].content[1].type).toBe('input_image')
+  expect(await charges(pool, accountId)).toEqual(expect.arrayContaining([
+    { cost: '0.00006000', shared: true }, { cost: '0.000075000', shared: true },
+  ]))
+  expect(await monthlySpend(pool, accountId, now)).toEqual({ spent: '0.000135000', incomplete: false })
+}))
+
+it('во время диктовки чат получает ответ, а её цена уже входит в предел для чата и голоса', () => withAccounts(async (registry) => {
+  const accountId = await createAccount(registry, '0.000135000')
+  const { pool } = registry
+  const access = requestAccess(pool, accountId, { apiKey: sharedKey })
+  const started = Promise.withResolvers<undefined>()
+  const complete = Promise.withResolvers<Response>()
+  const voiceFetch = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+    started.resolve(undefined)
+    return complete.promise
+  })
+  const voice = openAITranscriber({ requestAccess: access, fetch: voiceFetch })
+  const signal = AbortSignal.timeout(5000)
+  const transcription = voice.transcribe(audio, signal, 1000)
+  await Promise.race([started.promise, transcription])
+  const imageFetch = vi.fn<typeof fetch>(async () => response())
+  try {
+    expect(await monthlySpend(pool, accountId)).toEqual({ spent: '0.000075000', incomplete: false })
+    await expect(sendPhoto(imageFetch, access)).resolves.toMatchObject({ reply })
+    await expect(sendPhoto(imageFetch, access)).rejects.toMatchObject({ code: 'MODEL_SPEND_LIMIT' })
+    await expect(voice.transcribe(audio, signal, 1000)).rejects.toMatchObject({ code: 'MODEL_SPEND_LIMIT' })
+    expect(imageFetch).toHaveBeenCalledOnce()
+    expect(voiceFetch).toHaveBeenCalledOnce()
+  }
+  finally {
+    complete.resolve(Response.json({ text: 'Диктовка' }))
+    await transcription
+  }
+  expect(await monthlySpend(pool, accountId)).toEqual({ spent: '0.000135000', incomplete: false })
+}))
+
+it('после ошибки и обрыва диктовки цена неизвестна, следующий запрос проходит', () => withAccounts(async (registry) => {
+  const accountId = await createAccount(registry, '0.000075000')
+  const { pool } = registry
+  const access = requestAccess(pool, accountId, { apiKey: sharedKey })
+  const controller = new AbortController()
+  const voice = openAITranscriber({
+    requestAccess: access,
+    fetch: vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ text: 17 }))
+      .mockImplementationOnce(async () => {
+        controller.abort()
+        return Response.json({ text: 'Диктовка' })
+      }),
+  })
+  await expect(voice.transcribe(audio, controller.signal, 1000)).rejects.toThrow('Не удалось получить расшифровку')
+  await expect(voice.transcribe(audio, controller.signal, 1000)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(await charges(pool, accountId)).toEqual([{ cost: null, shared: true }, { cost: null, shared: true }])
+  await expect(sendPhoto(async () => response(), access)).resolves.toMatchObject({ reply })
+}))
+
+it('перед диктовкой учитывает подтверждённую стоимость чата после сбоя записи', () => withAccounts(async (registry) => {
+  const accountId = await createAccount(registry, '0.00006000')
+  const { pool } = registry
+  const access = requestAccess(pool, accountId, { apiKey: sharedKey })
+  await pool.query('alter table public.spend add constraint fail_charge check (cost is null)')
+  await expect(sendPhoto(async () => response(), access)).rejects.toMatchObject({ code: 'MODEL_ACCESS_UNAVAILABLE' })
+  expect(await charges(pool, accountId)).toEqual([{ cost: null, shared: true }])
+  await pool.query('alter table public.spend drop constraint fail_charge')
+
+  const voiceFetch = vi.fn<typeof fetch>()
+  const voice = openAITranscriber({ requestAccess: access, fetch: voiceFetch })
+  await expect(voice.transcribe(audio, AbortSignal.timeout(5000), 1000)).rejects.toMatchObject({ code: 'MODEL_SPEND_LIMIT' })
+  expect(voiceFetch).not.toHaveBeenCalled()
   expect(await charges(pool, accountId)).toEqual([{ cost: '0.00006000', shared: true }])
-  expect((await monthlySpend(pool, accountId, now)).spent).toBe('0.00006000')
 }))
 
 it('отклоняет неизвестный тариф и считает оплаченный голос в месяце пользователя', () => withAccounts(async (registry) => {

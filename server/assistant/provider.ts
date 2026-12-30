@@ -47,12 +47,15 @@ export type FinishModelRequest = (result: {
   usage?: ModelUsage
 }) => Promise<void>
 
-export type ModelRequestAccess = (request: {
-  kind: 'response' | 'transcription'
-  model: string
-  priced: boolean
-  signal: AbortSignal
-}) => Promise<{ apiKey: string, finish(cost: string | null): Promise<void> }>
+export type ModelAccessInput = { model: string, signal: AbortSignal } & (
+  | { kind: 'response', priced: boolean }
+  | { kind: 'transcription', cost: string | null }
+)
+
+export type ModelRequestAccess = (request: ModelAccessInput) => Promise<{
+  apiKey: string
+  finish(cost: string | null): Promise<void>
+}>
 
 export type ModelInput = {
   instructions: string

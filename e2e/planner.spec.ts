@@ -70,7 +70,7 @@ test('Календарь, дерево дел и поиск сохраняют �
   await page.getByTestId('section-menu').click()
   await expect(item(page, 'Память')).toBeVisible()
   await expect(item(page, 'Архив быстрых заметок')).toBeVisible()
-  await expect(page.getByRole('menuitem', { name: /обзор|ереименовать|раздел в архив/ })).toHaveCount(0)
+  await expect(page.getByRole('menuitem', { name: /обзор|переименовать|убрать раздел/i })).toHaveCount(0)
   await item(page, 'Память').click()
   await expect(page.getByRole('heading', { name: 'Память' })).toBeVisible()
   await page.goBack()

@@ -34,6 +34,12 @@ const selection = shallowRef<{
   title: string
   schemaVersion?: number
 }>()
+const dialogDescription = computed(() => {
+  const selected = selection.value
+  if (!selected) return undefined
+  if (!selected.archive) return selected.target.name
+  return 'sectionId' in selected.target ? 'Вернуть её будет нельзя.' : 'Вернуть его будет нельзя.'
+})
 
 function choose(target: SectionMeta | CollectionMeta, title: string, archive: boolean) {
   retry = undefined
@@ -108,13 +114,13 @@ const items = computed(() => {
   if (section && !section.builtin) {
     groups.push([
       { label: 'Переименовать раздел', onSelect: () => choose(section, 'Переименовать раздел', false) },
-      { label: 'Раздел в архив', onSelect: () => choose(section, 'Отправить раздел в архив?', true) },
+      { label: 'Убрать раздел', onSelect: () => choose(section, `Убрать раздел «${section.name}»?`, true) },
     ])
   }
   if (collection) {
     groups.push([
       { label: 'Переименовать таблицу', onSelect: () => choose(collection, 'Переименовать таблицу', false) },
-      { label: 'Таблицу в архив', onSelect: () => choose(collection, 'Отправить таблицу в архив?', true) },
+      { label: 'Убрать таблицу', onSelect: () => choose(collection, `Убрать таблицу «${collection.name}»?`, true) },
     ])
   }
   return groups
@@ -170,15 +176,13 @@ async function submit() {
   </UDropdownMenu>
   <UModal
     :open="!!selection" :title="selection?.title" :close="false" :dismissible="!busy"
-    :description="selection?.target.name" :ui="{ description: 'sr-only', content: 'max-w-sm' }"
+    :description="dialogDescription"
+    :ui="{ title: 'wrap-anywhere', description: selection?.archive ? undefined : 'sr-only', content: 'max-w-sm' }"
     @update:open="!$event && close()"
   >
     <template #body>
       <UForm v-if="selection" :state="{ name }" class="space-y-5" @submit="submit">
-        <p v-if="selection.archive" class="wrap-anywhere">
-          {{ selection.target.name }}
-        </p>
-        <UFormField v-else label="Название" name="name" :ui="{ label: 'sr-only' }">
+        <UFormField v-if="!selection.archive" label="Название" name="name" :ui="{ label: 'sr-only' }">
           <UInput v-model="name" class="w-full" autofocus required :maxlength="200" />
         </UFormField>
         <p v-if="error" role="alert" class="text-sm text-error">
@@ -189,7 +193,7 @@ async function submit() {
             Отмена
           </UButton>
           <UButton type="submit" :loading="busy" :disabled="!selection.archive && !name.trim()">
-            {{ selection.archive ? 'В архив' : 'Сохранить' }}
+            {{ selection.archive ? 'Убрать' : 'Сохранить' }}
           </UButton>
         </div>
       </UForm>

@@ -82,7 +82,7 @@ const menuItems = computed<MenuItem[]>(() => {
     { action: 'memory', label: 'Память' },
     { action: 'configure', label: 'Настроить обзор' },
     rename,
-    { action: 'archive', label: 'В архив', danger: true },
+    { action: 'archive', label: 'Убрать', danger: true },
   ]
   const entryItems: MenuItem[] = target.entry.folder ? [
     { action: 'new-note', label: 'Новая заметка' },
@@ -133,7 +133,7 @@ const confirmationText = computed(() => {
   const target = confirmation.value
   if (!target) return ''
   const title = targetTitle(target)
-  if (target.type === 'section') return `Отправить «${title}» в архив?`
+  if (target.type === 'section') return `Убрать раздел «${title}»?`
   return `Удалить «${title}»${target.entry.folder ? ' вместе с содержимым' : ''}?`
 })
 
@@ -200,14 +200,16 @@ defineExpose({ showMenu, menuTarget })
 
   <UModal
     :open="!!confirmation" :title="confirmationText" :close="false" :dismissible="!busy"
-    :content="{ onCloseAutoFocus: closeDialogFocus }" :ui="{ content: 'max-w-sm' }"
+    :description="confirmation?.type === 'section' ? 'Вернуть его будет нельзя.' : undefined"
+    :content="{ onCloseAutoFocus: closeDialogFocus }"
+    :ui="{ title: confirmation?.type === 'section' ? 'wrap-anywhere' : undefined, content: 'max-w-sm' }"
     @update:open="!$event && !busy && (confirmation = undefined)"
   >
     <template #body>
       <div class="flex justify-end gap-2">
         <UButton type="button" color="neutral" variant="ghost" autofocus :disabled="busy" @click="confirmation = undefined">Отмена</UButton>
         <UButton type="button" color="error" :loading="busy" @click="confirmAction">
-          {{ confirmation?.type === 'section' ? 'В архив' : 'Удалить' }}
+          {{ confirmation?.type === 'section' ? 'Убрать' : 'Удалить' }}
         </UButton>
       </div>
     </template>
