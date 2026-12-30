@@ -4,7 +4,7 @@ import type { ModelProvider } from '../server/assistant/provider'
 import { png } from '../tests/image-fixtures'
 import { reconnectPhrase, reconnectPrefix, sportProvider } from '../tests/fixtures/sport'
 import { chatHighlightSession } from './chat-highlight-scenario'
-import { chatSession, heldPhrase, parallelPhrase } from './chat-scenario'
+import { chatSession, heldNotePhrase, heldPhrase, parallelPhrase } from './chat-scenario'
 import { computedPhrase, computedSession, passBalancePhrase, passBalanceSession } from './computed-scenario'
 import { journalQuestion, journalRecord, journalSession } from './journal-scenario'
 import { draftStarted, modelKey, photoPhrase, releaseResponse } from './model-config'
@@ -147,7 +147,7 @@ globalThis.fetch = async (input, init) => {
     { type: 'response.output_text.done', ...part, text: raw, logprobs: [] },
     { type: 'response.content_part.done', ...part, part: text },
   ]
-  return phrase === reconnectPhrase || phrase === heldPhrase
+  return phrase === reconnectPhrase || phrase === heldPhrase || phrase === heldNotePhrase
     ? sse(message, prefix, { wait: release.promise, frames: suffix })
     : sse(message, [...prefix, ...suffix])
 }

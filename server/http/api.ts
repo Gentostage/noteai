@@ -118,6 +118,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
       case 'GET /api/planner/reminders': return planner.reminders()
       case 'POST /api/planner/reminders': return planner.respond(request)
       case 'GET /api/planner/tree': return planner.tree()
+      case 'GET /api/planner/notes': return planner.notes(event)
 
       case 'GET /api/notes': return notes.read(event)
       case 'POST /api/notes': return notes.edit(request)

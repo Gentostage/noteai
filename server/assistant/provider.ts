@@ -1,11 +1,38 @@
 import { z } from 'zod'
-import { replyKinds } from '../../shared/chat'
+import { maxChatTargets, replyKinds } from '../../shared/chat'
 
+const targetSchema = z.strictObject({
+  kind: z.enum(['entry', 'section', 'collection']), id: z.string(), open: z.boolean(),
+})
 export const replySchema = z.strictObject({
   kind: z.enum(replyKinds), text: z.string(),
   transitions: z.array(z.strictObject({ sectionId: z.string().nullable(), draft: z.string() })).optional(),
+  targets: z.array(targetSchema).optional(),
 })
+export type ModelTarget = z.infer<typeof targetSchema>
 export type ModelReply = z.infer<typeof replySchema>
+
+const targetId = z.uuid().toLowerCase()
+
+export function modelTargets(input: unknown): ModelTarget[] {
+  if (!Array.isArray(input)) return []
+  const targets = new Map<string, ModelTarget>()
+  for (const raw of input) {
+    const parsed = targetSchema.safeParse(raw)
+    if (!parsed.success) continue
+    const id = targetId.safeParse(parsed.data.id)
+    if (!id.success) continue
+    const key = parsed.data.kind + '/' + id.data
+    if (!targets.has(key)) targets.set(key, { ...parsed.data, id: id.data, open: input.length === 1 && parsed.data.open })
+    if (targets.size === maxChatTargets) break
+  }
+  return [...targets.values()]
+}
+
+export function cleanReplyTargets(input: unknown) {
+  if (typeof input !== 'object' || input === null || !('targets' in input)) return input
+  return { ...input, targets: modelTargets(input.targets) }
+}
 
 export type ToolSpec = { name: string, description: string, parameters: Record<string, unknown> }
 export type ToolCall = { id: string, name: string, arguments: string }

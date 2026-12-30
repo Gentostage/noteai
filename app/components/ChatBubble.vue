@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ChatTransition, MessageItem, ProposalPart } from '#shared/chat'
+import type { ChatTarget, ChatTransition, MessageItem, ProposalPart } from '#shared/chat'
 import { RequestError } from '~/composables/useNoteApi'
 import type { RuleDecision } from '~/composables/useChatMessages'
 
@@ -14,6 +14,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   retry: [], undone: [], openTransition: [target: ChatTransition & { name: string, chatId?: string }],
+  openTarget: [target: ChatTarget]
   decideRule: [decision: RuleDecision]
   decidePhoto: [id: string, decision: RuleDecision]
 }>()
@@ -59,7 +60,6 @@ const text = computed(() => {
     .replace('Проверьте AI_PROXY_URL на сервере.', 'Проверьте настройки подключения.')
     .replace('Ответ модели достиг лимита токенов.', 'Ответ слишком длинный. Уточните запрос.')
 })
-const parts = computed(() => text.value.split(/(\*\*[^*\n]+\*\*)/g))
 const busy = ref(false)
 const error = ref('')
 const confirming = ref(false)
@@ -131,12 +131,7 @@ async function undo() {
       <p v-if="processing" role="status" class="truncate text-sm text-muted">
         {{ message.steps.at(-1)?.label ?? (text ? 'Пишу ответ…' : 'Обрабатываю…') }}
       </p>
-      <p v-if="text" class="wrap-anywhere whitespace-pre-wrap">
-        <template v-for="(part, index) in parts" :key="index">
-          <strong v-if="index % 2" class="font-semibold"><InlineText :text="part.slice(2, -2)" /></strong>
-          <InlineText v-else :text="part" />
-        </template>
-      </p>
+      <ChatAnswer :text="text" :targets="message.targets" @open="emit('openTarget', $event)" />
       <div v-if="report?.length" data-testid="chat-period-report" class="mt-3 space-y-3 text-sm">
         <section v-for="(group, index) in report" :key="index" :aria-labelledby="`${reportId}-${index}`">
           <h3 :id="`${reportId}-${index}`" class="text-[13px] font-medium wrap-anywhere text-muted"><InlineText :text="group.heading" /></h3>

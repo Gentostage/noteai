@@ -69,11 +69,16 @@ const overrides: Partial<Record<keyof typeof destinations, Record<string, SQL | 
   collections: { titleFieldId: null, excludeFromTotalsFieldId: null },
   fields: { required: sql`coalesce(item->'required', 'false'::jsonb)` },
   files: { clientId: sql`gen_random_uuid()` },
-  entries: { reminderVersion: sql`coalesce(item->'reminderVersion', '1'::jsonb)` },
+  entries: {
+    reminderVersion: sql`coalesce(item->'reminderVersion', '1'::jsonb)`,
+    pinned: sql`coalesce(item->'pinned', 'false'::jsonb)`,
+    editedAt: sql`coalesce(item->'editedAt', item->'updatedAt')`,
+  },
   reminders: { reminderVersion: sql`(select reminder_version from app.entries where id = (item->>'entryId')::uuid)` },
   messages: {
     clientId: sql`case when item->>'role' = 'user' then gen_random_uuid() end`,
     needsNewChat: sql`coalesce(item->'needsNewChat', 'false'::jsonb)`,
+    targets: sql`coalesce(item->'targets', '[]'::jsonb)`,
   },
   photoPlans: {
     id: sql`coalesce((item->>'id')::uuid, gen_random_uuid())`,

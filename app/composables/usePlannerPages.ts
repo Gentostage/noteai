@@ -22,7 +22,10 @@ export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undef
 // поэтому «Назад» ведёт на исходный экран. Тексты и черновики в history не попадают.
 export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: Ref<string>) {
   const historyKey = useAccountStorage().key('page:' + useSession().value!.generation)
-  const page = shallowRef<Page>({ sectionId: null })
+  const notebookAddress = () => new URLSearchParams(window.location.search).get('page') === 'notes'
+  const saved: Address | undefined = notebookAddress() ? window.history.state?.[historyKey] : undefined
+  const page = shallowRef<Page>({ sectionId: saved?.sectionId ?? null })
+  let notebookId: string | undefined
   const overlay = ref<Overlay>()
   const sectionId = computed(() => page.value.sectionId)
   const memory = computed(() => page.value.memory)
@@ -38,8 +41,18 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   function save(replace = true) {
     const address: Address = { ...page.value, tab: tab.value, plannerTab: plannerTab.value, day: day.value, overlay: overlay.value }
     const state = { ...window.history.state, [historyKey]: address }
-    if (replace) window.history.replaceState(state, '')
-    else window.history.pushState(state, '')
+    const url = new URL(window.location.href)
+    if (notebookId && sectionId.value === notebookId && !memory.value && !entry.value) url.searchParams.set('page', 'notes')
+    else if (notebookId && notebookAddress()) url.searchParams.delete('page')
+    if (replace) window.history.replaceState(state, '', url)
+    else window.history.pushState(state, '', url)
+  }
+
+  // В новой вкладке нет history.state. ID встроенного раздела берём из каталога
+  // текущего аккаунта, в адрес попадает только название страницы.
+  function registerNotebook(id: string) {
+    notebookId = id
+    if (notebookAddress() && sectionId.value !== id) go({ sectionId: id }, true)
   }
 
   function go(next: Page, replace = !!overlay.value) {
@@ -88,7 +101,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   })
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
-  return { sectionId, memory, entry, users, overlay, go, showOverlay, identify, back: () => window.history.back() }
+  return { sectionId, memory, entry, users, overlay, go, showOverlay, identify, registerNotebook, back: () => window.history.back() }
 }
 
 export function useEntryNavigation(
@@ -102,7 +115,8 @@ export function useEntryNavigation(
   // Дерево и Главная загружаются параллельно. Сохраняем последний выбор
   // до появления ID встроенного раздела, если человек ещё на той же странице.
   let openAfterCatalog: (() => void) | undefined
-  watch(catalog, () => {
+  watch(catalog, (model) => {
+    if (model?.notes) pages.registerNotebook(model.notes.id)
     openAfterCatalog?.()
     openAfterCatalog = undefined
   }, { once: true })
@@ -118,7 +132,8 @@ export function useEntryNavigation(
     const area = target.area ?? (isNotebook.value ? 'notes' : 'planner')
     const id = catalog.value[area]?.id
     if (!id) return
-    const back = origin || (isHome.value ? 'Главная' : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : 'Ежедневник')
+    const back = origin || (isHome.value ? 'Главная' : isNotebook.value ? 'Заметки'
+      : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : active.section.value?.name ?? 'Ежедневник')
     pages.go({ sectionId: id, entry: { key: newUuid(), back, target: { ...target, area } } }, replace)
   }
 

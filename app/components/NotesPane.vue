@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
 })
 
 function focusHeading() { heading.value?.focus({ preventScroll: true }) }
-defineExpose({ focusHeading })
+defineExpose({ focusHeading, editing: computed(() => dirty.value || !!draft.value?.busy || acting.value) })
 
 watch(() => props.entry?.key, (key) => {
   if (!key) {

@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util'
 import { cashScenario } from './cash'
 import { catScenario } from './cat'
 import { chatScenarios } from './chats'
+import { chatTargetScenario } from './chat-targets'
 import { computedScenarios } from './computed'
 import { deadlineTransferScenario } from './deadline-transfers'
 import { dialogueScenarios } from './dialogues'
@@ -27,7 +28,7 @@ import { widgetScenarios } from './widgets'
 
 const cases = [
   ...eventScenarios, existingEventScenario, eventDialogue, followupScenario, missingDateScenario, ...homeScenarios, ...rulesScenarios, upcomingScenario, notesScenario,
-  ...plannerScenarios, notebookScenario, ...formulaScenarios, ...deadlineScenarios, deadlineTransferScenario, goalScenario,
+  ...plannerScenarios, notebookScenario, chatTargetScenario, ...formulaScenarios, ...deadlineScenarios, deadlineTransferScenario, goalScenario,
   ...evaluationScenarios, ...dialogueScenarios, catScenario, cashScenario,
   ...computedScenarios, ...chatScenarios, chatExpenseScenario, ...widgetScenarios, widgetExpenseScenario, loanScenario, scopeRetryScenario,
 ]

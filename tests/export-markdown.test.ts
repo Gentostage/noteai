@@ -11,6 +11,8 @@ function entry(patch: Partial<Entry> = {}): Entry {
     id: '00000000-0000-4000-8000-000000000001',
     area: 'planner',
     folder: false,
+    pinned: false,
+    editedAt: null,
     parentId: null,
     position: 1,
     title: '',

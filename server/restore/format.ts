@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { replyKinds } from '../../shared/chat'
+import { maxChatTargetLabel, maxChatTargets, replyKinds } from '../../shared/chat'
 import { planSchema } from '../../shared/commands'
 import { aggregateSchema, decimalSchema, fieldTypeSchema } from '../../shared/fields'
 import { maxFileSize } from '../../shared/files'
@@ -47,6 +47,10 @@ const pending = z.strictObject({
   commands: planSchema.refine(commands => commands.every(c => ['createRecord', 'updateRecord', 'deleteRecord'].includes(c.op))),
 })
 
+const chatTargets = z.strictObject({
+  kind: z.enum(['entry', 'section', 'collection']), id, label: z.string().min(1).max(maxChatTargetLabel), open: flag.optional(),
+}).array().max(maxChatTargets).refine(targets => targets.filter(target => target.open).length <= 1)
+
 // Схемы описывают публичный формат. Вложенные формулы, запросы и роли проверяет
 // движок, когда уже доступны все объекты, в том числе ссылки вперёд.
 export const rows = {
@@ -78,11 +82,12 @@ export const rows = {
   memory: z.strictObject({ id, sectionId, title: text.max(100), text: text.max(200000), enabled: flag, createdBy, position, version })
     .refine(r => r.enabled ? ruleTextSchema.safeParse(r.text).success : [...r.text].length <= 100000),
   entries: z.strictObject({
-    id, area, folder: flag, parentId: id.nullable(), position, title: text, body: text, labelSectionId: sectionId,
+    id, area, folder: flag, pinned: flag.optional(), editedAt: instant.optional(),
+    parentId: id.nullable(), position, title: text, body: text, labelSectionId: sectionId,
     done: flag.nullable(), doneAt: instant.nullable(), startDate: date, endDate: date, startAt: instant.nullable(),
     endAt: instant.nullable(), reminder: reminderSchema.nullish(), reminderSetAt: instant.nullish(), reminderVersion: version.optional(),
     expiresAt: instant.nullable(), checkedLines: z.int32().nonnegative().array().nullable(), version, createdBy, ...timestamps, path,
-  }),
+  }).refine(entry => !entry.pinned || (entry.area === 'notes' && !entry.folder)),
   reminders: z.strictObject({ entryId: id, handledAt: reminderInstant, snoozedUntil: reminderInstant.nullable() }),
   entryLinks: z.strictObject({ sourceId: id, at: z.int32().nonnegative(), targetId: id.nullable() }),
   files: attachment,
@@ -92,8 +97,8 @@ export const rows = {
     id, chatId: id, openSectionId: sectionId, openMain: flag, needsNewChat: flag.optional(), position: position.positive(),
     transitions: z.strictObject({ sectionId, draft: text }).array(), role: z.enum(['user', 'assistant']), text,
     status: z.enum(['processing', 'done', 'error']), resultKind: z.enum(replyKinds).nullable(), replyTo: id.nullable(),
-    createdAt: instant, startedAt: instant.nullable(), completedAt: instant.nullable(),
-  }),
+    createdAt: instant, startedAt: instant.nullable(), completedAt: instant.nullable(), targets: chatTargets.optional(),
+  }).refine(message => !message.targets?.length || (message.role === 'assistant' && message.status === 'done')),
   messageFiles: z.strictObject({ messageId: id, fileId: id, position: z.int32().min(0).max(4) }),
   photoPlans: z.strictObject({
     id: id.optional(), messageId: id, sourceId: id, status: z.enum(['pending', 'accepted', 'declined', 'replaced', 'stale']),

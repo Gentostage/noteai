@@ -109,16 +109,30 @@ export function useWorkspacePanel(store: ReturnType<typeof useEntryDrafts>) {
     }
     return false
   }
-  async function beforeChange(id: string) {
+  function beforeChange(id: string): Promise<boolean>
+  function beforeChange(id: string, version: number): Promise<number | false>
+  async function beforeChange(id: string, version?: number) {
     const pending = drafts.value.filter(draft => contains(id, draft.id ?? draft.parentId ?? undefined))
     for (const draft of pending) {
+      const previousVersion = draft.version
+      if (version !== undefined && draft.busy && !draft.conflict) await new Promise<void>((resolve) => {
+        const stop = watch(() => draft.busy, (busy) => {
+          if (busy) return
+          stop()
+          resolve()
+        })
+      })
       if (!draft.busy) await store.flush(draft)
       if (entryDirty(draft)) {
         toast.add({ title: 'Сначала сохраните правку заметки или разрешите конфликт.', color: 'error' })
         return false
       }
+      // Продолжаем с новой версией только после своей правки исходной записи.
+      if (version !== undefined && draft.id === id && version === previousVersion && draft.groupId) {
+        version = draft.version ?? version
+      }
     }
-    return true
+    return version ?? true
   }
 
   return { layout, tree, groupNames, drafts, loadTree, loadGroups, saveGroup, resize, adjustWidth, beforeChange, contains }

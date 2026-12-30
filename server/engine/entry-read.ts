@@ -4,8 +4,10 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import { entryFileTokens, entryPreview } from '../../shared/entry-links'
-import { entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview, type NotebookTree } from '../../shared/planner'
-import { withTransaction, type Tx } from '../db'
+import {
+  entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview, type NotebookPage, type NotebookPageItem, type NotebookTree,
+} from '../../shared/planner'
+import { db, withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
 import { resolveFiles } from '../files'
 import { EngineError, parse } from './errors'
@@ -27,7 +29,7 @@ function instant(t: AnyPgColumn) {
 }
 
 export const entryPreviewColumns = {
-  area: entries.area, folder: entries.folder, updatedAt: entries.updatedAt,
+  area: entries.area, folder: entries.folder, pinned: entries.pinned, updatedAt: entries.updatedAt,
   id: entries.id, parentId: entries.parentId, position: entries.position,
   title: entries.title, preview: sql<string>`left(${entries.body}, 520)`.mapWith(entryPreview),
   labelSectionId: entries.labelSectionId, done: entries.done, reminder: entries.reminder,
@@ -78,10 +80,29 @@ export async function readNotebookTree({ pool, scope }: Context): Promise<Notebo
     access?.requireArea('notes')
     const items = await tx.select({
       id: entries.id, parentId: entries.parentId, folder: entries.folder, title: entries.title, version: entries.version,
+      pinned: entries.pinned,
     }).from(entries).where(and(eq(entries.area, 'notes'), eq(entries.archived, false), access?.entryFilter()))
       .orderBy(...notebookOrder)
-    return { items }
+    return { items: items.map(({ pinned, ...item }) => pinned ? { ...item, pinned } : item) }
   }, 'read')
+}
+
+export async function readNotebookPage(limit: number, { pool }: Pick<Context, 'pool'>): Promise<NotebookPage> {
+  const notes = sql`select id, parent_id, title, version, pinned, coalesce(edited_at, updated_at) as edited_at
+    from app.entries where area = 'notes' and not folder and not archived`
+  const { rows } = await db(pool).execute<NotebookPageItem>(sql`
+    with shown as (
+      ${notes} and pinned
+      union all
+      (${notes} and not pinned order by edited_at desc, id limit ${limit + 1})
+    )
+    select n.id, n.title, n.version, n.pinned, p.title as "folderName",
+      to_char(n.edited_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "editedAt"
+    from shown n left join app.entries p on p.id = n.parent_id
+    order by n.pinned desc, n.edited_at desc, n.id`)
+  const pinned = rows.filter(row => row.pinned)
+  const recent = rows.slice(pinned.length)
+  return { pinned, recent: recent.slice(0, limit), more: recent.length > limit }
 }
 
 export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now = new Date(), scope }: Context): Promise<EntryPage> {

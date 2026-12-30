@@ -35,9 +35,11 @@ const compactValues = z.looseObject({}).optional()
 const cursor = z.int().nonnegative().optional()
 
 export function compactCatalog(catalog: Awaited<ReturnType<typeof describeCatalog>>) {
-  const { schemaVersion, sections, collections } = catalog
+  const { schemaVersion, sections, collections, planner, notes } = catalog
   return {
     schemaVersion,
+    ...(planner && { planner: { id: planner.id, name: planner.name } }),
+    ...(notes && { notes: { id: notes.id, name: notes.name } }),
     sections: sections.map(({ id, name, hiddenOnHome }) => ({ id, name, hiddenOnHome: hiddenOnHome ?? false })),
     collections: collections.map(({ id, sectionId, name, event }) => ({ id, sectionId, name, ...(event ? { event } : {}) })),
   }
@@ -121,7 +123,7 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. keep без срока хранения, restore из архива. reminder (create/update, planner): off — не напоминать, null — обычный. startAt: start в начале, 5m/15m/30m/1h/1d до, обычно 15m. Без времени: morning в 9:00 первого дня (обычно), eve накануне в 18:00.',
+  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. pin: pinned (заметки). keep без срока, restore из архива. reminder (create/update, planner): off — не напоминать, null — обычный. startAt: start в начале, 5m/15m/30m/1h/1d до, обычно 15m. Без времени: morning в 9:00 первого дня (обычно), eve накануне в 18:00.',
     z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
       if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
       if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
@@ -130,7 +132,8 @@ const tools = [
       return ctx.photos.attach(commands, ctx)
     },
     z.strictObject({ photos: z.literal(true).optional(), commands: z.array(z.looseObject({
-      op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore']),
+      op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore', 'pin']),
+      pinned: z.boolean().optional(),
       reminder: reminderSchema.nullable().optional(),
     })) })),
   tool('readRecipe', 'Справка о командах.',

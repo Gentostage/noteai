@@ -21,7 +21,9 @@ it('добавляет хранилище к 0020, сохраняя исходн
     const { rows: [original] } = await pool.query("insert into app.entries (area, body) values ('notes', $1) returning *", [body])
     await migrate(database, config)
     expect(await database.select().from(files)).toEqual([])
-    expect((await pool.query('select * from app.entries')).rows).toEqual([{ ...original, reminder: null, reminder_version: 1, reminder_set_at: null }])
+    expect((await pool.query('select * from app.entries')).rows).toEqual([{
+      ...original, reminder: null, reminder_version: 1, reminder_set_at: null, pinned: false, edited_at: null,
+    }])
     expect(await readEntry(original!.id, { pool })).toMatchObject({ entry: { body }, files: [], links: [] })
   }
   finally { await instance.close() }

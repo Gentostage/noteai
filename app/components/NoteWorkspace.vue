@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { today } from '@internationalized/date'
-import type { ChatItem, ChatTransition } from '#shared/chat'
+import type { ChatItem, ChatTarget, ChatTransition } from '#shared/chat'
 import type { GoalView } from '#shared/goals'
 import type { DataChange, DataTarget } from '#shared/live'
 import type { Session } from '#shared/model'
@@ -27,6 +27,7 @@ const journalOpener = shallowRef<HTMLElement>()
 const selectedGoal = shallowRef<{ goal: GoalView, opener: HTMLElement }>()
 const sectionControls = useTemplateRef('sectionControls')
 const notesPane = useTemplateRef('notesPane')
+const entryEditor = useTemplateRef('entryEditor')
 const notesRevision = ref(0)
 const goalRevision = ref(0)
 const entryUpdates = shallowRef<DataChange[]>([])
@@ -59,9 +60,10 @@ const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Д�
   : isNotebook.value ? 'Запиши заметку «Идеи»' : 'Добавь запись за сегодня')
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value)
+const notesPage = computed(() => isNotebook.value && !memory.value && !plannerPage.value)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes' : tableScreen.value ? 'tables' : 'other')
 const chatOpen = computed(() => !usersOpen.value && (wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat'))
-const chatIcon = computed(() => !!memory.value || isNotebook.value)
+const chatIcon = computed(() => !!memory.value || (isNotebook.value && !!plannerPage.value))
 const chatLeaving = ref(false)
 watch(chatOpen, (open) => {
   chatLeaving.value = !open && !wide.value && !usersOpen.value && !reducedMotion.matches
@@ -96,6 +98,7 @@ watch(pageKey, (_key, _previous, onCleanup) => {
 const sidebarProps = computed(() => ({
   sections: catalog.value?.sections ?? [], schemaVersion: catalog.value?.schemaVersion,
   planner: catalog.value?.planner, notes: catalog.value?.notes,
+  notesPage: notesPage.value,
   selected: sectionId.value, entryId: isNotebook.value ? plannerPage.value?.target.id : undefined,
   profile: profileOpen.value || usersOpen.value, tree: tree.value, drafts: panel.drafts.value,
   groupNames: groupNames.value, saveGroup: panel.saveGroup, beforeChange: panel.beforeChange,
@@ -245,13 +248,22 @@ const chatStore = useNoteChat((changes) => {
 }, () => {
   void refreshAccount()
   if (profileOpen.value) void reminders.settings.refresh()
-}, chatHighlights.changed)
+}, chatHighlights.changed, (target) => {
+  const field = document.activeElement
+  if (!chatOpen.value || entryEditor.value?.editing || notesPane.value?.editing
+    || document.querySelector('[role="dialog"], [role="menu"]')
+    || (field?.matches('input, textarea, [contenteditable="true"]') && !field.closest('.chat-pane'))) return
+  openChatTarget(target)
+})
 const area = computed(() => chatStore.areaFor(sectionId.value))
 const draft = computed({
   get: () => area.value.selected?.draft ?? '',
   set: (value: string) => { if (area.value.selected) chatStore.editDraft(area.value.selected, value) },
 })
 watch(area, chatStore.activate, { immediate: true, flush: 'sync' })
+// Если за время ответа человек ушёл и вернулся, старый запрос уже не должен его переносить.
+watch([pageKey, plannerDay, chatOpen, overlay, () => area.value.selected, searchOpen, historyOpen, journalOpen],
+  chatStore.cancelOpening, { flush: 'sync' })
 const { connected } = chatStore
 
 function plannerChanged() {
@@ -286,7 +298,7 @@ function openNote(id: string) {
 }
 
 watch(plannerPage, (next, previous) => {
-  if (!previous || next || memory.value) return
+  if (!previous || next || memory.value || overlay.value === 'chat') return
   void nextTick(() => {
     if (document.activeElement?.closest('.workspace-sidebar')) return
     const { id, startAt } = previous.target
@@ -415,6 +427,25 @@ function openChatTransition({ sectionId: id, name, draft: text, chatId }: ChatTr
   void reveal(true)
 }
 
+function openChatTarget(target: ChatTarget) {
+  if (target.unavailable) return
+  // На телефоне полноэкранный чат остаётся отдельным шагом «Назад».
+  if (target.kind === 'entry') {
+    if (!target.area) return
+    if (plannerPage.value?.target.id !== target.id) openEntry({ id: target.id, area: target.area }, undefined, false)
+    else if (!wide.value) pages.go({ sectionId: sectionId.value, entry: plannerPage.value }, false)
+  }
+  else {
+    const id = target.kind === 'section' ? target.id : target.sectionId
+    if (!id) return
+    pages.go({ sectionId: id }, false)
+    if (sectionId.value !== id || plannerPage.value) return
+    selectTab(target.kind === 'collection' ? target.id : overviewTab)
+    if (!section.value || (target.kind === 'collection' && !collection.value)) void refresh()
+  }
+  if (wide.value) void reveal()
+}
+
 function startSection(text = 'Создай раздел ') {
   if (!isHome.value || memory.value || plannerPage.value || usersOpen.value) openArea(null)
   if (!area.value.selected) chatStore.create(area.value)
@@ -464,7 +495,7 @@ const sidebarEvents = {
   configure: (id: string) => { openArea(id); configureOverview(true) },
   entriesChanged: treeChanged, sectionsChanged: refresh,
   deleted: (id: string) => {
-    if (panel.contains(id, plannerPage.value?.target.id)) pages.go({ sectionId: null }, true)
+    if (panel.contains(id, plannerPage.value?.target.id)) pages.go({ sectionId: catalog.value?.notes?.id ?? null }, true)
   },
 }
 </script>
@@ -501,6 +532,10 @@ const sidebarEvents = {
         <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1">
           <h1 v-if="section && !memory && !plannerPage" class="page-title">{{ section.name }}</h1>
         </div>
+        <UButton
+          v-if="notesPage" icon="i-lucide-square-pen" variant="ghost" color="neutral" aria-label="Новая заметка"
+          title="Новая заметка" @click="openEntry({ area: 'notes' })"
+        />
         <SessionControls
           v-if="section && !memory && !plannerPage" ref="sectionControls"
           :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
@@ -529,6 +564,11 @@ const sidebarEvents = {
           :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
           :store="entryDrafts" :drafts="taskDrafts" :revision="visibleListRevision" @changed="treeChanged" @open="openEntry"
         />
+        <NotebookPage
+          v-if="isNotebook" v-show="notesPage" :visible="notesPage" :revision="visibleListRevision"
+          :time-zone="session.timeZone" :desktop="wide" :before-change="panel.beforeChange"
+          @open="openNote" @create="openEntry({ area: 'notes' })" @changed="treeChanged"
+        />
         <UsersPage v-if="usersOpen" @updated="refreshAccount" />
         <main
           v-else-if="memory" class="min-h-0 min-w-0 flex-1"
@@ -551,7 +591,7 @@ const sidebarEvents = {
           @open-calculation="showCalculation"
         />
         <PlannerEditor
-          v-else-if="plannerPage && catalog" :key="plannerPage.key" class="flex-1" :target="plannerPage.target" :back="plannerPage.back"
+          v-else-if="plannerPage && catalog" ref="entryEditor" :key="plannerPage.key" class="flex-1" :target="plannerPage.target" :back="plannerPage.back"
           :sections="catalog.sections" :store="entryDrafts" :updates="entryUpdates" :time-zone="session.timeZone"
           @identify="pages.identify" @back="pages.back" @changed="treeChanged" @list="showEntryList"
           @open="openEntry" @quick="showQuick" @memory="openMemory('section')" @archive="pages.showOverlay('archive')"
@@ -565,7 +605,7 @@ const sidebarEvents = {
       :mobile="!wide" :animate-slide="!wide && !reducedMotion.matches"
       :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory"
       :blocked-reason="chatBlocked"
-      :memory="!!memory" :home="isHome" :planner="isPlanner" :notebook="isNotebook"
+      :memory="!!memory" :home="isHome" :planner="isPlanner" :notebook="isNotebook" :notes-page="notesPage"
       :section-name="sectionName" :sections="sections" :example="memory ? undefined : example"
       :area-error="area.error" :refresh-area="reloadChats"
       :refresh="chatStore.refresh" :load-more="chatStore.loadMore" :send="chatStore.send"
@@ -573,12 +613,12 @@ const sidebarEvents = {
       :decide-rule="chatStore.decideRule" :rule-decisions="chatStore.ruleDecisions"
       :decide-photo="chatStore.decidePhoto" :photo-decisions="chatStore.photoDecisions"
       @reveal="reveal" @collapse="collapse" @history="openHistory" @create="createChat" @open-transition="openChatTransition"
-      @slide-finished="chatLeaving = false"
+      @open-target="openChatTarget" @slide-finished="chatLeaving = false"
     />
     <ReminderCard v-if="catalog && reminders.card.items.length" :card="reminders.card" class="reminder" />
     <PlannerArchive v-if="overlay === 'archive'" :revision="plannerRevision" @back="pages.back" @changed="plannerChanged" />
     <NotebookSearch
-      v-if="searchOpen" :planner="catalog?.planner" :sections="catalog?.sections ?? []" :tree="tree" :tables-title="groupNames.tables"
+      v-if="searchOpen" :planner="catalog?.planner" :notes="catalog?.notes" :sections="catalog?.sections ?? []" :tree="tree" :tables-title="groupNames.tables"
       @close="searchOpen = false" @open="openNote" @profile="openMemory('profile')" @journal="searchJournal"
       @select="openArea" @changed="treeChanged"
     />

@@ -21,7 +21,7 @@ export type DialogueTurn = {
   modelSteps?: number
   steps: ChatStep[]
   input?: Pick<ModelInput, 'instructions' | 'history' | 'data'>
-  reply?: Pick<typeof messages.$inferSelect, 'id' | 'text' | 'resultKind' | 'transitions' | 'openSectionId' | 'openMain'>
+  reply?: Pick<typeof messages.$inferSelect, 'id' | 'text' | 'resultKind' | 'transitions' | 'targets' | 'openSectionId' | 'openMain'>
 }
 
 export type ChatTarget = { sectionId: string | null, chatId?: string | null }
@@ -36,7 +36,7 @@ export type DialogueScenario = {
     | 'events-money' | 'events-supply' | 'events-hours' | 'events-existing' | 'events-dialogue' | 'events-followups' | 'events-missing-date'
     | 'home-hide' | 'home-restore' | 'home-first' | 'home-pin' | 'home-unpin'
     | 'rules-new-money' | 'rules-new-training' | 'rules-new-reading' | 'rules-behavior' | 'rules-suggestion' | 'rules-upcoming' | 'notes-lifecycle'
-    | 'planner-main' | 'planner-chat' | 'planner-section' | 'notebook'
+    | 'planner-main' | 'planner-chat' | 'planner-section' | 'notebook' | 'chat-targets'
     | 'formula-linked' | 'formula-ratio'
     | 'deadlines-new' | 'deadlines-existing' | 'deadlines-transfers'
     | 'goals'

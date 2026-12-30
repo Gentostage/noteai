@@ -64,6 +64,7 @@ const dirty = computed(() => !!draft.value && entryDirty(draft.value))
 const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
 const uploading = ref(false)
 const manageable = computed(() => !!draft.value?.id && !draft.value.busy && !pending.value && !dirty.value && !uploading.value)
+defineExpose({ editing: computed(() => dirty.value || !!draft.value?.busy || pending.value || uploading.value || !!modal.value) })
 const values = computed(() => draft.value?.values)
 const richText = computed(() => !values.value?.checkedLines)
 const attachable = computed(() => draft.value && !draft.value.expiresAt && !draft.value.conflict && richText.value && !pending.value)
@@ -382,6 +383,14 @@ async function perform(command: EntryCommand, extending = false) {
     problem.value = error
   })
   if (!result && problem.value) return
+  if (result && command.op === 'pin') {
+    const current = draft.value
+    const receipt = result.entries.find(entry => entry.id === command.id)
+    if (receipt && current?.id === receipt.id && current.version === command.expectedVersion) {
+      current.version = receipt.version
+      if (detail.value) detail.value = { ...detail.value, entry: { ...detail.value.entry, pinned: command.pinned, version: receipt.version } }
+    }
+  }
   modal.value = undefined
   if (result && command.op === 'move' && command.area) emit('list', command.area)
   else if (result && command.op === 'delete') emit('back')
@@ -410,6 +419,18 @@ const menu = computed<DropdownMenuItem[][]>(() => {
   ]
   if (current.values.checkedLines) actions.push({ label: 'Изменить список', onSelect: () => { void textBox.value?.startEditing() } })
   if (!current.id) return [actions]
+  if (notebook.value) {
+    // У только что созданной заметки есть квитанция, но ещё нет снимка чтения.
+    const pinned = detail.value?.entry.pinned ?? false
+    actions.push({
+      label: pinned ? 'Открепить' : 'Закрепить', disabled: !manageable.value,
+      onSelect: () => {
+        if (current.id && current.version !== undefined) {
+          void perform({ op: 'pin', id: current.id, expectedVersion: current.version, pinned: !pinned })
+        }
+      },
+    })
+  }
   const placement: DropdownMenuItem[] = [
     { label: 'Переместить', disabled: !manageable.value, onSelect: () => { modal.value = 'parent' } },
     { label: notebook.value ? 'Перенести в ежедневник' : 'Перенести в заметки', disabled: !manageable.value, onSelect: () => {

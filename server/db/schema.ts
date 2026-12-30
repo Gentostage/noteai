@@ -11,7 +11,7 @@ import type { GoalQuery, GoalView } from '../../shared/goals'
 import type { EventSpec } from '../../shared/events'
 import type { CellValue, ChartMeta } from '../../shared/model'
 import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widgets'
-import { replyKinds, type ChatTransition, type PhotoPlan } from '../../shared/chat'
+import { replyKinds, type ChatTransition, type PhotoPlan, type StoredChatTarget } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
 import { entryAreas, type EntryBinding } from '../../shared/planner'
 import type { Reminder } from '../../shared/reminders'
@@ -105,6 +105,8 @@ export const entries = app.table('entries', {
   createdBy: text('created_by', { enum: ['user', 'ai'] }).notNull().default('user'),
   createdAt: instant('created_at').notNull().defaultNow(),
   updatedAt: instant('updated_at').notNull().defaultNow(),
+  pinned: boolean().notNull().default(false),
+  editedAt: instant('edited_at'),
 }, t => [
   check('entry_period', sql`(${t.startDate} is null or ${t.startAt} is null)
     and (${t.endDate} is null or (${t.startDate} is not null and ${t.endDate} >= ${t.startDate}))
@@ -117,12 +119,15 @@ export const entries = app.table('entries', {
   check('entry_length', sql`char_length(${t.body}) <= 100000 and char_length(${t.title}) <= 300`),
   check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
   check('entry_folder', sql`not ${t.folder} or (${t.area} = 'notes' and btrim(${t.title}) <> '' and ${t.body} = '')`),
+  check('entry_pinned', sql`not ${t.pinned} or (${t.area} = 'notes' and not ${t.folder} and not ${t.archived})`),
   check('entry_area', sql`${t.area} = 'planner' or (${t.area} = 'notes'
     and ${t.startDate} is null and ${t.startAt} is null and ${t.endDate} is null and ${t.endAt} is null
     and ${t.done} is null and ${t.doneAt} is null and ${t.checkedLines} is null
     and ${t.expiresAt} is null and ${t.clearedAt} is null)`),
   index('entry_area_order').on(t.area, t.position, t.id).where(sql`not ${t.archived}`),
   index('entry_children').on(t.parentId, t.position).where(sql`not ${t.archived}`),
+  index('entry_notebook_recent').on(t.pinned, sql`coalesce(${t.editedAt}, ${t.updatedAt}) desc`, t.id)
+    .where(sql`${t.area} = 'notes' and not ${t.folder} and not ${t.archived}`),
   index('entry_dates').on(t.startDate).where(sql`not ${t.archived} and ${t.startDate} is not null`),
   index('entry_times').on(t.startAt).where(sql`not ${t.archived} and ${t.startAt} is not null`),
   index('entry_expiry').on(t.expiresAt).where(sql`${t.expiresAt} is not null and ${t.clearedAt} is null`),
@@ -236,6 +241,7 @@ export const messages = app.table('messages', {
   openSectionId: uuid('open_section_id').references(() => sections.id),
   openMain: boolean('open_main').notNull().default(false),
   transitions: jsonb().$type<ChatTransition[]>().notNull().default([]),
+  targets: jsonb().$type<StoredChatTarget[]>().notNull().default([]),
   needsNewChat: boolean('needs_new_chat').notNull().default(false),
   position: integer().generatedAlwaysAsIdentity().unique(),
   clientId: text('client_id').unique(),
@@ -437,7 +443,12 @@ export type Rule = typeof rules.$inferSelect
 type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
-export type PlannerEntry = typeof entries.$inferSelect & { links?: EntryBinding[] }
+// В сохранённых снимках журнала до 0026 этих двух полей нет.
+export type PlannerEntry = Omit<typeof entries.$inferSelect, 'pinned' | 'editedAt'> & {
+  pinned?: boolean
+  editedAt?: string | null
+  links?: EntryBinding[]
+}
 export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }
 export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot)
   & { goalResults?: GoalView[] }

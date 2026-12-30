@@ -82,6 +82,9 @@ test('Переход в раздел до ответа Главной показ
   ])
   await connected(page, app.origin)
   await expect(page.getByTestId('home-page')).toBeVisible()
+  // Каркас уже виден во время первого GET /home. Задерживаем только обновление
+  // каталога, иначе первая загрузка прервётся ещё до появления раздела в панели.
+  await expect(button(page.getByTestId('home-page'), 'Открыть раздел «Архив»')).toBeVisible()
   // Ответ с новой структурой не успевает прийти до перехода.
   const held = Promise.withResolvers<undefined>()
   await page.route('**/api/home*', async (route) => {

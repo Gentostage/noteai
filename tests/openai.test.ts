@@ -222,8 +222,11 @@ describe('OpenAI Responses API', () => {
           properties: {
             kind: { type: 'string', enum: ['saved', 'answer', 'clarification'] },
             text: { type: 'string' }, transitions: expect.objectContaining({ type: 'array' }),
+            targets: expect.objectContaining({ type: 'array', items: expect.objectContaining({
+              required: ['kind', 'id', 'open'], additionalProperties: false,
+            }) }),
           },
-          required: ['kind', 'text', 'transitions'], additionalProperties: false,
+          required: ['kind', 'text', 'transitions', 'targets'], additionalProperties: false,
         }),
       } },
       store: false,
@@ -256,6 +259,17 @@ describe('OpenAI Responses API', () => {
       sse(completed({ ...message, content: [{ ...textPart, text }] })),
     )
     await expect(start(fetch).step(stepInput())).rejects.toThrow('Модель вернула ответ в неверном формате.')
+  })
+
+  it('сохраняет ответ с ошибочными целями и снимает открытие при нескольких вариантах', async () => {
+    const valid = { kind: 'entry', id: 'a8fc62d9-78ee-467b-b465-f55193b58b22', open: true }
+    const targets = [valid, { kind: 'unknown', id: valid.id, open: true }, { ...valid, id: 'не идентификатор' }]
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(sse(completed({
+      ...message, content: [{ ...textPart, text: JSON.stringify({ ...reply, targets }) }],
+    })))
+    await expect(start(fetch).step(stepInput())).resolves.toEqual({
+      calls: [], reply: { ...reply, targets: [{ ...valid, open: false }] },
+    })
   })
 
   it('сообщает об отсутствии настроенного ключа до запроса', () => {

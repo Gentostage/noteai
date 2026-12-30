@@ -68,6 +68,7 @@
 }
 
 :deep(.sidebar-row.is-current),
+.sidebar-group.is-current,
 .sidebar-group.is-drop-target,
 :deep(.sidebar-row.is-drop-target) {
   color: var(--sidebar-accent);
@@ -98,6 +99,7 @@
 
 :deep(.sidebar-link:focus-visible),
 .sidebar-group-link:focus-visible,
+.sidebar-group-toggle:focus-visible,
 .sidebar-icon:focus-visible,
 :deep(.sidebar-menu-button:focus-visible) {
   outline: 2px solid var(--sidebar-accent);
@@ -115,6 +117,25 @@
 .sidebar-group-link {
   min-block-size: 0;
   height: 100%;
+}
+
+.sidebar-group-toggle {
+  position: relative;
+  display: flex;
+  flex: 0 0 22px;
+  align-items: center;
+  min-inline-size: 0;
+  min-block-size: 0;
+  height: 100%;
+  border-radius: 7px;
+}
+
+.sidebar-group-toggle:hover {
+  background: var(--sidebar-hover);
+}
+
+.sidebar-notes-link {
+  padding-inline-start: 0;
 }
 
 :deep(.sidebar-name-text) {

@@ -60,11 +60,13 @@ export function useChatScroll(
     else box.scrollTop = state.scrollTop
   }
 
-  watch([() => props.state?.key, () => props.collapsed], restoreScroll, { flush: 'post' })
+  // При возврате из другой области на телефоне одновременно меняется список
+  // и завершается v-show у его предка. До конца обновления высота ещё нулевая.
+  watch([() => props.state?.key, () => props.collapsed], () => nextTick(restoreScroll))
   watch([
     () => lastMessage.value?.id, () => lastMessage.value?.text,
     () => lastMessage.value?.changes.length, () => lastMessage.value?.steps.length,
-    () => lastMessage.value?.outcome?.label, () => lastMessage.value?.transitions, () => lastMessage.value?.proposal,
+    () => lastMessage.value?.outcome?.label, () => lastMessage.value?.transitions, () => lastMessage.value?.targets, () => lastMessage.value?.proposal,
     () => lastMessage.value?.needsNewChat, () => lastMessage.value?.ruleSuggestion?.status, () => lastMessage.value?.photoPlan,
     () => props.state?.pending,
   ], () => {

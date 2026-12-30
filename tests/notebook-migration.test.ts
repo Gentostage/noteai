@@ -27,12 +27,12 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
     const [planner] = await database.select().from(sections).where(eq(sections.builtin, 'planner'))
     const [sameName] = await database.insert(sections).values({ name: 'Заметки', version: 7 }).returning()
     const [chat] = await database.insert(chats).values({ title: 'Пробный альбом', sectionId: planner!.id }).returning()
-    const [request] = await database.insert(messages).values({
-      chatId: chat!.id, role: 'user', clientId: 'old-album-request', text: 'Хочу собрать наброски', status: 'done',
-    }).returning()
-    await database.insert(messages).values({
-      chatId: chat!.id, role: 'assistant', replyTo: request!.id, text: 'Назвать альбом «Лес»?', status: 'done',
-    })
+    await pool.query(`with request as (
+      insert into app.messages (chat_id, role, client_id, text, status)
+      values ($1, 'user', 'old-album-request', 'Хочу собрать наброски', 'done') returning id
+    )
+    insert into app.messages (chat_id, role, reply_to, text, status)
+    select $1, 'assistant', id, 'Назвать альбом «Лес»?', 'done' from request`, [chat!.id])
     await database.insert(rules).values([
       { sectionId: planner!.id, title: 'Формат', text: 'Указывать размер листа в тексте', version: 3 },
       { sectionId: sameName!.id, title: 'Подпись', text: 'Записывать технику рисунка', enabled: false, version: 4 },
@@ -73,7 +73,11 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
         ('', null, null, null, null, null, '2032-04-01 00:00+00')
     `)
 
-    const { area, folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion, ...legacyColumns } = getTableColumns(entries)
+    const {
+      area, folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion,
+      pinned: _pinned, editedAt: _editedAt, ...legacyColumns
+    } = getTableColumns(entries)
+    const { targets: _targets, ...legacyMessages } = getTableColumns(messages)
     const originalRows = await database.select(legacyColumns).from(entries).orderBy(entries.position)
     const editedNote = originalRows.find(row => row.id === noteRootId)!
     const deletedEntry = originalRows.find(row => row.id === archivedChildId)!
@@ -91,7 +95,7 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
 
     const readRelatedData = async () => ({
       chats: await database.select().from(chats).orderBy(chats.id),
-      messages: await database.select().from(messages).orderBy(messages.position),
+      messages: await database.select(legacyMessages).from(messages).orderBy(messages.position),
       memory: await database.select().from(rules).orderBy(rules.position),
       groups: await database.select().from(changeGroups).orderBy(changeGroups.position),
       journal: await database.select().from(journal).orderBy(journal.groupId, journal.position),

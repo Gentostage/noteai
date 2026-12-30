@@ -2,7 +2,7 @@ import type OpenAI from 'openai'
 import type {
   ResponseCreateParamsStreaming, ResponseInput, ResponseOutputItem, ResponseReasoningItem, ResponseUsage,
 } from 'openai/resources/responses/responses'
-import { ModelError, replySchema, type ModelUsage, type ToolCall } from './provider'
+import { cleanReplyTargets, ModelError, replySchema, type ModelUsage, type ToolCall } from './provider'
 
 export function checkAborted(signal: AbortSignal) {
   if (!signal.aborted) return
@@ -111,7 +111,7 @@ export function readResult(output: ResponseOutputItem[]) {
   // Текст рядом с вызовом инструмента не является итогом хода.
   if (calls.length) return { result: { calls }, continuation }
   try {
-    const reply = replySchema.parse(JSON.parse(text.join('')))
+    const reply = replySchema.parse(cleanReplyTargets(JSON.parse(text.join(''))))
     return { result: { reply, calls }, continuation }
   }
   catch {

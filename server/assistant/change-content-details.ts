@@ -87,6 +87,9 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
   if (before.body !== after.body) {
     details.push({ label: `Текст ${subject}`, value: noteTransition(before.body || '—', after.body || '—') })
   }
+  if (Boolean(before.pinned) !== Boolean(after.pinned)) {
+    details.push({ label: `${after.pinned ? 'Закрепил' : 'Открепил'} ${caption}` })
+  }
   if (before.done !== after.done) {
     details.push({ label: `Отметка ${subject}`, value: transition(status(before.done), status(after.done)) })
   }

@@ -108,7 +108,7 @@ if (mode === 'http-network') {
   process.exit(1)
 }
 if (mode === 'persist') fs.writeFileSync(join(home, '.codex/history.jsonl'), JSON.stringify({session_id: id}))
-const reply = { kind: 'saved', text: 'Тест.', transitions: [] }
+const reply = { kind: 'saved', text: 'Тест.', transitions: [], targets: [] }
 let result = { calls: [], reply }
 if (mode === 'invalid-args' && !message.steps.length) {
   result = { calls: [{ name: 'applyPlan', arguments: '{"commands":[' }], reply: null }

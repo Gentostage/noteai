@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ChatTransition, MessageItem } from '#shared/chat'
+import type { ChatTarget, ChatTransition, MessageItem } from '#shared/chat'
 import type { FileInfo } from '#shared/files'
 import type { SectionMeta } from '#shared/model'
 import { hasChatDraft, type ChatView } from '~/composables/useChatAreas'
@@ -17,6 +17,7 @@ const props = defineProps<{
   memory?: boolean
   planner?: boolean
   notebook?: boolean
+  notesPage?: boolean
   sectionName?: string
   sections: SectionMeta[]
   example?: string
@@ -36,6 +37,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   reveal: [focus?: boolean], collapse: [], history: [opener: HTMLElement], create: [],
   openTransition: [target: ChatTransition & { name: string, chatId?: string }],
+  openTarget: [target: ChatTarget]
   slideFinished: [],
 }>()
 const draft = defineModel<string>('draft', { required: true })
@@ -59,7 +61,7 @@ const title = computed(() => props.state?.details?.title ?? (props.planner ? 'Ч
   : props.notebook ? 'Чат заметок'
   : props.home ? 'Чат Главной' : props.sectionName ? 'Чат · ' + props.sectionName : 'Чат'))
 const placeholder = computed(() => props.memory ? 'Что запомнить?' : props.planner ? 'Запишите в ежедневник…'
-  : props.notebook ? 'Что сделать с заметкой?'
+  : props.notesPage ? 'Спросите или запишите…' : props.notebook ? 'Что сделать с заметкой?'
   : props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
 const compact = computed(() => props.collapsed)
 const draftPhotos = computed(() => props.state?.photos ?? [])
@@ -274,7 +276,7 @@ function startVoice() {
                 :rule-section-name="sectionNames.get(item.ruleSuggestion?.sectionId ?? '')" :deciding-rule="ruleDecisions.has(item.id)"
                 :deciding-photo="photoDecisions.has(item.photoPlan?.id ?? '')" @decide-photo="decidePhotoForChat"
                 @decide-rule="decideRuleForChat(item.id, $event)"
-                @undone="refreshFeed" @retry="retry(item)" @open-transition="emit('openTransition', $event)"
+                @undone="refreshFeed" @retry="retry(item)" @open-transition="emit('openTransition', $event)" @open-target="emit('openTarget', $event)"
               />
               <div v-if="state.pending" class="ms-auto grid max-w-[89%] justify-items-end gap-1.5">
                 <ChatPhotos v-if="state.pending.photos?.length" :photos="state.pending.photos" />

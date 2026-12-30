@@ -15,9 +15,23 @@ export function useChatMessages(
   const ruleDecisions = reactive(new Set<string>())
   const photoDecisions = reactive(new Set<string>())
   const unrefreshedDecisions = new Set<string>()
+  const staleTargets = new WeakSet<MessageItem>()
 
-  function needsDecisionRefresh(item: MessageItem) {
-    return item.ruleSuggestion?.status === 'pending' || unrefreshedDecisions.has(item.id)
+  function invalidateTargets(state: ChatView, change?: DataChange) {
+    let found = false
+    for (const item of state.items) {
+      if (!item.targets?.some(target => !change || (target.kind === 'entry'
+        ? (change.targets.includes('notes') || change.targets.includes('planner'))
+          && (!change.entryIds || change.entryIds.includes(target.id))
+        : change.targets.includes('catalog')))) continue
+      staleTargets.add(item)
+      found = true
+    }
+    return found
+  }
+
+  function needsRefresh(item: MessageItem) {
+    return staleTargets.has(item) || item.ruleSuggestion?.status === 'pending' || unrefreshedDecisions.has(item.id)
       || item.photoPlan?.status === 'pending'
       || item.proposal?.parts.some(part => part.status === 'pending' || part.status === 'processing')
   }
@@ -58,15 +72,26 @@ export function useChatMessages(
       state.loadError = ''
       state.loaded = true
       for (const event of state.early.splice(0)) update(state, event)
-      // Предложение и итог его хода могут находиться на предыдущей странице.
-      const earlier = first === undefined ? [] : state.items.filter(item => item.position < first && needsDecisionRefresh(item))
-      if (earlier.length) {
-        const pages = await Promise.all(earlier.map(item => api<MessagePage>(messageQuery(chatId, item.position, 1))))
+      // Названия и решения по карточкам меняются и в загруженной части истории.
+      // Забираем соседние ответы одним диапазоном, даже если в каждом одна и та же ссылка.
+      if (first !== undefined && state.items[0]!.position < first) {
+        const earlier = state.items.filter(item => item.position < first && item.role === 'assistant')
+        const requests: Promise<MessagePage>[] = []
+        for (let i = 0; i < earlier.length; i += 50) {
+          const batch = earlier.slice(i, i + 50)
+          const start = batch.findIndex(needsRefresh)
+          if (start < 0) continue
+          const end = batch.findLastIndex(needsRefresh)
+          requests.push(api<MessagePage>(messageQuery(chatId, batch[end]!.position, end - start + 1)))
+        }
+        const pages = await Promise.all(requests)
         if (!lifetime.alive || current !== state.request) return
         const latest = new Map(pages.flatMap(result => result.items.map(item => [item.id, item] as const)))
         for (const item of earlier) {
           const updated = latest.get(item.id)
           if (updated) {
+            staleTargets.delete(item)
+            item.targets = updated.targets
             if (updated.ruleSuggestion?.status !== 'pending') unrefreshedDecisions.delete(item.id)
             item.proposal = updated.proposal
             item.ruleSuggestion = updated.ruleSuggestion
@@ -95,7 +120,7 @@ export function useChatMessages(
       state.items.unshift(...page.items.filter(item => !existing.has(item.id)))
       state.before = page.nextBefore
       state.loadError = ''
-      if (current !== state.request && page.items.some(needsDecisionRefresh)) void refresh(state)
+      if (current !== state.request && page.items.some(needsRefresh)) void refresh(state)
     }
     catch { state.loadError = 'Не удалось загрузить предыдущие сообщения.' }
     finally { state.loadingMore = false }
@@ -179,5 +204,5 @@ export function useChatMessages(
     else if (reply.steps.length < event.index) void refresh(state)
   }
 
-  return { refresh, loadMore, update, needsDecisionRefresh, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions }
+  return { refresh, loadMore, update, needsRefresh, invalidateTargets, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions }
 }

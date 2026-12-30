@@ -15,6 +15,10 @@ export const newSectionDraft = 'лёг в 23:40'
 export const mainTransitionPhrase = 'Покажи жим за месяц.'
 export const heldPhrase = 'Собери общую сводку по моим записям.'
 export const heldReply = 'Общая сводка готова.'
+export const openNotePhrase = 'Открой схему подсветки'
+export const heldNotePhrase = 'Перейди к схеме подсветки'
+export const locateNotePhrase = 'Где схема подсветки?'
+export const noteTitle = 'Схема подсветки'
 export const parallelPhrase = 'Как я могу использовать раздел «Спорт»?'
 export const parallelReply = 'Здесь можно отслеживать тренировки.'
 
@@ -43,6 +47,18 @@ function call(name: string, args: unknown) {
 }
 
 export function chatSession(phrase: string): ReturnType<ModelProvider['start']> | undefined {
+  if ([openNotePhrase, heldNotePhrase, locateNotePhrase].includes(phrase)) return {
+    async step({ results }) {
+      if (!results.length) return call('findEntries', { area: 'notes', query: noteTitle })
+      const { items } = JSON.parse(results[0]!.output) as { items: { id: string, title: string }[] }
+      const note = items.find(row => row.title === noteTitle)
+      if (!note) throw new Error('В текущем чате не видна тестовая заметка')
+      return { calls: [], reply: {
+        kind: 'answer', text: 'Вот **«' + note.title + '»**.',
+        targets: [{ kind: 'entry', id: note.id, open: phrase !== locateNotePhrase }],
+      } }
+    },
+  }
   const text = answers.get(phrase)
   if (text) return { async step() { return { calls: [], reply: { kind: 'answer', text } } } }
   const record = proposalRecords.get(phrase)

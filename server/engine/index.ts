@@ -19,7 +19,7 @@ import { chatAccess, scopeViolation } from './scope'
 import { authorizeUndoTarget } from './undo'
 
 export { listNotes, listRules, readNote } from './rules'
-export { findEntries, readEntry, readNotebookTree } from './entry-read'
+export { findEntries, readEntry, readNotebookPage, readNotebookTree } from './entry-read'
 export { findEntryLinks, savedEntryLinks } from './entry-links'
 export { clearExpiredEntries } from './entry-life'
 export { plannerCalendar } from './planner-calendar'

@@ -183,6 +183,13 @@
       "when": 1798530000000,
       "tag": "0025_required_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798622400000,
+      "tag": "0026_notebook_page",
+      "breakpoints": true
     }
   ]
 }

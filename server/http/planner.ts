@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { messageSchema } from '../../shared/commands'
 import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import {
-  changeEntries, findEntries, findEntryLinks, plannerCalendar, readEntry, readNotebookTree, readReminders,
+  changeEntries, findEntries, findEntryLinks, plannerCalendar, readEntry, readNotebookPage, readNotebookTree, readReminders,
   respondToReminders, savedEntryLinks,
 } from '../engine'
 import { parse } from '../engine/errors'
@@ -13,6 +13,7 @@ import { readJson } from './body'
 const editEntries = z.strictObject({
   clientId: messageSchema.shape.clientId, editId: z.uuid().optional(), commands: entryCommandsSchema,
 })
+const notesQuery = z.strictObject({ limit: z.coerce.number().int().min(1).lt(2147483647).default(30) })
 const entriesQuery = z.union([
   z.strictObject({ id: z.uuid() }),
   z.strictObject({
@@ -57,5 +58,6 @@ export function plannerRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     calendar: (event: H3Event) => plannerCalendar(getQuery(event), { pool, timeZone }),
     reminders: () => readReminders({ pool, timeZone }),
     tree: () => readNotebookTree({ pool }),
+    notes: (event: H3Event) => readNotebookPage(parse(notesQuery, getQuery(event)).limit, { pool }),
   }
 }

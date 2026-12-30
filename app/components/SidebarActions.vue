@@ -20,11 +20,11 @@ const emit = defineEmits<{
   deleted: [id: string]
 }>()
 type Confirmation = Extract<MenuTarget, { type: 'entry' }> | SectionTarget
-type Action = 'rename' | 'archive' | 'delete' | 'move' | 'new-note' | 'new-folder' | 'memory' | 'configure'
+type Action = 'rename' | 'archive' | 'delete' | 'move' | 'pin' | 'new-note' | 'new-folder' | 'memory' | 'configure'
 type MenuItem = { action: Action, label: string, disabled?: boolean, danger?: boolean }
 
 const { tree, editing, sidebarFocus } = props
-const { busy, beginEdit, targetId, targetTitle, startCreate, changeSection, entryAction, notifyError } = editing
+const { busy, beginEdit, targetId, targetTitle, startCreate, changeSection, entryAction, notifyError, pinEntry } = editing
 const { rowButton, restoreFocus } = sidebarFocus
 const picker = useTemplateRef('picker')
 const menu = shallowRef<{ target: MenuTarget, dialog?: HTMLElement, style: Record<string, string> }>()
@@ -84,20 +84,23 @@ const menuItems = computed<MenuItem[]>(() => {
     rename,
     { action: 'archive', label: 'В архив', danger: true },
   ]
-  const folderItems: MenuItem[] = target.entry.folder ? [
+  const entryItems: MenuItem[] = target.entry.folder ? [
     { action: 'new-note', label: 'Новая заметка' },
     { action: 'new-folder', label: 'Новая папка', disabled: tree.path(target.entry.id).length >= 5 },
-  ] : []
-  return [...folderItems, rename, { action: 'move', label: 'Переместить' }, { action: 'delete', label: 'Удалить', danger: true }]
+  ] : [{ action: 'pin', label: target.entry.pinned ? 'Открепить' : 'Закрепить' }]
+  return [...entryItems, rename, { action: 'move', label: 'Переместить' }, { action: 'delete', label: 'Удалить', danger: true }]
 })
 
 function chooseAction(action: Action) {
   const target = menu.value?.target
   const opener = menuOpener
-  menuOpener = undefined
+  if (action !== 'pin') menuOpener = undefined
   if (!target) return
   switch (action) {
     case 'rename': beginEdit(target, opener); break
+    case 'pin':
+      if (target.type === 'entry') void pinEntry(target.entry)
+      break
     case 'archive':
     case 'delete':
       if (target.type !== 'group') {

@@ -192,6 +192,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
       checkArea(area, data)
       const [after] = await tx.insert(entries).values({
         ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
+        editedAt: at,
         reminder: reminderFor(cmd, data, area),
         reminderSetAt: data.startAt || data.startDate ? at : null,
         expiresAt: cmd.quick && !parentId ? quickExpiry(data, now, timeZone) : null, doneAt: data.done ? at : null,
@@ -205,6 +206,10 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[], clock: Cloc
     let patch: Partial<Row> = {}
     let shift: EntryShift | undefined
     const extra: Change[] = []
+    if (cmd.op === 'pin') {
+      if (area !== 'notes' || folder) invalidEntry('Закрепить можно только заметку.')
+      patch.pinned = cmd.pinned
+    }
     if (cmd.op === 'move') {
       if (parentId === before.id || (parentId && (await descendants(tx, before.id)).includes(parentId))) {
         invalidEntry('Нельзя перенести запись в саму себя или в её подзапись.')

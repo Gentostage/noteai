@@ -17,6 +17,7 @@ export type EntryPreview = EntryPeriod & {
   id: string
   area: EntryArea
   folder: boolean
+  pinned?: boolean
   updatedAt: string
   title: string
   preview: string
@@ -53,7 +54,16 @@ export type EntryDetail = {
   backlinks: EntryBacklink[]
 }
 export type EntryPage = { items: EntryPreview[], more: boolean }
-export type NotebookTree = { items: Pick<EntryPreview, 'id' | 'title' | 'folder' | 'parentId' | 'version'>[] }
+export type NotebookTree = { items: Pick<EntryPreview, 'id' | 'title' | 'folder' | 'parentId' | 'version' | 'pinned'>[] }
+export type NotebookPageItem = {
+  id: string
+  title: string
+  folderName: string | null
+  version: number
+  editedAt: string
+  pinned: boolean
+}
+export type NotebookPage = { pinned: NotebookPageItem[], recent: NotebookPageItem[], more: boolean }
 type EntryReceipt = { id: string, version: number }
 export type EntryResult = { groupId: string, refs: Record<string, string>, entries: EntryReceipt[] }
 
@@ -100,6 +110,7 @@ const entryCommandSchema = z.discriminatedUnion('op', [
     labelSectionId: uuid.nullable().optional(),
   }),
   z.strictObject({ op: z.literal('mark'), ...target, done: z.boolean() }),
+  z.strictObject({ op: z.literal('pin'), id: entryId, expectedVersion: z.int().positive(), pinned: z.boolean() }),
   z.strictObject({ op: z.literal('delete'), ...target }),
   z.strictObject({ op: z.literal('keep'), ...target, area }),
   z.strictObject({ op: z.literal('archiveQuick'), ...target }),

@@ -1,6 +1,6 @@
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Tx } from '../db'
-import { entries, entryLinks, type PlannerEntry } from '../db/schema'
+import { entries, entryLinks } from '../db/schema'
 import { activeEntry, archiveUntil } from '../engine/entry-read'
 import { plannerMarkdown, quickMarkdown } from './markdown'
 import { array, pages, selectColumns, type Staging } from './staging'
@@ -43,11 +43,11 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
   const columns = selectColumns(entries, [
     'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
     'startDate', 'endDate', 'startAt', 'endAt', 'reminder', 'reminderSetAt', 'reminderVersion',
-    'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt',
+    'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'editedAt',
   ])
   async function* documents() {
     const query = sql`${columns} where ${keep} order by ${entries.position}, ${entries.id}`
-    for await (const batch of pages<PlannerEntry>(tx, stage.signal, query, 16)) {
+    for await (const batch of pages<typeof entries.$inferSelect>(tx, stage.signal, query, 16)) {
       const rows = []
       for (const entry of batch) {
         const quick = entry.expiresAt !== null
@@ -55,7 +55,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
         if (path && !quick && !entry.folder) {
           await stage.write(path, entry.area === 'notes' ? entry.body : plannerMarkdown(entry, timeZone))
         }
-        rows.push({ ...entry, path })
+        rows.push({ ...entry, editedAt: entry.editedAt ?? entry.updatedAt, path })
       }
       yield rows
     }
@@ -63,7 +63,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
   async function* quickNotes() {
     let first = true
     const query = sql`${columns} where ${activeEntry(entries, at)} and expires_at is not null order by ${entries.position}, ${entries.id}`
-    for await (const batch of pages<PlannerEntry>(tx, stage.signal, query, 16)) {
+    for await (const batch of pages<typeof entries.$inferSelect>(tx, stage.signal, query, 16)) {
       yield (first ? '' : '\n\n---\n\n') + batch.map(quickMarkdown).join('\n\n---\n\n')
       first = false
     }

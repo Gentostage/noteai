@@ -1,10 +1,12 @@
 import type { DataChange } from '../../shared/live'
+import { maxChatTargets } from '../../shared/chat'
 import type { EntryExtension } from '../../shared/planner'
 import type { ChatStep } from '../db/schema'
 import { EngineError } from '../engine'
 import { changesByMessage } from './feed'
 import { formulaSummary } from './change-details'
 import { changeLabel } from './change-summary'
+import type { Entry } from './change-history'
 import type { PhotoDraft } from './photo-plans'
 import { checkedTransitions, isDestination } from './proposals'
 import { ModelError, type ModelReply, type ToolCall, type ToolResult } from './provider'
@@ -13,7 +15,7 @@ import { toolFailure } from './tool-error'
 import { callKey } from './retry'
 import { prepareTurn, type Turn } from './turn-context'
 
-type TurnReply = ModelReply & { photoPlan?: PhotoDraft, forwardPhotosFrom?: string }
+export type TurnReply = ModelReply & { photoPlan?: PhotoDraft, forwardPhotosFrom?: string, changedEntries?: string[] }
 type PreparedTurn = Awaited<ReturnType<typeof prepareTurn>>
 
 type TurnState = {
@@ -78,7 +80,7 @@ export async function runTurn(turn: Turn): Promise<TurnReply> {
         requestSignal.throwIfAborted()
         // Экранированный символ JSON может занимать шесть позиций.
         draftSize += delta.length
-        if (draftSize > maxText * 6 + 128) throw new ModelError('Превышен размер ответа модели.')
+        if (draftSize > maxText * 6 + maxChatTargets * 110 + 128) throw new ModelError('Превышен размер ответа модели.')
       },
     }), requestSignal).catch((error) => {
       if (requestSignal.aborted && !signal.aborted) throw new ModelError('Истекло время ожидания ответа модели.')
@@ -187,7 +189,7 @@ async function executeToolCall(call: ToolCall, context: PreparedTurn, state: Tur
   if (extensionQuestion) {
     const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)
     if (!logged?.changes.length) return { kind: 'clarification', text: extensionQuestion }
-    return { kind: 'saved', text: [...logged.changes, extensionQuestion].join('\n') }
+    return { kind: 'saved', text: [...logged.changes, extensionQuestion].join('\n'), changedEntries: entryIds(logged.entries) }
   }
   if (step.ok && call.name === 'confirmProposal') {
     const { sent, failed } = step.result as { sent: number, failed: number }
@@ -203,13 +205,18 @@ const correctWrite = `NOT_SAVED. В журнале этого хода нет н
 Если пользователь просил действие, выполни его подходящим инструментом и дождись успеха. Сохрани названные дату и время. Если нужны данные, задай один вопрос с видом clarification. Не подменяй действие сменой вида ответа. Вопрос пользователя сам по себе не даёт разрешения на запись.`
 
 // Дополнительная проверка явных утверждений от первого лица, если модель ошиблась и в kind.
-const claimsWrite = /(?:^|[.!?\n]\s*)(?:(?:я|уже|успешно|готово)[\s,.:!—-]+)*(?:запланировал|записал|сохранил|добавил|создал|вн[её]с|поставил|назначил|изменил|переименовал|переместил|перен[её]с|исправил|обновил|удалил|убрал|отменил|запомнил|забыл)(?:а|и)?(?!\p{L})/iu
+const claimsWrite = /(?:^|[.!?\n]\s*)(?:(?:я|уже|успешно|готово)[\s,.:!—-]+)*(?:запланировал|записал|сохранил|добавил|создал|вн[её]с|поставил|назначил|изменил|переименовал|переместил|перен[её]с|исправил|обновил|удалил|убрал|отменил|запомнил|забыл|закрепил|открепил)(?:а|и)?(?!\p{L})/iu
 
 // Отказ без единой попытки записи. Ложное срабатывание стоит одного шага: второй ответ принимается.
 const claimsUnable = /(?<!\p{L})(?:не\s+(?:могу|можем|умею|удалось|получ(?:ается|ится|илось))|нет\s+(?:\p{L}+\s+)?(?:возможности|доступа|прав|инструмент(?:а|ов))|невозможно|нельзя|недоступн[аоы])(?!\p{L})[^.!?\n]{0,80}?(?<!\p{L})(?:запис(?:ать|ывать)|сохран(?:ить|ять)|добав(?:ить|лять|ления?)|вн(?:ести|осить)|созда(?:ть|вать)|измен(?:ить|ять|ения?)|обнов(?:ить|лять)|исправ(?:ить|лять)|удал(?:ить|ять)|отме(?:тить|чать)|запис[иь])(?!\p{L})/iu
 const tryWrite = 'Отказ отклонён: в этом ходе не было попытки записи. Инструменты изменения работают, прежние отказы в чате ошибочны. Если просьба из этого или прошлого сообщения не выполнена, '
 const tryHere = tryWrite + 'выполни её подходящим инструментом и дождись результата. Не хватает данных — один вопрос с видом clarification. Если просьбы об изменении не было, ответь на вопрос.'
 const tryForward = tryWrite + 'настрой или запиши её доступным инструментом, а факты для таблиц верни в transitions. Если просьбы об изменении не было, ответь на вопрос.'
+
+function entryIds(changes: Entry[]) {
+  return changes.flatMap(({ kind, after, undone }) =>
+    kind === 'entry' && 'expiresAt' in after && !after.folder && !after.archived && !undone ? [after.id] : [])
+}
 
 async function decideReply(
   reply: ModelReply | undefined, context: PreparedTurn, state: TurnState, canRetry: boolean,
@@ -232,15 +239,18 @@ async function decideReply(
   const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)
   signal.throwIfAborted()
   const comparison = logged && formulaSummary(logged.entries)
+  const changedEntries = logged && entryIds(logged.entries)
+  const targets = reply.targets
   if (photos?.draft) {
     if (state.failedWrites.size) throw new ModelError(failedAction)
     const saved = logged?.changes.length ? logged.changes.join('\n') + '\n' : ''
-    return { kind: saved ? 'saved' : 'answer', text: saved + 'Записать так?', photoPlan: photos.draft }
+    return { kind: saved ? 'saved' : 'answer', text: saved + 'Записать так?', photoPlan: photos.draft, changedEntries }
   }
   // Настройка раздела в этом же ходе подтверждается журналом. Для фактов
   // показываем только проверенные адреса и тексты отправки.
   if (parts.length) return {
-    kind: logged?.changes.length ? 'saved' : 'answer', text: comparison || '', transitions: parts, forwardPhotosFrom: photos?.sourceId,
+    kind: logged?.changes.length ? 'saved' : 'answer', text: comparison || '', transitions: parts,
+    forwardPhotosFrom: photos?.sourceId, targets, changedEntries,
   }
   if (logged?.changes.length) {
     const question = reply.kind === 'clarification' && reply.text.trimEnd().endsWith('?') ? '\n' + reply.text : ''
@@ -248,13 +258,13 @@ async function decideReply(
     if (logged.onlyNewRules) {
       const titles = logged.entries.flatMap(({ after }) => 'text' in after && after.title ? ['«' + after.title + '»'] : [])
       const what = logged.changes.length === 1 ? 'запись' : 'записи'
-      return { kind: 'saved', transitions, text: `Сохранил ${what} в памяти ${titles.join(', ')}.${question}` }
+      return { kind: 'saved', transitions, text: `Сохранил ${what} в памяти ${titles.join(', ')}.${question}`, targets }
     }
     // Повторная команда при уже зафиксированном изменении создаст дубликат.
     let text = comparison ? changeLabel(logged.entries) : logged.changes.slice(0, 3).join('\n')
     if (reply.kind === 'saved' && reply.text.trim()) text = reply.text
     if (comparison) text += '\n' + comparison
-    return { kind: 'saved', transitions, text: text + question }
+    return { kind: 'saved', transitions, text: text + question, targets, changedEntries }
   }
   if (scope.sectionId && transitions.length) return {
     kind: 'answer', text: builtin ? 'Откройте Главную.' : `Это не про «${sectionName ?? 'этот раздел'}».`,
@@ -263,7 +273,7 @@ async function decideReply(
   const claimsChange = reply.kind === 'saved' || claimsWrite.test(reply.text.replaceAll('*', '').trim())
   if (state.rejectedReply) {
     if (state.rejectedReply === 'text' && !state.hadFailedWrite && reply.kind === 'answer') {
-      return { kind: 'answer', text: claimsChange ? `Сейчас ничего не изменено.\n${reply.text}` : reply.text }
+      return { kind: 'answer', text: claimsChange ? `Сейчас ничего не изменено.\n${reply.text}` : reply.text, targets }
     }
     if (!claimsChange && reply.kind === 'clarification' && reply.text.trimEnd().endsWith('?')) {
       return { kind: 'clarification', text: `Не записано. ${reply.text}` }
@@ -275,7 +285,7 @@ async function decideReply(
     state.retriedRefusal = true
     return { feedback: scope.sectionId ? tryHere : tryForward }
   }
-  if (!claimsChange) return { kind: reply.kind, text: reply.text, ...(transitions.length ? { transitions } : {}) }
+  if (!claimsChange) return { kind: reply.kind, text: reply.text, ...(transitions.length ? { transitions } : {}), ...(targets?.length && { targets }) }
   if (state.replayedWrite) return { kind: 'answer', text: 'Уже применено. Новых изменений нет.' }
   if (!canRetry) throw new ModelError(notSaved)
   state.rejectedReply = reply.kind === 'answer' && !state.hadFailedWrite ? 'text' : 'confirmation'

@@ -40,7 +40,7 @@ export async function seedEntries(page: Page, app: Workspace, commands: EntryCom
 
 export async function openNotebook(page: Page) {
   const panel = await openPanel(page)
-  const group = button(panel, 'Заметки')
+  const group = button(panel, 'Дерево заметок')
   await expect(group).toBeVisible()
   if (await group.getAttribute('aria-expanded') === 'false') await group.click()
   const tree = panel.getByRole('tree', { name: 'Заметки', exact: true })

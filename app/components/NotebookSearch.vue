@@ -5,6 +5,7 @@ import { entryTitle } from '#shared/planner'
 
 const props = defineProps<{
   planner?: SectionMeta
+  notes?: SectionMeta
   sections: SectionMeta[]
   tree: NotebookTree['items']
   tablesTitle: string
@@ -45,9 +46,12 @@ async function create() {
 
 const results = computed(() => {
   const q = term.value
+  const { planner, notes } = props
   const rows = [
     { key: 'home', title: 'Главная', hint: '', select: () => emit('select', null) },
-    ...(props.planner ? [{ key: 'planner', title: props.planner.name, hint: '', select: () => emit('select', props.planner!.id) }] : []),
+    ...[planner, notes].flatMap(section => section
+      ? [{ key: section.id, title: section.name, hint: '', select: () => emit('select', section.id) }]
+      : []),
     { key: 'profile', title: 'Профиль', hint: '', select: () => emit('profile') },
     { key: 'journal', title: 'Журнал изменений', hint: '', select: () => emit('journal') },
     ...props.sections.map(s => ({ key: s.id, title: s.name, hint: props.tablesTitle, select: () => emit('select', s.id) })),

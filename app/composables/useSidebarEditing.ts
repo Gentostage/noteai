@@ -3,6 +3,7 @@ import type { SectionMeta } from '#shared/model'
 import { RequestError } from './useNoteApi'
 import type { useSidebarFocus } from './useSidebarFocus'
 import type { SidebarEntry, SidebarGroup, useSidebarTree } from './useSidebarTree'
+import type { useWorkspacePanel } from './useWorkspacePanel'
 
 type GroupTarget = { type: 'group', key: SidebarGroup }
 export type SectionTarget = { type: 'section', section: SectionMeta, schemaVersion?: number }
@@ -15,7 +16,7 @@ type SidebarEditingProps = {
   sections: SectionMeta[]
   groupNames: Record<SidebarGroup, string>
   saveGroup: (key: SidebarGroup, name: string) => Promise<void>
-  beforeChange: (id: string) => Promise<boolean>
+  beforeChange: ReturnType<typeof useWorkspacePanel>['beforeChange']
 }
 type SidebarEditingEmit =
   & ((event: 'entriesChanged') => void)
@@ -221,9 +222,19 @@ export function useSidebarEditing(
     finally { busy.value = false }
   }
 
+  async function pinEntry(entry: SidebarEntry) {
+    if (busy.value || entry.folder) return
+    busy.value = true
+    try {
+      const version = await props.beforeChange(entry.id, entry.version)
+      if (version !== false) await entryAction.send({ op: 'pin', id: entry.id, expectedVersion: version, pinned: !entry.pinned })
+    }
+    finally { busy.value = false }
+  }
+
   return {
     edit, name, busy, editId, startingTitle, temporaryEntry, visibleSections,
     targetId, targetTitle, followTreeChange, beginEdit, startCreate, toggleGroup, saveName, cancelName,
-    entryAction, changeSection, notifyError, moveEntry,
+    entryAction, changeSection, notifyError, moveEntry, pinEntry,
   }
 }

@@ -16,6 +16,7 @@ import type { PeriodSummary } from '../engine/period-summary'
 import { periodReport } from './period-report'
 import { readChat } from './threads'
 import { photosForMessages } from './message-files'
+import { targetsForHistory } from './chat-targets'
 
 const page = z.strictObject({
   before: z.coerce.number().int().positive().optional(),
@@ -305,6 +306,7 @@ export async function messagePage(pool: Pool, input: unknown, timeZone: string):
   const rows = await db(pool).select({
     id: messages.id, chatId: messages.chatId, clientId: messages.clientId, text: messages.text, status: messages.status,
     openMain: messages.openMain, openSectionId: messages.openSectionId, transitions: messages.transitions, needsNewChat: messages.needsNewChat,
+    targets: messages.targets,
     card: { id: photoPlans.id, status: photoPlans.status, details: photoPlans.details },
     suggestion: {
       title: ruleSuggestions.title, text: ruleSuggestions.text, sectionId: ruleSuggestions.sectionId,
@@ -325,18 +327,20 @@ export async function messagePage(pool: Pool, input: unknown, timeZone: string):
   }).from(messages).leftJoin(ruleSuggestions, eq(ruleSuggestions.messageId, messages.id))
     .leftJoin(photoPlans, eq(photoPlans.messageId, messages.replyTo))
     .where(and(eq(messages.chatId, chat.id), or(inArray(messages.id, ids), inArray(messages.replyTo, ids)))).orderBy(messages.position)
-  const [{ summaries, results }, links, photos] = await Promise.all([
+  const [{ summaries, results }, links, photos, targets] = await Promise.all([
     outcomes(pool, ids, timeZone), pageLinks(pool, rows, timeZone), photosForMessages(db(pool), rows.map(row => row.id)),
+    targetsForHistory(pool, { chatId: chat.id, sectionId: chat.sectionId }, rows.filter(row => row.role === 'assistant' && row.status === 'done')),
   ])
   return {
     chat,
-    items: rows.map(({ openMain: _main, openSectionId: _section, transitions: _targets, confirmed, suggestion, card, ...row }) => {
+    items: rows.map(({ openMain: _main, openSectionId: _section, transitions: _transitions, targets: _targets, confirmed, suggestion, card, ...row }) => {
       const summary = row.replyTo ? summaries.get(row.replyTo) : undefined
       const link = links.get(row.id)
       const forwardingOnly = !summary && (confirmed || link?.proposal || card)
       return {
         ...row, createdAt: row.createdAt.toISOString(),
         ...link,
+        ...(targets.has(row.id) && { targets: targets.get(row.id) }),
         ...(link?.proposal && row.replyTo && (photos.has(row.id) || photos.has(row.replyTo)) && { proposal: { ...link.proposal, withPhotos: true } }),
         ...(photos.has(row.id) && { photos: photos.get(row.id) }),
         ...(card && { photoPlan: card }),

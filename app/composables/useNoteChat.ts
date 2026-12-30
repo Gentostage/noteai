@@ -1,4 +1,4 @@
-import type { ChatEvent, MessageItem } from '#shared/chat'
+import type { ChatEvent, ChatTarget, MessageItem } from '#shared/chat'
 import type { DataChange } from '#shared/live'
 import { readPendingSubmissions, savePendingSubmissions, type Submission } from '../utils/chatSubmissions'
 import { hasChatDraft, useChatAreas, type ChatArea, type ChatView } from './useChatAreas'
@@ -8,21 +8,28 @@ import { RequestError } from './useNoteApi'
 
 const streamEvents = ['account', 'restored', 'ready', 'accepted', 'step', 'text', 'done', 'data_changed']
 
-export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refreshAccount: () => void, highlightChange: (change: DataChange, local: boolean) => void) {
+export function useNoteChat(
+  onChanged: (changes?: DataChange[]) => void, refreshAccount: () => void,
+  highlightChange: (change: DataChange, local: boolean) => void, openTarget: (target: ChatTarget) => void,
+) {
   const api = useNoteApi()
   const windowId = useWindowId()
   const generation = useSession().value!.generation
   const storage = useAccountStorage()
   const submissions = new Set<ChatView>()
   const sentHere = new WeakSet<Submission>()
+  // Только исходное отправление на этом соединении. Ни история, ни повтор
+  // запроса из sessionStorage не дают разрешения сменить экран.
+  let opening: { clientId: string, state: ChatView } | undefined
+  function cancelOpening() { opening = undefined }
   let active: ChatArea | undefined
   const lifetime = { alive: true }
   let updateTimer: ReturnType<typeof setTimeout> | undefined
   const updates: DataChange[] = []
-  const { refresh, loadMore, update, needsDecisionRefresh, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions }
+  const { refresh, loadMore, update, needsRefresh, invalidateTargets, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions }
     = useChatMessages(api, lifetime, acknowledge, onChanged)
   const { chats, areaFor, makeChat, chatFor, editDraft, prefillDraft, select, create, openChat, refreshArea, changeChat, attach }
-    = useChatAreas(api, lifetime, refresh)
+    = useChatAreas(api, lifetime, reopen)
   const streamUrl = useAccountResourceUrl()(useRuntimeConfig().public.apiBase.replace(/\/$/, '') + '/events')
   const { connected, disconnect } = useChatStream(streamUrl, streamEvents, onStreamEvent)
 
@@ -41,10 +48,15 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refresh
     savePendingSubmissions(generation, storage, submissions)
   }
 
+  function reopen(state: ChatView) {
+    invalidateTargets(state)
+    return refresh(state)
+  }
+
   function activate(area: ChatArea) {
     active = area
     void refreshArea(area)
-    if (area.selected?.chatId) void refresh(area.selected)
+    if (area.selected?.chatId) void reopen(area.selected)
   }
 
   function editPending(state: ChatView) {
@@ -68,6 +80,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refresh
         ...(!retryOf && state.voice.draftId && { voiceDraftId: state.voice.draftId }),
       }
       sentHere.add(state.pending)
+      opening = connected.value && !retryOf ? { clientId: state.pending.clientId, state } : undefined
       if (!retryOf) {
         editDraft(state, '')
         state.photos = []
@@ -121,6 +134,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refresh
       const local = own && turn && !!selected && (selected.chatId === event.chatId
         || (!selected.chatId && !!event.clientId && selected.pending?.clientId === event.clientId))
       highlightChange(event.change, local)
+      if (selected && invalidateTargets(selected, event.change) && selected !== state) void refresh(selected)
       if (own && !turn) return
       queueChange(event.change)
       if (!event.chatId && active && event.change.targets.includes('chats')) {
@@ -135,6 +149,12 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refresh
       if (area) void refreshArea(area)
     }
     if (state) update(state, event)
+    if (event.type === 'done' && event.windowId === windowId && opening && opening.clientId === event.clientId) {
+      const current = opening.state
+      cancelOpening()
+      if (event.status === 'done' && event.target?.open && active?.selected === current
+        && (!current.chatId || current.chatId === event.chatId)) openTarget(event.target)
+    }
   }
 
   async function ready(event: MessageEvent<string>, isCurrent: () => boolean) {
@@ -150,14 +170,16 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refresh
     onChanged()
     const areasToRefresh = new Set([...submissions].map(state => areaFor(state.sectionId)))
     if (active) areasToRefresh.add(active)
+    if (active?.selected) invalidateTargets(active.selected)
     const resume = [...chats.values()].filter(state =>
-      state === active?.selected || state.pending || state.items.some(item => item.status === 'processing' || needsDecisionRefresh(item)))
+      state === active?.selected || state.pending || state.items.some(item => item.status === 'processing' || needsRefresh(item)))
     await Promise.all([...resume.map(refresh), ...[...areasToRefresh].map(refreshArea)])
     if (isCurrent()) for (const state of submissions) void send(state)
   }
 
   function onStreamEvent(update: ChatStreamEvent) {
     if (update.type === 'disconnect') {
+      cancelOpening()
       clearTimeout(updateTimer)
       updates.length = 0
       updateTimer = undefined
@@ -186,7 +208,7 @@ export function useNoteChat(onChanged: (changes?: DataChange[]) => void, refresh
   onBeforeUnmount(() => { lifetime.alive = false })
 
   return {
-    connected, areaFor, activate, create, openChat, select, changeChat, refreshArea, refresh, loadMore, send, editPending,
+    connected, areaFor, activate, create, openChat, select, changeChat, refreshArea, refresh, loadMore, send, editPending, cancelOpening,
     editDraft, prefillDraft, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions,
   }
 }

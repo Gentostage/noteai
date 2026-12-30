@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { ModelError, replySchema, type ModelInput, type ModelProvider, type ModelStep } from '../../server/assistant/provider'
+import { cleanReplyTargets, ModelError, replySchema, type ModelInput, type ModelProvider, type ModelStep } from '../../server/assistant/provider'
 import { startCodexAudit } from './codex-audit'
 
 export const codexModel = 'gpt-6.1-terra'
@@ -19,7 +19,7 @@ const disabled = [
 ]
 const bridge = `Выполни один шаг диалога NoteAI. Встроенные инструменты Codex запрещены.
 В сообщении history содержит переписку и последнюю фразу пользователя, data — данные NoteAI, steps — твои прошлые шаги с результатами сервера и замечаниями feedback. Учитывай уже исполненные команды.
-Верни только JSON. Чтобы вызвать инструменты NoteAI, заполни calls и передай reply=null. В каждом вызове arguments — строка JSON с объектом аргументов. Дождись результатов сервера перед подтверждением записи. Для ответа пользователю верни calls=[] и заполни reply, включая transitions.
+Верни только JSON. Чтобы вызвать инструменты NoteAI, заполни calls и передай reply=null. В каждом вызове arguments — строка JSON с объектом аргументов. Дождись результатов сервера перед подтверждением записи. Для ответа пользователю верни calls=[] и заполни reply, включая transitions и targets.
 Инструменты NoteAI:`
 
 function stepSchema(input: ModelInput) {
@@ -189,7 +189,12 @@ async function runStep(
   })
   if (usage.output > request.maxOutputTokens) throw new ModelError('Codex превысил лимит ответа NoteAI.')
   const parsed = z.string().transform((value) => {
-    try { return JSON.parse(value) as unknown }
+    try {
+      const step: unknown = JSON.parse(value)
+      return typeof step === 'object' && step !== null && 'reply' in step
+        ? { ...step, reply: cleanReplyTargets(step.reply) }
+        : step
+    }
     catch { return null }
   }).pipe(schema).safeParse(text)
   if (!parsed.success) throw new ModelError('Недействительный ответ codex exec. JSON не соответствует схеме шага.')

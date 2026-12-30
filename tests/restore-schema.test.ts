@@ -4,6 +4,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import type { PgTable } from 'drizzle-orm/pg-core'
 import { expect, it } from 'vitest'
 import * as app from '../server/db/schema'
+import { readNotebookPage } from '../server/engine'
 import { rows, type Kind } from '../server/restore/format'
 import { currentGeneration } from '../server/restore/backups'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
@@ -90,6 +91,38 @@ it('обновление 0023 сохраняет исходные данные, 
     for (const migration of migrations.slice(24)) await pool.query(migration.sql.join('\n'))
     expect(await currentGeneration(pool)).toBe('initial')
     expect((await pool.query('select id,title,version from app.entries')).rows).toEqual([{ id, title: 'Матрица', version: 4 }])
+  }
+  finally { await instance.close() }
+})
+
+it('после 0026 прежние INSERT и UPDATE сохраняют переписку и порядок заметок', async () => {
+  const instance = temporaryDatabase()
+  const { pool } = instance
+  try {
+    await instance.create()
+    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' })
+    for (const migration of migrations.slice(0, 26)) await pool.query(migration.sql.join('\n'))
+    const id = randomUUID()
+    await pool.query(`insert into app.entries (id, area, title, version, updated_at)
+      values ($1, 'notes', 'Прежняя запись', 4, '2033-06-11 08:04:02+00')`, [id])
+    await pool.query(`with c as (insert into app.chats (title) values ('Прежний чат') returning id)
+      insert into app.messages (chat_id, role, text, client_id) select id, 'user', 'Прежнее сообщение', 'test-legacy' from c`)
+    for (const migration of migrations.slice(26)) await pool.query(migration.sql.join('\n'))
+    expect(await readNotebookPage(30, { pool })).toMatchObject({ recent: [{ id, version: 4, pinned: false, editedAt: '2033-06-11T08:04:02.000000Z' }] })
+    expect((await pool.query('select text, targets from app.messages')).rows).toEqual([{ text: 'Прежнее сообщение', targets: [] }])
+
+    await pool.query(`update app.entries set version = version + 1, updated_at = '2033-06-12 08:00:00+00' where id = $1`, [id])
+    expect((await readNotebookPage(30, { pool })).recent).toMatchObject([{ version: 5, editedAt: '2033-06-11T08:04:02.000000Z' }])
+    await pool.query(`update app.entries set body = 'Добавленный текст', version = version + 1, updated_at = '2033-06-12 09:00:00+00' where id = $1`, [id])
+    expect((await readNotebookPage(30, { pool })).recent).toMatchObject([{ version: 6, editedAt: '2033-06-12T09:00:00.000000Z' }])
+    await pool.query('update app.entries set pinned = true where id = $1', [id])
+    await pool.query("update app.entries set area = 'planner', updated_at = '2033-06-12 10:00:00+00' where id = $1", [id])
+    expect((await pool.query('select area, pinned from app.entries where id = $1', [id])).rows).toEqual([{ area: 'planner', pinned: false }])
+    await expect(pool.query('update app.entries set pinned = true where id = $1', [id]))
+      .rejects.toMatchObject({ code: '23514', constraint: 'entry_pinned' })
+    await pool.query(`insert into app.messages (chat_id, role, text, client_id)
+      select id, 'user', 'Ответ со старого клиента', 'test-legacy-next' from app.chats`)
+    expect((await pool.query('select targets from app.messages order by position')).rows).toEqual([{ targets: [] }, { targets: [] }])
   }
   finally { await instance.close() }
 })

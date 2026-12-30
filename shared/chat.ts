@@ -8,6 +8,15 @@ export type StepSummary = { ok: boolean, label: string, report?: PeriodReport }
 
 export type ChatScope = { chatId: string, sectionId: string | null }
 export type ChatTransition = { sectionId: string | null, draft: string }
+export const maxChatTargets = 20
+export const maxChatTargetLabel = 300
+export type StoredChatTarget = { kind: 'entry' | 'section' | 'collection', id: string, label: string, open?: boolean }
+export type ChatTarget = StoredChatTarget & {
+  originalLabel?: string
+  sectionId?: string
+  area?: 'notes' | 'planner'
+  unavailable?: boolean
+}
 export type ProposalPart = {
   sectionId: string
   name: string
@@ -69,6 +78,7 @@ export type MessageItem = {
   photos?: FileInfo[]
   photoPlan?: PhotoPlan
   transitions?: (ChatTransition & { name: string })[]
+  targets?: ChatTarget[]
   proposal?: { id: string, parts: ProposalPart[], withPhotos?: boolean }
   ruleSuggestion?: RuleSuggestion
   needsNewChat?: boolean
@@ -89,6 +99,6 @@ export type MessagePage = { items: MessageItem[], nextBefore: number | null, cha
 export type ChatEvent =
   | { type: 'text', chatId: string, messageId: string, offset: number, delta: string }
   | { type: 'step', chatId: string, messageId: string, index: number, step: StepSummary }
-  | { type: 'done', chatId: string, messageId: string, status: 'done' | 'error', text: string }
+  | { type: 'done', chatId: string, messageId: string, status: 'done' | 'error', text: string, target?: ChatTarget, windowId?: string, clientId?: string }
   | { type: 'data_changed', chatId?: string, messageId?: string, clientId?: string, windowId?: string, change: DataChange }
   | { type: 'accepted', chatId: string, messageId: string }

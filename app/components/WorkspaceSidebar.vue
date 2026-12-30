@@ -4,6 +4,7 @@ import { entryTitle, type NotebookTree } from '#shared/planner'
 import type { EntryDraft } from '~/composables/useEntryDrafts'
 import { useSidebarEditing, type MenuTarget, type SectionTarget } from '~/composables/useSidebarEditing'
 import { useSidebarTree, type SidebarEntry, type SidebarGroup } from '~/composables/useSidebarTree'
+import type { useWorkspacePanel } from '~/composables/useWorkspacePanel'
 
 const props = defineProps<{
   sections: SectionMeta[]
@@ -11,13 +12,14 @@ const props = defineProps<{
   planner?: SectionMeta
   notes?: SectionMeta
   selected: string | null
+  notesPage: boolean
   entryId?: string
   profile: boolean
   tree: NotebookTree['items']
   drafts: EntryDraft[]
   groupNames: Record<SidebarGroup, string>
   saveGroup: (key: SidebarGroup, name: string) => Promise<void>
-  beforeChange: (id: string) => Promise<boolean>
+  beforeChange: ReturnType<typeof useWorkspacePanel>['beforeChange']
 }>()
 const emit = defineEmits<{
   hide: []
@@ -117,7 +119,11 @@ function sectionTarget(section: SectionMeta): SectionTarget {
 
       <template v-for="group in groupKeys" :key="group">
         <div
-          class="sidebar-group" :class="{ 'is-drop-target': group === 'notes' && dropTarget === null }"
+          class="sidebar-group"
+          :class="{
+            'is-current': group === 'notes' && notesPage && !profile,
+            'is-drop-target': group === 'notes' && dropTarget === null,
+          }"
           @contextmenu="showMenu($event, { type: 'group', key: group })"
           @dragover="group === 'notes' && dragOver($event, null)"
           @dragleave="group === 'notes' && dragLeave($event)"
@@ -126,6 +132,22 @@ function sectionTarget(section: SectionMeta): SectionTarget {
           <template v-if="editId === group">
             <span class="sidebar-indent" />
             <ShellSidebarName :key="group" v-model="name" :busy="busy" :limit="80" @save="saveName" @cancel="cancelName" />
+          </template>
+          <template v-else-if="group === 'notes'">
+            <button
+              type="button" class="sidebar-group-toggle" aria-label="Дерево заметок"
+              :aria-expanded="groups.notes" :aria-controls="id + '-notes'"
+              @click="toggleGroup('notes')" @keydown="showMenu($event, { type: 'group', key: 'notes' })"
+            >
+              <UIcon name="i-lucide-chevron-right" class="sidebar-chevron" :class="{ 'is-open': groups.notes }" aria-hidden="true" />
+            </button>
+            <button
+              type="button" class="sidebar-group-link sidebar-notes-link" data-sidebar-focus="notes"
+              :aria-current="notesPage && !profile ? 'page' : undefined" :disabled="!notes"
+              @click="notes && emit('select', notes.id)" @keydown="showMenu($event, { type: 'group', key: 'notes' })"
+            >
+              <span class="sidebar-name-text" :title="groupNames.notes">{{ groupNames.notes }}</span>
+            </button>
           </template>
           <button
             v-else type="button" class="sidebar-group-link" :data-sidebar-focus="group"

@@ -16,7 +16,7 @@ const publicRoutes = ['GET /health', 'POST /auth/login', 'POST /auth/invite', 'P
 const readers = [
   'GET /auth/session', 'GET /account', 'GET /push', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
   'GET /overview', 'GET /planner/calendar', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
-  'GET /planner/links', 'GET /chats', 'GET /messages', 'GET /notes', 'GET /restore',
+  'GET /planner/notes', 'GET /planner/links', 'GET /chats', 'GET /messages', 'GET /notes', 'GET /restore',
 ]
 const admins = ['GET /users', 'POST /users', 'POST /users/invite', 'PATCH /users']
 const endpoints = [
@@ -167,6 +167,7 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         await reject('GET /planner/entries?id=' + entry.id)
         clean(await ok(a, 'GET /planner/links?sourceId=' + entry.id + '&version=1'))
         await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'delete', id: entry.id, expectedVersion: 1 }] })
+        await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'pin', id: entry.id, expectedVersion: 1, pinned: true }] })
         await reject('POST /notes', { clientId: clientId(), note: { id: memory.id, expectedVersion: 1, remove: true } })
         await reject('POST /notes/suggestion', { messageId: replyId, decision: 'accept' })
         expect(await ok(a, 'POST /planner/reminders', { action: 'dismiss', clientIds: [reminder.clientId] })).toEqual({ changed: false })
@@ -206,6 +207,8 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         expect(modelReads.join('')).toContain('NOT_FOUND')
         expect(modelReads.join('')).not.toContain(scope)
         expect(await ok(b, 'GET /planner/entries?id=' + entry.id)).toMatchObject({ entry: { title: scope, version: 1 }, files: [file] })
+        expect(await ok(b, 'GET /planner/notes?limit=1')).toMatchObject({ pinned: [], recent: [{ id: entry.id, title: scope }], more: false })
+        expect((await b('GET /planner/notes?limit=0')).status).toBe(400)
         expect((await ok(b, 'POST /query', query)).rows).toMatchObject([{ title: scope, version: 1 }])
         expect((await bPool.query("select status from app.photo_plans where id=$1", [photoId])).rows[0].status).toBe('pending')
         expect((await bPool.query('select 1 from app.proposal_deliveries')).rowCount).toBe(0)

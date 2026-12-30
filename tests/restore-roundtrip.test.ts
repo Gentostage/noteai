@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Pool } from 'pg'
 import { expect, it, vi } from 'vitest'
 import { formulaNow, formulaRows, setupFormulas } from '../scripts/eval/formulas'
 import { createChat } from '../server/assistant/chat'
-import { applyPlan, changeEntries, changeNote, changeWidgets, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
+import { db } from '../server/db'
+import { chats, messages } from '../server/db/schema'
+import { applyPlan, changeEntries, changeNote, changeWidgets, readNotebookPage, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
 import { png } from './image-fixtures'
@@ -16,6 +18,46 @@ import { withTemporaryDatabase } from './temp-db'
 const root = privateStore()
 const when = new Date('2033-06-11T08:20:00Z')
 const clock = (pool: Pool) => ({ ...settings(pool), now: when })
+
+it('сохраняет закрепление, время правки и подписи целей, включая удалённые цели', () => withTemporaryDatabase(async (pool) => {
+  const { refs } = await changeEntries([{ op: 'create', area: 'notes', title: 'Пробный лист', ref: 'note' }],
+    { ...context(pool), now: new Date('2033-06-11T08:00:00Z') })
+  await changeEntries([{ op: 'pin', id: refs.note, expectedVersion: 1, pinned: true }], { ...context(pool), now: when })
+  const [chat] = await db(pool).insert(chats).values({ title: 'Пробный чат' }).returning()
+  const chatId = chat!.id
+  const [user] = await db(pool).insert(messages).values({ chatId, role: 'user', text: 'Открой лист', clientId: randomUUID(), status: 'done' }).returning()
+  const targets = [
+    { kind: 'entry' as const, id: refs.note!, label: 'Пробный лист', open: true },
+    { kind: 'collection' as const, id: randomUUID(), label: 'Уже удалённые пункты' },
+  ]
+  await db(pool).insert(messages).values({ chatId, role: 'assistant', text: 'Пробный лист', replyTo: user!.id, status: 'done', targets })
+  const { data, bytes, parts } = await capture(pool)
+  expect(data.entries[0]).toMatchObject({ pinned: true, editedAt: '2033-06-11T08:00:00+00:00', updatedAt: '2033-06-11T08:20:00+00:00' })
+  expect(data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], targets])
+  await replace(pool, bytes)
+  expect((await capture(pool)).data).toEqual({ ...data, exportedAt: expect.any(String) })
+  expect((await readNotebookPage(30, { pool })).pinned).toMatchObject([{ id: refs.note, editedAt: '2033-06-11T08:00:00.000000Z' }])
+
+  for (const badTarget of [{ ...targets[0], url: 'https://example.com' }, { ...targets[0], id: '#пробный' }, { ...targets[0], open: 'true' }]) {
+    const invalid = structuredClone(data)
+    invalid.messages[1].targets = [badTarget]
+    await expect(replace(pool, await pack(invalid, parts))).rejects.toThrow('messages')
+  }
+  const invalid = structuredClone(data)
+  invalid.entries[0].folder = true
+  await expect(replace(pool, await pack(invalid, parts))).rejects.toThrow('entries')
+}))
+
+// Выгружены кодом d0e410e и 2f5375c на пустых базах с одной заметкой и диалогом.
+it('восстанавливает заметки и чат без новых полей из обоих прежних форматов', () => withTemporaryDatabase(async (pool) => {
+  for (const version of ['0023', '0025']) {
+    const old = JSON.parse(await readFile(`tests/fixtures/export-${version}.json`, 'utf8'))
+    await replace(pool, await pack(old))
+    const restored = await capture(pool)
+    expect(restored.data.entries[0]).toMatchObject({ ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt })
+    expect(restored.data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], []])
+  }
+}))
 
 it('сохраняет обратную ссылку, свод с отметкой, предыдущие расчёты и расчёт частей от формулы', () =>
   withTemporaryDatabase(async (pool) => {

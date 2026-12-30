@@ -1,6 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm'
 import type { Pool } from 'pg'
-import type { ChatScope } from '../../shared/chat'
+import type { ChatScope, StoredChatTarget } from '../../shared/chat'
 import type { DataChange } from '../../shared/live'
 import { db } from '../db'
 import { sections, type ChatStep } from '../db/schema'
@@ -22,6 +22,7 @@ export type Turn = {
   message: { id: string, text: string, clientId?: string | null }
   scope: ChatScope
   history: ModelInput['history']
+  lastTargets?: Pick<StoredChatTarget, 'kind' | 'id' | 'label'>[]
   photoHistory?: PhotoHistory
   timeZone: string
   currency: string
@@ -57,7 +58,7 @@ export async function prepareTurn(turn: Turn) {
   const completed = new Map<string, object>()
   for (const { clientId, ...result } of previous) completed.set(clientId.slice(clientId.lastIndexOf(':') + 1), result)
   const alreadyApplied = applied.length ? applied : undefined
-  const data = turnData(timeZone, now, turn.currency, scope.sectionId, builtin ? {
+  const areaData = builtin ? {
     area: builtin,
     rules, declinedRules: declined, alreadyApplied,
     labels: await db(pool).select({ id: sections.id, name: sections.name }).from(sections)
@@ -67,6 +68,9 @@ export async function prepareTurn(turn: Turn) {
   } : {
     catalog: compactCatalog(catalog), rules, declinedRules: declined, proposalId, alreadyApplied,
     charts: charts.map(({ id, title, sectionId }) => ({ id, title, sectionId })),
+  }
+  const data = turnData(timeZone, now, turn.currency, scope.sectionId, {
+    ...areaData, lastTargets: turn.lastTargets?.length ? turn.lastTargets : undefined,
   }, hasPush)
   // До появления usage используем верхнюю оценку по байтам UTF-8. Новый чат поможет
   // только тогда, когда данные и последнее сообщение помещаются сами по себе.

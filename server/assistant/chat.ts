@@ -8,17 +8,18 @@ import { beginRequest } from '../db/maintenance'
 import { logFailure } from '../log'
 import { chats, messageFiles, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { EngineError, parse } from '../engine/errors'
-import { ContextLimitError, ModelError, type ModelProvider, type ModelReply } from './provider'
-import type { ChatEvent } from '../../shared/chat'
+import { ContextLimitError, ModelError, type ModelProvider } from './provider'
+import type { ChatEvent, ChatScope } from '../../shared/chat'
 import type { DataChange } from '../../shared/live'
 import type { RuleSuggestion } from '../../shared/rules'
 import { changesByMessage, messagePage, summarizeStep } from './feed'
 import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { insertTurn, sendMessageSchema } from './threads'
 import { confirmSchema, dispatchProposal, isDestination, type Forwarded } from './proposals'
-import { failedAction, runTurn } from './turn'
+import { failedAction, runTurn, type TurnReply } from './turn'
+import { targetsForHistory, targetsForReply } from './chat-targets'
 import { interruptModelRequests } from './usage'
-import { decidePhotoPlan, postPhotoPlan, type PhotoDraft } from './photo-plans'
+import { decidePhotoPlan, postPhotoPlan } from './photo-plans'
 
 export type { ChatEvent } from '../../shared/chat'
 
@@ -52,22 +53,23 @@ export function createChat({
   }
 
   async function finish(messageId: string, status: 'done' | 'error', text: string,
-    result?: ModelReply & { suggestion?: RuleSuggestion, photoPlan?: PhotoDraft, forwardPhotosFrom?: string }, completedAt: Date | null = new Date(), needsNewChat = false) {
+    result?: TurnReply & { scope: ChatScope, suggestion?: RuleSuggestion }, completedAt: Date | null = new Date(), needsNewChat = false) {
     if (status === 'error') {
       const applied = (await changesByMessage(pool, [messageId], timeZone)).get(messageId)?.changes ?? []
       if (applied.length) text += `\nУже применено:\n${applied.join('\n')}`
       else if (text === failedAction) text = 'Не удалось записать, ничего не изменено.'
     }
-    const chatId = await database.transaction(async (tx) => {
+    const { chatId, target, clientId } = await database.transaction(async (tx) => {
       const [entry] = await tx.update(messages).set({ status, completedAt }).where(eq(messages.id, messageId))
-        .returning({ id: messages.id, chatId: messages.chatId, position: messages.position })
+        .returning({ id: messages.id, chatId: messages.chatId, position: messages.position, clientId: messages.clientId })
       if (result?.transitions?.some(isDestination) || result?.photoPlan) {
         // dispatchProposal берёт ту же блокировку до проверки более свежих предложений.
         await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, entry!.chatId)).for('update')
       }
+      const navigation = result && await targetsForReply(tx, result.scope, result.targets, result.changedEntries ?? [], now ?? new Date())
       const [reply] = await tx.update(messages).set({
         status, completedAt, text, resultKind: result?.kind ?? null, needsNewChat,
-        transitions: result?.transitions ?? [],
+        transitions: result?.transitions ?? [], targets: navigation?.stored ?? [],
       }).where(eq(messages.replyTo, messageId)).returning({ id: messages.id })
       if (result?.suggestion) await tx.insert(ruleSuggestions).values({ ...result.suggestion, messageId: reply!.id })
       if (result?.photoPlan) await postPhotoPlan(tx, entry!, result.photoPlan)
@@ -77,11 +79,12 @@ export function createChat({
         await tx.execute(sql`insert into ${messageFiles} (message_id, file_id, position)
           select ${reply!.id}, file_id, position from ${messageFiles} where message_id = ${result.forwardPhotosFrom}`)
       }
-      return entry!.chatId
+      return { chatId: entry!.chatId, clientId: entry!.clientId, target: navigation?.target }
     })
     // В SSE и при переподключении доступен только подтверждённый итог.
+    const windowId = turnWindows.get(messageId)
     if (status === 'done') emit({ type: 'text', chatId, messageId, delta: text, offset: 0 })
-    emit({ type: 'done', chatId, messageId, status, text })
+    emit({ type: 'done', chatId, messageId, status, text, ...(target && windowId && clientId && { target, windowId, clientId }) })
   }
 
   function notifyForwarded(chatId: string, parts: Forwarded[]) {
@@ -100,8 +103,10 @@ export function createChat({
       .where(and(eq(messages.replyTo, messageId), eq(messages.chatId, chatId)))
     if (!reply) throw new Error('В ленте отсутствует ответ для сообщения.')
     if (reply.archived) return finish(messageId, 'error', 'Раздел перенесён в архив до начала обработки сообщения.')
+    const scope = { chatId, sectionId: reply.sectionId }
     const previous = await database.select({
       id: messages.id, role: messages.role, content: messages.text, transitions: messages.transitions, kind: messages.resultKind,
+      targets: messages.targets, status: messages.status,
       count: sql<number>`(select count(*)::int from ${messageFiles} where message_id = ${messages.id})`,
       plan: { status: photoPlans.status, details: photoPlans.details, sourceId: photoPlans.sourceId },
     }).from(messages).leftJoin(photoPlans, eq(photoPlans.messageId, messages.replyTo))
@@ -128,8 +133,13 @@ export function createChat({
     let suggestion: RuleSuggestion | undefined
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeoutMs)])
     try {
+      const last = previous.findLast(row => row.role === 'assistant')
+      const lastTargets = last?.status === 'done'
+        ? (await targetsForHistory(pool, scope, [last], now)).get(last.id)?.flatMap(({ kind, id, label, unavailable }) =>
+            unavailable ? [] : [{ kind, id, label }])
+        : undefined
       const result = await runTurn({
-        pool, provider, message, history, photoHistory, timeZone, currency, signal, requestTimeoutMs, scope: { chatId, sectionId: reply.sectionId },
+        pool, provider, message, history, lastTargets, photoHistory, timeZone, currency, signal, requestTimeoutMs, scope,
         now, originalTime: originalTime ?? undefined, hasPush,
         forwarded: parts => notifyForwarded(chatId, parts),
         offer(candidate) {
@@ -163,7 +173,7 @@ export function createChat({
         },
       })
       signal.throwIfAborted()
-      await finish(messageId, 'done', result.text, { ...result, suggestion })
+      await finish(messageId, 'done', result.text, { ...result, scope, suggestion })
     }
     catch (error) {
       // При остановке следующий процесс восстановит состояние из зафиксированных групп.

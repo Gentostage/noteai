@@ -78,11 +78,11 @@ async function* manifest(tx: Tx, stage: Staging, settings: ExportSettings, now: 
   yield* exportDocuments(tx, stage, now, timeZone)
 
   yield* list('chats', sql`${selectColumns(chats, ['id', 'sectionId', 'title', 'archived', 'createdAt', 'updatedAt'])} order by ${chats.id}`)
-  // Сохраняем видимую переписку и переходы. Результаты инструментов в steps
+  // Сохраняем видимую переписку, переходы и цели. Результаты инструментов в steps
   // могут содержать прежние версии текстов и служебные данные.
   yield* list('messages', sql`${selectColumns(messages, [
     'id', 'chatId', 'openSectionId', 'openMain', 'transitions', 'needsNewChat', 'position', 'role', 'text', 'status', 'resultKind',
-    'replyTo', 'createdAt', 'startedAt', 'completedAt',
+    'replyTo', 'createdAt', 'startedAt', 'completedAt', 'targets',
   ])} order by ${messages.position}`, 64)
   yield* list('messageFiles', sql`${selectColumns(messageFiles, ['messageId', 'fileId', 'position'])} order by message_id, ${messageFiles.position}`)
   yield* list('photoPlans', sql`select id, message_id as "messageId", source_id as "sourceId", status, details,
