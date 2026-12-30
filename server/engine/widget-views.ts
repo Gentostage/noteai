@@ -11,7 +11,7 @@ import { parse } from './errors'
 import { refreshBoundary } from './query/events'
 import { queryCalendar } from './query/filters'
 import { chatAccess, isScopeViolation, scopeViolation, type ChatAccess } from './scope'
-import { resolveWidgetData } from './widget-data'
+import { preloadWidgetPage, resolveWidgetData } from './widget-data'
 import { suggestWidgets } from './widget-suggestions'
 
 type Context = { pool: Pool, scope?: ChatScope, timeZone?: string, now?: Date }
@@ -49,6 +49,14 @@ export async function sectionOverview(
   access?.section(id)
   if ((await getSection(tx, id)).builtin) return []
   const rows = stored ?? await sectionWidgets(tx, id)
+  if (access?.sectionId) {
+    const active = rows.filter(row => !row.archived)
+    const page = await preloadWidgetPage(tx, active, calendar)
+    if (page) {
+      access.preload(page.catalog)
+      await access.preloadWidgetReferences(active)
+    }
+  }
   const visible = await visibleWidgets(rows, access)
   // Удалённый по просьбе пользователя последний виджет не должен тут же
   // возникать заново. Отмена первого создания, напротив, возвращает подборку.

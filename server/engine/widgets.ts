@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { orderWidgetsForHome, widgetDefinitionSchema, type WidgetCommand, type WidgetMeta, type WidgetPlan } from '../../shared/widgets'
+import { orderWidgetsForHome, widgetDefinitionSchema, widgetInputs, type WidgetCommand, type WidgetMeta, type WidgetPlan } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { collections, fields, widgets, widgetTemplates, type Change, type Widget } from '../db/schema'
 import { checkVersion, getCustomSection, getSection } from './catalog'
@@ -9,6 +9,7 @@ import { queryCalendar } from './query/filters'
 import type { ChatAccess } from './scope'
 import { resolveWidgetData } from './widget-data'
 import { copyBindings, createDefinition, editDefinition, invalid, isBuiltIn } from './widget-layout'
+import { validateWidgetRecords, widgetRecordReferences } from './widget-records'
 import { suggestWidgets } from './widget-suggestions'
 import { publicWidget, sectionOverview, sectionWidgets, visibleWidgets } from './widget-views'
 
@@ -162,8 +163,16 @@ async function edit(tx: Tx, row: Widget, command: Extract<WidgetCommand, { op: '
   }
 }
 
-export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: string, access?: ChatAccess) {
-  const calendar = queryCalendar(timeZone, new Date())
+function validateFormulaQueries(tx: Tx, items: WidgetMeta[]) {
+  const inputs = items.flatMap(item => Object.values(item.bindings)
+    .filter(binding => binding.kind === 'formula')
+    .flatMap(widgetInputs)
+    .filter(input => input.kind === 'query'))
+  return validateWidgetRecords(tx, widgetRecordReferences(inputs))
+}
+
+export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: string, access?: ChatAccess, now = new Date()) {
+  const calendar = queryCalendar(timeZone, now)
   const changes: Change[] = []
   const refs: Record<string, string> = {}
   const validate: WidgetMeta[] = []
@@ -233,11 +242,12 @@ export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: strin
     }
   }
   await resolveWidgetData(tx, validate, calendar, access, true)
+  await validateFormulaQueries(tx, validate)
   return { changes, refs }
 }
 
 export async function restoreWidget(
-  tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess,
+  tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now = new Date(),
 ): Promise<Change> {
   const { kind, before, after } = change
   if (kind === 'template') {
@@ -269,7 +279,8 @@ export async function restoreWidget(
     if (graph) await validateChart(tx, graph, timeZone, access)
     else {
       await getCustomSection(tx, previous.sectionId)
-      await resolveWidgetData(tx, [publicWidget(previous)], queryCalendar(timeZone, new Date()), access, 'restore')
+      await resolveWidgetData(tx, [publicWidget(previous)], queryCalendar(timeZone, now), access, 'restore')
+      await validateFormulaQueries(tx, [previous])
     }
   }
   const row = await update(tx, current, previous ? { ...previous, homePosition: previous.homePosition ?? null }

@@ -29,18 +29,20 @@ function mainSlot(block: WidgetBlock): string | undefined {
 
 export function primaryWidgetSlot(widget: WidgetView) {
   const slot = mainSlot(widget.root) ?? blockSlots(widget.root)[0]
-  return slot && widget.sources[slot] ? slot : Object.keys(widget.sources)[0]
+  return slot && (widget.sources[slot] || widget.calculations?.[slot])
+    ? slot
+    : Object.keys(widget.sources)[0] ?? Object.keys(widget.calculations ?? {})[0]
 }
 
 export type TableSource = { title: string, query?: WidgetSource, orderBy?: Query['orderBy'], extraSelect?: Query['select'] }
 
-export function tableSource(widget: WidgetView, source: WidgetSource): TableSource | undefined {
+export function tableSource(widget: WidgetView, source: WidgetSource, slot = primaryWidgetSlot(widget), input?: string): TableSource | undefined {
   const filtered = source.filters.length || source.sinceLast || source.recordIds || source.excludeMarked
     || source.excludeMarkers || source.timeline || source.movements !== undefined
   const result: TableSource = { title: widget.title, query: filtered ? source : undefined }
-  const slot = primaryWidgetSlot(widget)
   const binding = slot ? widget.bindings[slot] : undefined
-  const query = binding?.kind === 'query' ? binding.query : undefined
+  const sourceBinding = binding?.kind === 'formula' && input ? binding.inputs[input] : binding
+  const query = sourceBinding?.kind === 'query' ? sourceBinding.query : undefined
   // Порядок групп и агрегатов не задаёт порядок отдельных записей.
   if (query && query.orderBy.length && !query.aggregates.length && !query.groupBy.length) {
     const extraSelect: Query['select'] = []

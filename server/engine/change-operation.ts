@@ -83,7 +83,7 @@ export async function executeOperation(tx: Tx, operation: Operation, context: Op
     return { refs: { chart: change.after.id }, batches: [{ changes: [change] }] }
   }
   if ('widgets' in operation) {
-    const plan = await writeWidgets(tx, operation.widgets, timeZone, access)
+    const plan = await writeWidgets(tx, operation.widgets, timeZone, access, now)
     return { refs: plan.refs, batches: [plan] }
   }
   await operation.verify?.(tx, 'before', [])

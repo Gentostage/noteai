@@ -12,7 +12,7 @@ import { baseAlias, type QuerySource } from './source'
 
 export type QueryCalendar = ReturnType<typeof queryCalendar> & {
   page?: {
-    catalog: Awaited<ReturnType<typeof readCatalog>>
+    catalog: Pick<Awaited<ReturnType<typeof readCatalog>>, 'collections' | 'fields'>
     tables: Map<string, EventTable>
   }
   before?: { collectionId: string, dateFieldId: string, date: string, at: string, createdAt: string, id: string }

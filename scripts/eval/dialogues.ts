@@ -32,7 +32,7 @@ export type DialogueScenario = {
   dialogue: 'finance' | 'fitness' | 'cat' | 'cash' | 'existing-balances' | 'new-balances' | 'subscription-usage'
     | 'chat-foreign-topic' | 'chat-main-record' | 'chat-cross-section' | 'chat-restructure' | 'chat-new-history' | 'chat-long-history'
     | 'chat-category-cache' | 'chat-local-evidence' | 'chat-local-table' | 'chat-expense' | 'scope-retry'
-    | 'widget-bank-card' | 'widget-subscription-card' | 'widget-expense' | 'loan'
+    | 'widget-bank-card' | 'widget-subscription-card' | 'widget-formula' | 'widget-expense' | 'loan'
     | 'events-money' | 'events-supply' | 'events-hours' | 'events-existing' | 'events-dialogue' | 'events-followups' | 'events-missing-date'
     | 'home-hide' | 'home-restore' | 'home-first' | 'home-pin' | 'home-unpin'
     | 'rules-new-money' | 'rules-new-training' | 'rules-new-reading' | 'rules-behavior' | 'rules-suggestion' | 'rules-upcoming' | 'notes-lifecycle'

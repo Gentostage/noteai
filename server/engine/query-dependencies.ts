@@ -1,16 +1,32 @@
 import { and, eq, isNotNull } from 'drizzle-orm'
 import { formulaFields } from '../../shared/formula'
+import { widgetInputs } from '../../shared/widgets'
 import type { Tx } from '../db'
-import { fields, goals, widgets } from '../db/schema'
+import { fields, goals, widgets, type Widget } from '../db/schema'
 import type { CatalogKind } from './catalog'
 import { EngineError } from './errors'
 import { computedQuery, goalRows, queryFieldIds, type RowQuery } from './query/computed'
 import type { ChatAccess } from './scope'
+import { widgetLinkTargets, widgetRecordReferences, widgetRecordTable } from './widget-records'
+
+async function widgetUsingRecord(tx: Tx, active: Widget[], collectionId: string, recordId: string) {
+  const users = active.map(widget => ({
+    widget,
+    references: Object.values(widget.bindings)
+      .filter(binding => binding.kind === 'formula')
+      .flatMap(binding => widgetRecordReferences(widgetInputs(binding)))
+      .filter(ref => ref.recordId === recordId),
+  }))
+  const targets = await widgetLinkTargets(tx, users.flatMap(user => user.references))
+  return users.find(({ references }) => references.some(ref => widgetRecordTable(ref, targets) === collectionId))?.widget
+}
 
 export async function checkQueryDependencies(
-  tx: Tx, kind: CatalogKind | 'record' | 'conversion', id: string, scope?: Set<string>, access?: ChatAccess, archivedSection?: string,
+  tx: Tx, target: CatalogKind | 'conversion' | { recordCollectionId: string }, id: string,
+  scope?: Set<string>, access?: ChatAccess, archivedSection?: string,
 ) {
   // При архивировании раздела его обзор уходит из навигации вместе с ним.
+  const kind = typeof target === 'string' ? target : 'record'
   if (kind === 'section') return
   const active = await tx.select().from(widgets).where(eq(widgets.archived, false))
   const localFields = kind === 'collection'
@@ -30,7 +46,7 @@ export async function checkQueryDependencies(
         && (f.value === id || (Array.isArray(f.value) && f.value.some(value => value === id))))
     }
   }
-  const widget = active.find(w => w.sectionId !== archivedSection && Object.values(w.bindings).some(binding => {
+  const widget = active.find(w => w.sectionId !== archivedSection && Object.values(w.bindings).flatMap(widgetInputs).some(binding => {
     if (binding.kind === 'query') {
       const { query } = binding
       // Прямые привязки и select остаются рабочими, сортировка по вычисляемому значению недоступна.
@@ -39,7 +55,7 @@ export async function checkQueryDependencies(
       return dependsOn(query)
     }
     return (kind === 'field' && binding.fieldId === id) || (kind === 'collection' && binding.collectionId === id)
-  }))
+  })) ?? (typeof target === 'object' ? await widgetUsingRecord(tx, active, target.recordCollectionId, id.toLowerCase()) : undefined)
   if (widget) {
     await access?.widget(widget)
     const graph = widget.root.kind === 'chart'

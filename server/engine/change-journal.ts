@@ -47,7 +47,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
     else if (entry.kind === 'rule') {
       if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
     }
-    else if (access.sectionId && (refIds.has(entry.after.id) || 'allocation' in entry.after || entry.after.goalResults
+    else if (access.sectionId && (refIds.has(entry.after.id) || entry.kind === 'widget' || 'allocation' in entry.after || entry.after.goalResults
       || 'inferredRoles' in entry.after || 'formulaChange' in entry.after
       || ('event' in entry.after && entry.after.event?.obligation?.objectFieldId))) {
       await access.changeOwner(entry)

@@ -202,7 +202,20 @@ const chatHighlights = provideChatHighlights(
   () => wide.value || (!chatOpen.value && !chatLeaving.value && overlay.value !== 'sidebar'),
 )
 const data = useWorkspaceData(pages, active, chatHighlights, () => openArea(null))
-const { home, overviewError, revision, refresh, refreshOverview, invalidateOverview } = data
+const { home, overview, overviewError, revision, refresh, refreshOverview, invalidateOverview } = data
+const calculationId = computed(() => overlay.value?.startsWith('widget:') ? overlay.value.slice('widget:'.length) : undefined)
+const calculation = shallowRef<WidgetView>()
+let calculationOpener: HTMLElement | undefined
+let calculationDestination: Parameters<typeof showSource> | undefined
+let closingCalculation = false
+watchEffect(() => {
+  const id = calculationId.value
+  if (!id) return
+  const items = isHome.value ? home.value?.sections.flatMap(section => section.items) : overview.value?.items
+  const widget = items?.find(item => item.id === id)
+  if (widget?.calculations && Object.keys(widget.calculations).length) calculation.value = widget
+  else if (calculation.value?.id === id) requestCalculationClose()
+})
 const chatStore = useNoteChat((changes) => {
   clearTimeout(initialLoad)
   if (journalOpen.value) journalRevision.value++
@@ -299,13 +312,48 @@ function openArea(id: string | null, name?: string) {
 watch(sectionId, data.changeSection, { flush: 'sync' })
 watch([sectionId, tabId], () => sectionView.value?.scrollToTab(), { flush: 'post' })
 
-function showSource(source: WidgetSource, widget: WidgetView) {
+function showSource(source: WidgetSource, widget: WidgetView, slot?: string, input?: string) {
   const target = catalog.value?.collections.find(collection => collection.id === source.collectionId)
   if (!target) return
   if (target.sectionId !== sectionId.value) openArea(target.sectionId)
   selectTab(source.collectionId)
-  widgetSource.value = tableSource(widget, source)
+  widgetSource.value = tableSource(widget, source, slot, input)
   void nextTick(() => sectionView.value?.focusTab())
+}
+
+function showCalculation(widget: WidgetView, opener: HTMLElement) {
+  calculation.value = widget
+  calculationOpener = opener
+  pages.showOverlay(`widget:${widget.id}`)
+}
+
+function requestCalculationClose(destination?: Parameters<typeof showSource>) {
+  if (!calculationId.value || closingCalculation) return
+  closingCalculation = true
+  calculationDestination = destination
+  pages.back()
+}
+
+function showCalculationSource(source: WidgetSource, slot: string, input?: string) {
+  if (calculation.value) requestCalculationClose([source, calculation.value, slot, input])
+}
+
+function afterCalculationClose() {
+  const destination = calculationDestination
+  const widgetId = calculation.value?.id
+  calculation.value = undefined
+  calculationDestination = undefined
+  closingCalculation = false
+  if (destination) showSource(...destination)
+  else if (calculationOpener?.isConnected) calculationOpener.focus({ preventScroll: true })
+  else {
+    const widget = widgetId && workspace.value?.querySelector<HTMLElement>(
+      `[data-widget-id="${CSS.escape(widgetId)}"] [data-testid="widget-open"]`,
+    )
+    if (widget) widget.focus({ preventScroll: true })
+    else focusMenu()
+  }
+  calculationOpener = undefined
 }
 
 function openUpcoming(item: Pick<UpcomingItem, 'sectionId' | 'collectionId' | 'id'>) {
@@ -473,7 +521,7 @@ const sidebarEvents = {
       <div ref="pageContent" class="flex min-h-0 min-w-0 flex-1 flex-col">
         <WorkspaceSection
           v-if="tableScreen" v-show="!memory" ref="sectionView" :active="active" :data="data" :session="session"
-          @open="showSource" @open-goal="showGoal" @suggest="suggestOverview"
+          @open="showSource" @open-calculation="showCalculation" @open-goal="showGoal" @suggest="suggestOverview"
         />
         <PlannerPane
           v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage"
@@ -500,6 +548,7 @@ const sidebarEvents = {
           :snapshot="home" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
           @open-entry="openEntry({ id: $event })" @changed="treeChanged" @open-goal="showGoal"
           @retry="refreshOverview" @open-section="openArea" @open-record="openUpcoming" @open-source="showSource" @suggest="suggestOverview"
+          @open-calculation="showCalculation"
         />
         <PlannerEditor
           v-else-if="plannerPage && catalog" :key="plannerPage.key" class="flex-1" :target="plannerPage.target" :back="plannerPage.back"
@@ -539,6 +588,10 @@ const sidebarEvents = {
       @select="selectChat" @select-draft="selectDraft" @create="createChat"
     />
     <JournalScreen v-model:open="journalOpen" :revision="journalRevision" :fullscreen="!wide" :time-zone="session.timeZone" :opener="journalOpener" />
+    <WidgetCalculationDialog
+      v-if="calculation" :widget="calculation" :open="calculationId === calculation.id" :time-zone="session.timeZone"
+      @close="requestCalculationClose()" @closed="afterCalculationClose" @source="showCalculationSource"
+    />
     <LazyGoalDialog
       v-if="selectedGoal" :initial="selectedGoal.goal" :opener="selectedGoal.opener" :back="sectionName ?? 'Главная'"
       :revision="goalRevision" :time-zone="session.timeZone" :fullscreen="!wide"

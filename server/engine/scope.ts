@@ -1,10 +1,10 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { ChatScope } from '../../shared/chat'
 import type { EntryArea } from '../../shared/planner'
 import type { Command, ComputedField } from '../../shared/commands'
 import { formulaFields } from '../../shared/formula'
 import type { QueryField } from '../../shared/query'
-import type { WidgetMeta } from '../../shared/widgets'
+import { widgetInputs, type WidgetMeta } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { chats, collections, entries, fields, goals, messages, options, relations, rules, sections, widgets, widgetTemplates } from '../db/schema'
 import type { Change } from '../db/schema'
@@ -14,6 +14,7 @@ import { RejectedId } from './rejected-id'
 import { fieldTypes } from './field-types'
 import { table } from './names'
 import { computedQuery, type RowQuery } from './query/computed'
+import { widgetRecordReferences } from './widget-records'
 
 export function scopeViolation(): never {
   throw new EngineError('SCOPE_VIOLATION', 'Объект или действие недоступны в этом чате.')
@@ -68,6 +69,8 @@ export function setupRuleOwners(changes: readonly Change[]): ReadonlyMap<string,
 export class ChatAccess {
   private readonly collectionOwners = new Map<string, string>()
   private readonly fieldDefinitions = new Map<string, typeof fields.$inferSelect>()
+  private readonly activeRecords = new Map<string, Set<string>>()
+  private readonly activeOptions = new Map<string, string>()
   private readonly checking = new Set<string>()
   private readonly checked = new Set<string>()
 
@@ -115,6 +118,46 @@ export class ChatAccess {
     for (const field of catalog.fields) {
       if (field.type !== 'link' || field.targetCollectionId) this.fieldDefinitions.set(field.id, field)
     }
+  }
+
+  // Только положительные совпадения из своего каталога. Неизвестный ID
+  // проверит обычный путь с указанием конкретного аргумента команды.
+  async preloadWidgetReferences(items: WidgetMeta[]) {
+    const inputs = items.flatMap(item => Object.values(item.bindings)
+      .filter(binding => binding.kind === 'formula').flatMap(widgetInputs))
+    const records = new Map<string, Set<string>>()
+    const choices = new Set<string>()
+    for (const ref of widgetRecordReferences(inputs)) {
+      const field = 'fieldId' in ref ? this.fieldDefinitions.get(ref.fieldId) : undefined
+      const id = ref.recordId
+      if (field && this.collectionOwners.get(field.collectionId) !== this.sectionId) continue
+      if (field?.type === 'choice' && !this.activeOptions.has(id)) choices.add(id)
+      const tableId = 'collectionId' in ref ? ref.collectionId : field?.targetCollectionId
+      if (!tableId || this.collectionOwners.get(tableId) !== this.sectionId || this.activeRecords.get(tableId)?.has(id)) continue
+      const ids = records.get(tableId) ?? new Set<string>()
+      ids.add(id)
+      records.set(tableId, ids)
+    }
+    for (const [tableId, ids] of records) {
+      const { rows } = await this.tx.execute<{ id: string }>(
+        sql`select id from ${table(tableId)} where not deleted and id = any(${sql.param([...ids])}::uuid[])`)
+      const found = this.activeRecords.get(tableId) ?? new Set<string>()
+      for (const row of rows) found.add(row.id)
+      this.activeRecords.set(tableId, found)
+    }
+    if (choices.size) {
+      const rows = await this.tx.select({ id: options.id, fieldId: options.fieldId }).from(options)
+        .where(and(inArray(options.id, [...choices]), eq(options.archived, false)))
+      for (const row of rows) this.activeOptions.set(row.id, row.fieldId)
+    }
+  }
+
+  hasActiveMarker({ markerFieldId, markerValue }: NonNullable<RowQuery['sinceLast']>) {
+    if (typeof markerValue !== 'string') return false
+    const field = this.fieldDefinitions.get(markerFieldId)
+    if (field?.type === 'choice') return this.activeOptions.get(markerValue) === markerFieldId
+    if (field?.type !== 'link' || !field.targetCollectionId) return false
+    return this.activeRecords.get(field.targetCollectionId)?.has(markerValue) ?? false
   }
 
   // На Главной можно читать все области, но новый график или расчёт должен
@@ -280,6 +323,7 @@ export class ChatAccess {
   async record(collectionId: string, id: string, argument = 'recordId') {
     if (this.sectionId === null) return
     await this.collection(collectionId)
+    if (this.activeRecords.get(collectionId)?.has(id.toLowerCase())) return
     const { rows } = await this.tx.execute(sql`select 1 from ${table(collectionId)} where id = ${id} limit 1`)
     if (!rows.length) this.reject(id, argument)
   }
@@ -288,10 +332,13 @@ export class ChatAccess {
     this.section(widget.sectionId)
     if (!this.sectionId) return
     for (const binding of Object.values(widget.bindings)) {
-      if (binding.kind === 'query') await this.query(binding.query)
-      else {
-        await this.collection(binding.collectionId)
-        if (binding.fieldId) await this.field(binding.fieldId)
+      for (const input of widgetInputs(binding)) {
+        if (input.kind === 'query') await this.query(input.query)
+        else {
+          if (binding.kind === 'formula') await this.record(input.collectionId, input.recordId)
+          else await this.collection(input.collectionId)
+          if (input.fieldId) await this.field(input.fieldId)
+        }
       }
     }
   }
@@ -323,7 +370,15 @@ export class ChatAccess {
       const source = kind === 'template' ? widgetTemplates : kind === 'goal' ? goals : widgets
       const [row] = await this.tx.select({ sectionId: source.sectionId }).from(source).where(eq(source.id, after.id))
       if (!row) scopeViolation()
-      return this.section(row.sectionId)
+      this.section(row.sectionId)
+      if (kind === 'widget') {
+        for (const snapshot of [before, after]) {
+          if (snapshot && 'bindings' in snapshot && Object.values(snapshot.bindings).some(binding => binding.kind === 'formula')) {
+            await this.widget(snapshot)
+          }
+        }
+      }
+      return
     }
     if (kind === 'rule') {
       const [rule] = await this.tx.select({ sectionId: rules.sectionId }).from(rules).where(eq(rules.id, after.id))
@@ -342,6 +397,7 @@ export class ChatAccess {
       await this.record(field.targetCollectionId, value, argument)
     }
     if (field.type === 'choice' && fieldTypes.choice.schema.safeParse(value).success) {
+      if (this.activeOptions.get(value.toLowerCase()) === field.id) return
       const [option] = await this.tx.select({ id: options.id }).from(options)
         .where(and(eq(options.id, value), eq(options.fieldId, field.id)))
       if (!option) this.reject(value, argument)
@@ -360,8 +416,9 @@ export class ChatAccess {
     const labelOnly = new Set<string>()
     if (this.sectionId === null) return labelOnly
     await this.collection(query.collectionId)
-    if (query.recordIds?.length) {
-      const ids = [...new Set(query.recordIds.map(id => id.toLowerCase()))]
+    const known = this.activeRecords.get(query.collectionId)
+    const ids = [...new Set(query.recordIds?.map(id => id.toLowerCase()).filter(id => !known?.has(id)))]
+    if (ids.length) {
       const { rows } = await this.tx.execute(sql`select id from ${table(query.collectionId)} where id = any(${sql.param(ids)}::uuid[])`)
       if (rows.length !== ids.length) {
         const found = new Set(rows.map(row => row.id))

@@ -2,15 +2,16 @@ import { isDeepStrictEqual } from 'node:util'
 import { and, asc, eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import type { Command } from '../../shared/commands'
-import { widgetBlocks, type WidgetBlock, type WidgetView } from '../../shared/widgets'
+import { widgetBlocks, widgetSlots, type WidgetBlock, type WidgetView } from '../../shared/widgets'
 import { db } from '../../server/db'
 import { changeGroups, journal } from '../../server/db/schema'
-import { applyPlan, listWidgets, readOverview } from '../../server/engine'
+import { applyPlan, describeCatalog, listWidgets, readOverview } from '../../server/engine'
 import {
   createdSectionChat, dayAt, dayValue, decimal, evalTimeZone, isScalarReference, ok, onlySectionChat, snapshot,
   type DialogueScenario, type DialogueTurn,
 } from './dialogues'
-import { bankCardPhrases, subscriptionCardPhrases } from './phrases'
+import { amount, linked, rowsAt, rub } from './events'
+import { bankCardPhrases, subscriptionCardPhrases, widgetFormulaPhrases } from './phrases'
 
 async function seedFinance(pool: Pool) {
   const monthStart = `${dayAt(new Date()).slice(0, 7)}-01`
@@ -263,4 +264,92 @@ const subscriptionCardScenario: DialogueScenario = {
   },
 }
 
-export const widgetScenarios: readonly DialogueScenario[] = [bankCardScenario, subscriptionCardScenario]
+const formulaFixture = 'eval-widget-formula-fixture'
+const widgetFormulaScenario: DialogueScenario = {
+  dialogue: 'widget-formula',
+  suite: 'widgets',
+  name: 'Расчёт на карточке по двум несвязанным таблицам',
+  phrases: widgetFormulaPhrases,
+  stepNames: ['Полное погашение', 'Пересчёт после расхода', 'Второй вариант на той же карточке'],
+  readOnly: [],
+  stopOnFailure: true,
+  chatTarget: onlySectionChat,
+  async setup(pool) {
+    await applyPlan([
+      { op: 'createSection', name: 'Деньги', ref: 'section' },
+      { op: 'createCollection', sectionId: '$section', name: 'Счета', ref: 'accounts' },
+      { op: 'addField', collectionId: '$accounts', name: 'Название', type: 'text', ref: 'accountName' },
+      { op: 'setTitleField', collectionId: '$accounts', fieldId: '$accountName' },
+      { op: 'addField', collectionId: '$accounts', name: 'Остаток', type: 'money', ref: 'balance' },
+      { op: 'createRecord', collectionId: '$accounts', ref: 'main', values: { $accountName: 'Основная карта', $balance: rub('80000') } },
+      { op: 'createRecord', collectionId: '$accounts', ref: 'savings', values: { $accountName: 'Накопительный', $balance: rub('40000') } },
+      { op: 'createCollection', sectionId: '$section', name: 'Операции', ref: 'ledger' },
+      { op: 'addField', collectionId: '$ledger', name: 'Дата', type: 'date', ref: 'date' },
+      { op: 'addField', collectionId: '$ledger', name: 'Счёт', type: 'link', targetCollectionId: '$accounts', ref: 'account' },
+      { op: 'addField', collectionId: '$ledger', name: 'Сумма', type: 'money', ref: 'amount' },
+      { op: 'addField', collectionId: '$ledger', name: 'Описание', type: 'text', ref: 'description' },
+      // Начальные остатки принадлежат счетам. В операциях будет только расход второго хода.
+      { op: 'trackValue', fieldId: '$balance', sourceCollectionId: '$ledger', dateFieldId: '$date',
+        linkFieldId: '$account', valueFieldId: '$amount', operation: 'add' },
+      { op: 'createCollection', sectionId: '$section', name: 'Кредиты', ref: 'loans' },
+      { op: 'addField', collectionId: '$loans', name: 'Название', type: 'text', ref: 'loanName' },
+      { op: 'setTitleField', collectionId: '$loans', fieldId: '$loanName' },
+      { op: 'addField', collectionId: '$loans', name: 'Лимит', type: 'money', ref: 'limit' },
+      { op: 'addField', collectionId: '$loans', name: 'Доступно', type: 'money', ref: 'available' },
+      { op: 'setFormula', collectionId: '$loans', name: 'Остаток долга', ref: 'debt', formula: {
+        op: 'subtract', left: { op: 'field', fieldId: '$limit' }, right: { op: 'field', fieldId: '$available' },
+      } },
+      { op: 'createRecord', collectionId: '$loans', ref: 'card', values: {
+        $loanName: 'Кредитная карта', $limit: rub('60000'), $available: rub('34000'),
+      } },
+    ], { pool, clientId: formulaFixture, source: 'Расчёт без изменения таблиц', timeZone: evalTimeZone })
+  },
+  async verify(pool, index, turns, note) {
+    const [fixture] = await db(pool).select().from(changeGroups).where(eq(changeGroups.clientId, formulaFixture))
+    ok(fixture, 'Нет исходных данных расчёта')
+    const { refs } = fixture
+    const sectionId = refs.section!
+    const initial = await db(pool).select({ kind: journal.kind, after: journal.after }).from(journal)
+      .where(eq(journal.groupId, fixture.id))
+    const catalog = await describeCatalog({ pool, sectionId })
+    for (const [kind, items] of [['collection', catalog.collections], ['field', catalog.fields]] as const) {
+      const before = new Map(initial.filter(entry => entry.kind === kind)
+        .map(({ after }) => [after.id, 'name' in after ? after.name : undefined]))
+      ok(isDeepStrictEqual(new Map(items.map(item => [item.id, item.name])), before),
+        kind === 'collection' ? 'Изменился список таблиц раздела' : 'Изменился список столбцов раздела')
+    }
+
+    const now = turns[index]!.sentAt
+    const operations = await rowsAt(pool, refs, 'ledger', ['account', 'amount'], now)
+    if (index === 0) ok(!operations.length, 'Предполагаемое погашение записано как операция')
+    else {
+      const [expense] = operations
+      ok(operations.length === 1 && expense && linked(expense.account, refs.main) && amount(expense.amount) === '-1500',
+        'В операциях должен быть один расход 1 500 RUB с основной карты')
+    }
+    const accounts = await rowsAt(pool, refs, 'accounts', ['balance'], now)
+    const loans = await rowsAt(pool, refs, 'loans', ['debt'], now)
+    ok(amount(accounts.find(row => row.id === refs.main)?.balance) === (index === 0 ? '80000' : '78500')
+      && amount(accounts.find(row => row.id === refs.savings)?.balance) === '40000'
+      && amount(loans.find(row => row.id === refs.card)?.debt) === '26000', 'Неверные остатки счетов или долга')
+
+    const cards = await sectionCards(pool, sectionId)
+    const [card] = cards
+    ok(card && cards.length === 1, 'Нужна одна сохранённая карточка')
+    const original = (await widgetChanges(pool, turns[0]!)).findLast(change => change.after.id === card.id)
+    ok(original, 'Нет исходной карточки из первого хода')
+    if (index === 1) ok(card.version === original.after.version, 'После расхода изменилась версия карточки')
+    const slots = [...widgetSlots(card.root)].filter(slot => {
+      const binding = card.bindings[slot]
+      return binding?.kind === 'formula' && Object.keys(binding.inputs).length > 0
+    })
+    const expected = index === 0 ? ['54000'] : index === 1 ? ['52500'] : ['52500', '65500']
+    for (const [i, value] of expected.entries()) {
+      const slot = slots[i]
+      ok(slot && matchesValue(card, slot, [value], 'RUB'), `В расчёте №${i + 1} ожидалось ${value} RUB`)
+    }
+    note(`Исходная карточка, версия ${card.version}. Расчёты в RUB — ${expected.join(' и ')}. Таблицы и столбцы прежние.`)
+  },
+}
+
+export const widgetScenarios: readonly DialogueScenario[] = [bankCardScenario, subscriptionCardScenario, widgetFormulaScenario]

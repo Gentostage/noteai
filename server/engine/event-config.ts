@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { RollupField } from '../../shared/commands'
 import { eventSchema, type EventSpec } from '../../shared/events'
 import { hiddenPreviewFields } from '../../shared/record-labels'
+import { widgetInputs } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { collections, fields, goals, widgets, type Field, type InferredEventRoles } from '../db/schema'
 import { dependency, getCollection, getField, listFields, type CatalogLookup } from './catalog'
@@ -201,7 +202,8 @@ export async function checkEventRemoval(tx: Tx, id: string, before: EventSpec, a
   }
   const views = await tx.select().from(widgets).where(eq(widgets.archived, false))
   for (const { bindings, title } of views) {
-    if (Object.values(bindings).some(b => b.kind === 'query' && b.query.collectionId === id && depends(b.query))) {
+    if (Object.values(bindings).flatMap(widgetInputs)
+      .some(input => input.kind === 'query' && input.query.collectionId === id && depends(input.query))) {
       dependency(`Сначала измените виджет «${title}».`, id)
     }
   }

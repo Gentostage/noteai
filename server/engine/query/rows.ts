@@ -24,7 +24,7 @@ export type QueryOptions = {
   tableFilter?: TableFilter
   requireInput?: { fieldId: string, inputId: string }
 }
-type RowOptions = QueryOptions & { computed?: ComputedSources, labelOnly?: Set<string>, catalog?: CatalogLookup }
+type RowOptions = QueryOptions & { computed?: ComputedSources, labelOnly?: Set<string>, catalog?: CatalogLookup, knownMarker?: boolean }
 type RowRequest = { tx: Tx, query: RowQuery, calendar: QueryCalendar, options: RowOptions }
 
 function validateShape(query: RowQuery) {
@@ -121,7 +121,7 @@ async function filterRows({ tx, query, calendar, options }: RowRequest, input: S
     }
   }
   const period = query.sinceLast
-    ? await compileSinceLast(tx, source, collection.id, query.sinceLast, !!computed, timing, unit, catalog?.historical)
+    ? await compileSinceLast(tx, source, collection.id, query.sinceLast, !!computed || options.knownMarker, timing, unit, catalog?.historical)
     : undefined
   const filters = [sql`${baseAlias}.deleted = FALSE`]
   if (timing?.filter) filters.push(timing.filter)
@@ -150,7 +150,8 @@ async function filterRows({ tx, query, calendar, options }: RowRequest, input: S
   // Тот же отбор применяется к итогам и их детализации, включая ранее
   // сохранённые запросы. История от отметки по умолчанию остаётся полной.
   const skipMarked = query.excludeMarked ?? (signedAmounts && !period)
-  const unmarked = skipMarked || filteredTable ? await source.excludeMarked() : []
+  const tables = calendar.page?.tables
+  const unmarked = skipMarked || filteredTable ? await source.excludeMarked(tables?.has(collection.id) ? tables : undefined) : []
   if (skipMarked) filters.push(...unmarked)
   const totals = filteredTable && sectionTables && prepareTableTotals(filteredTable, [...sectionTables.values()], [
     ...(skipMarked ? [] : unmarked),

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { arithmeticOp, decimalSchema, moneySchema, type ArithmeticOp, type Money } from './fields'
 
 type FieldNode = { op: 'field', fieldId: string, via?: string }
+export type NamedInput = { op: 'input', name: string }
 export type FormulaTree<T> = T
   | { op: 'value', value: string | number | Money, unit?: string }
   | { op: ArithmeticOp, left: FormulaTree<T>, right: FormulaTree<T> }
@@ -13,9 +14,15 @@ export type FormulaNode = FormulaTree<FieldNode>
 export type FormulaInput = FormulaTree<FieldNode | { op: 'previous' }>
 
 export function formulaSchema(id: z.ZodType<string>) {
-  const tree: z.ZodType<FormulaInput> = z.lazy(() => z.discriminatedUnion('op', [
+  return formulaTreeSchema<FieldNode | { op: 'previous' }>(z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('previous') }),
     z.strictObject({ op: z.literal('field'), fieldId: id, via: id.optional() }),
+  ]))
+}
+
+export function formulaTreeSchema<T>(leaf: z.ZodType<T> & z.core.$ZodTypeDiscriminable) {
+  const tree: z.ZodType<FormulaTree<T>> = z.lazy(() => z.discriminatedUnion('op', [
+    leaf,
     z.strictObject({
       op: z.literal('value'), value: z.union([decimalSchema, z.int32(), moneySchema]),
       unit: z.string().trim().min(1).max(64).optional(),
@@ -38,9 +45,10 @@ export function formulaSchema(id: z.ZodType<string>) {
   }, 'В формуле допустимо до 6 уровней и 30 узлов.').pipe(tree)
 }
 
-export function formulaFields(node: FormulaNode): FieldNode[] {
+export function formulaFields<T extends FieldNode | NamedInput>(node: FormulaTree<T>): T[] {
   switch (node.op) {
-    case 'field': return [node]
+    case 'field':
+    case 'input': return [node]
     case 'value': return []
     case 'round': return formulaFields(node.value)
     case 'firstOf': return node.items.flatMap(formulaFields)

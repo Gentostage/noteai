@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ChartMeta } from '../../shared/model'
 import {
-  widgetBlocks, widgetDefinitionSchema, widgetSlots, widgetTemplates,
+  widgetBlocks, widgetDefinitionSchema, widgetInputs, widgetSlots, widgetTemplates,
   type WidgetBinding, type WidgetBlock, type WidgetCommand, type WidgetLayout, type WidgetMeta, type WidgetPatch,
 } from '../../shared/widgets'
 import { EngineError, parse } from './errors'
@@ -125,18 +125,21 @@ export function editDefinition(widget: WidgetMeta, command: EditWidget): Definit
 
 // При копировании заменяем ссылку на исходную запись в привязках и фильтрах.
 export function copyBindings(bindings: Record<string, WidgetBinding>, recordId: string) {
-  const sourceIds = new Set(Object.values(bindings).flatMap(b => b.kind === 'record' ? [b.recordId] : b.query.recordIds ?? []))
+  const inputs = Object.values(bindings).flatMap(widgetInputs)
+  const sourceIds = new Set(inputs.flatMap(input => input.kind === 'record' ? [input.recordId] : input.query.recordIds ?? []))
   if (sourceIds.size !== 1) invalid('Для копии у виджета должна быть одна основная запись. Для других данных сохраните шаблон и задайте bindings.')
   const [original] = sourceIds
+  const sameRecord = (value: unknown) => typeof value === 'string' && value.toLowerCase() === original
   const copy = structuredClone(bindings)
-  for (const binding of Object.values(copy)) {
-    if (binding.kind === 'record') binding.recordId = recordId
+  for (const input of Object.values(copy).flatMap(widgetInputs)) {
+    if (input.kind === 'record') input.recordId = recordId
     else {
-      const { query } = binding
+      const { query } = input
       if (query.recordIds) query.recordIds = query.recordIds.map(id => id === original ? recordId : id)
+      if (query.sinceLast && query.sinceLast.markerValue === original) query.sinceLast.markerValue = recordId
       for (const filter of query.filters) {
-        if (filter.op === 'in') filter.value = filter.value.map(v => v === original ? recordId : v)
-        else if ('value' in filter && filter.value === original) filter.value = recordId
+        if (filter.op === 'in') filter.value = filter.value.map(v => sameRecord(v) ? recordId : v)
+        else if ('value' in filter && sameRecord(filter.value)) filter.value = recordId
       }
     }
   }

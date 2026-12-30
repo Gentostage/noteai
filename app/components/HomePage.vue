@@ -22,6 +22,7 @@ const emit = defineEmits<{
   openEntry: [id: string]
   changed: []
   openSource: [source: WidgetSource, widget: WidgetView]
+  openCalculation: [widget: WidgetView, opener: HTMLElement]
   retry: []
   suggest: [text: string]
 }>()
@@ -298,6 +299,7 @@ const sections = computed(() => {
                   v-for="widget in section.items" :key="widget.id" :widget="widget" :catalog="snapshot.catalog"
                   :time-zone="timeZone" :has-previous="false" :has-next="false" :pending="false" :editing="false" read-only
                   @open="source => emit('openSource', source, widget)"
+                  @open-calculation="opener => emit('openCalculation', widget, opener)"
                 />
               </div>
               <GoalRows v-if="section.goals?.length" :goals="section.goals" @open="(goal, opener) => emit('openGoal', goal, opener)" />

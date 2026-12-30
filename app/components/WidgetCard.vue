@@ -20,6 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource]
+  openCalculation: [opener: HTMLElement]
   resize: [size: WidgetSize]
   move: [direction: -1 | 1]
   change: [command: ManualWidgetCommand]
@@ -83,7 +84,9 @@ const source = computed(() => {
   const slot = primaryWidgetSlot(props.widget)
   return slot ? props.widget.sources[slot] : undefined
 })
-const canOpen = computed(() => props.catalog.collections.some(collection => collection.id === source.value?.collectionId))
+const hasCalculation = computed(() => !!Object.keys(props.widget.calculations ?? {}).length)
+const canOpen = computed(() => hasCalculation.value
+  || props.catalog.collections.some(collection => collection.id === source.value?.collectionId))
 const startsWithTitle = computed(() => {
   let block = props.widget.root
   while ('children' in block && block.children[0]) block = block.children[0]
@@ -127,8 +130,9 @@ const menuItems = computed<DropdownMenuItem[][]>(() => {
   ]
 })
 
-function openSource() {
-  if (source.value && canOpen.value) emit('open', source.value)
+function openSource(event: MouseEvent) {
+  if (hasCalculation.value && event.currentTarget instanceof HTMLElement) emit('openCalculation', event.currentTarget)
+  else if (source.value && canOpen.value) emit('open', source.value)
 }
 
 function cancelPress() {
@@ -193,7 +197,8 @@ onBeforeUnmount(cancelPress)
     <div :data-testid="isChart ? 'chart' : undefined" class="relative flex h-full min-w-0 flex-col">
       <UButton
         v-if="canOpen" type="button" class="widget-cover absolute inset-0 size-full rounded-[16px]" color="neutral" variant="ghost"
-        data-testid="widget-open" :aria-label="`${widget.title} · Открыть записи`" @click="openSource"
+        data-testid="widget-open" :aria-haspopup="hasCalculation ? 'dialog' : undefined"
+        :aria-label="`${widget.title} · ${hasCalculation ? 'Открыть расчёт' : 'Открыть записи'}`" @click="openSource"
       />
       <svg
         v-if="history" class="widget-history" viewBox="0 0 280 52" preserveAspectRatio="none"

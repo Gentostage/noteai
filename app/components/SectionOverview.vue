@@ -17,6 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource, widget: WidgetView]
+  openCalculation: [widget: WidgetView, opener: HTMLElement]
   openGoal: [goal: GoalView, opener: HTMLElement]
   retry: []
   suggest: [text: string]
@@ -135,6 +136,7 @@ function filterClick(event: MouseEvent) {
         :has-previous="index > 0" :has-next="index < items.length - 1"
         :class="{ 'widget-drop-target': dragTarget === widget.id && pointer?.widgetId !== widget.id }"
         @open="source => emit('open', source, widget)"
+        @open-calculation="opener => emit('openCalculation', widget, opener)"
         @resize="size => resize(widget, size)"
         @move="direction => move(widget.id, index + direction)"
         @change="change"

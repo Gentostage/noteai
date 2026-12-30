@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { chartTypes } from './charts'
+import { formulaFields, formulaTreeSchema, type FormulaTree, type NamedInput } from './formula'
 import type { CellValue, QueryColumn, QueryResult } from './model'
 import type { TimeBoundary } from './events'
 import { querySchema, type Query } from './query'
@@ -28,9 +29,19 @@ export type WidgetBlock = { id: string } & (
   | { kind: 'chart', slot: string, chartType: typeof chartTypes[number] }
   | { kind: 'icon', name: typeof widgetIcons[number] }
 )
-export type WidgetBinding =
+export type WidgetInput =
   | { kind: 'record', collectionId: string, recordId: string, fieldId?: string }
   | { kind: 'query', query: Query, key?: string }
+export type WidgetFormulaBinding = {
+  kind: 'formula'
+  inputs: Record<string, WidgetInput>
+  formula: FormulaTree<NamedInput>
+}
+export type WidgetBinding = WidgetInput | WidgetFormulaBinding
+
+export function widgetInputs(binding: WidgetBinding): WidgetInput[] {
+  return binding.kind === 'formula' ? Object.values(binding.inputs) : [binding]
+}
 
 export type WidgetLayout = { style: WidgetStyle, root: WidgetBlock }
 export type WidgetMeta = WidgetLayout & {
@@ -45,7 +56,16 @@ export type WidgetMeta = WidgetLayout & {
   automatic?: boolean
 }
 export type WidgetSource = Pick<Query, 'collectionId' | 'filters' | 'sinceLast' | 'recordIds' | 'excludeMarked' | 'excludeMarkers' | 'timeline' | 'movements'>
+export type WidgetCalculation = {
+  rows: {
+    label: string, field?: string, sign?: '+' | '−', cell: WidgetCell,
+    input?: string, source?: WidgetSource,
+  }[]
+  total: WidgetCell
+  expression?: string
+}
 export type WidgetView = WidgetMeta & {
+  calculations?: Record<string, WidgetCalculation>
   sparkline?: { date: string, value: string }[]
   listLabels?: Record<string, string>
   listDirections?: Record<string, string>
@@ -114,12 +134,43 @@ const block: z.ZodType<WidgetBlock> = z.discriminatedUnion('kind', [
   z.strictObject({ id: key, kind: z.literal('icon'), name: z.enum(widgetIcons) }),
 ])
 export const widgetBlockSchema = boundedTree.pipe(block)
-const binding = z.discriminatedUnion('kind', [
+const directBinding = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('record'), collectionId: uuid, recordId: uuid, fieldId: uuid.optional() }),
   z.strictObject({ kind: z.literal('query'), query: querySchema, key: z.string().trim().min(1).max(100).optional() }),
 ])
+const inputName = z.string().min(1).max(80)
+  .refine(s => s.trim() === s && !['__proto__', 'constructor', 'prototype'].includes(s), 'Недопустимое имя входа')
+
+export function formulaInputIssue(input: WidgetInput) {
+  if (input.kind === 'record') return input.fieldId ? undefined : 'Укажите числовой столбец записи.'
+  const { query, key } = input
+  if (!query.aggregates.length || query.groupBy.length || query.select.length || query.offset) {
+    return 'Нужен один числовой итог без группировки, списка и смещения.'
+  }
+  const measures = [...query.aggregates, ...query.ratios]
+  if (key ? !measures.some(item => item.key === key) : measures.length !== 1) {
+    return 'Выберите один числовой итог запроса по ключу key.'
+  }
+}
+
+const calculation = z.strictObject({
+  kind: z.literal('formula'),
+  inputs: z.record(inputName, directBinding),
+  formula: formulaTreeSchema<NamedInput>(z.strictObject({ op: z.literal('input'), name: inputName })),
+}).superRefine(({ inputs, formula }, ctx) => {
+  const used = new Set(formulaFields(formula).map(ref => ref.name))
+  for (const key of used) {
+    if (!Object.hasOwn(inputs, key)) ctx.addIssue({ code: 'custom', message: `Не задан вход «${key}».` })
+  }
+  for (const [key, input] of Object.entries(inputs)) {
+    const reason = used.has(key) ? formulaInputIssue(input) : 'Вход не используется в формуле.'
+    if (reason) ctx.addIssue({ code: 'custom', path: ['inputs', key], message: `Вход «${key}». ${reason}` })
+  }
+})
+const binding = z.discriminatedUnion('kind', [directBinding, calculation])
 const bindings = z.record(key, binding)
-  .refine(obj => Object.keys(obj).length <= 16, 'Допускается до 16 источников в одном виджете.')
+  .refine(obj => Object.keys(obj).length <= 16 && Object.values(obj).flatMap(widgetInputs).length <= 16,
+    'Допускается до 16 источников в одном виджете.')
 
 export function widgetBlocks(root: WidgetBlock): WidgetBlock[] {
   return [root, ...('children' in root ? root.children.flatMap(widgetBlocks) : [])]
@@ -176,6 +227,9 @@ export const widgetDefinitionSchema = z.strictObject({ root: widgetBlockSchema, 
       if (ids.has(b.id)) fail(`Повторяется ID блока «${b.id}». Задайте разные ID.`)
       ids.add(b.id)
       if (b.kind === 'caption' && !b.text && !b.slot) fail('Для подписи укажите текст или источник данных.')
+      if ((b.kind === 'chart' || b.kind === 'list' || b.kind === 'sparkline') && bindings[b.slot]?.kind === 'formula') {
+        fail('Для списка или графика задайте источник с kind:query.')
+      }
       if (b.kind === 'columns' && b.children.length !== 2) fail('У двух колонок должно быть ровно два дочерних блока.')
       if (b.kind === 'row' && b.children.length > 3) fail('В ряду помещается до трёх блоков.')
       if (b.kind === 'chart' && (narrow || style.background !== 'surface' || style.pattern !== 'none')) {

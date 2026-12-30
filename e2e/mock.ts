@@ -9,7 +9,7 @@ import { computedPhrase, computedSession, passBalancePhrase, passBalanceSession 
 import { journalQuestion, journalRecord, journalSession } from './journal-scenario'
 import { draftStarted, modelKey, photoPhrase, releaseResponse } from './model-config'
 import { ruleSuggestionSession } from './rules-scenario'
-import { gymWidgetPhrase, gymWidgetSession } from './widget-scenario'
+import { formulaWidgetPhrase, formulaWidgetSession, gymWidgetPhrase, gymWidgetSession } from './widget-scenario'
 
 const provider = sportProvider()
 const sessions = new Map<string, ReturnType<ModelProvider['start']>>()
@@ -212,6 +212,7 @@ function startSession(phrase: string, items: ResponseInput) {
   if (phrase === photoPhrase) return journalSession(journalRecord)
   if (phrase === journalRecord || phrase === journalQuestion) return journalSession(phrase)
   if (phrase === gymWidgetPhrase) return gymWidgetSession()
+  if (phrase === formulaWidgetPhrase) return formulaWidgetSession()
   return chatHighlightSession(phrase) ?? ruleSuggestionSession(phrase) ?? chatSession(phrase)
     ?? provider.start({ history: [{ role: 'user', content: phrase }], instructions: '', data: '', tools: [] })
 }

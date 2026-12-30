@@ -1,17 +1,14 @@
-import { sql } from 'drizzle-orm'
-import { z } from 'zod'
-import type { ArithmeticOp, Money } from '../../../shared/fields'
-import type { FormulaNode, FormulaTree } from '../../../shared/formula'
+import type { ArithmeticOp } from '../../../shared/fields'
+import type { FormulaNode, FormulaTree, NamedInput } from '../../../shared/formula'
 import type { CellValue } from '../../../shared/model'
 import type { QueryField } from '../../../shared/query'
 import type { Tx } from '../../db'
 import type { Field } from '../../db/schema'
-import { arithmetic } from '../calculate'
 import { EngineError } from '../errors'
+import { calculateExpressions, castCalculatedValue, type Expression } from './number-batch'
 import type { QuerySource, RowSource, SourceField } from './source'
 
 type Measure = Pick<Field, 'type' | 'unit'> & { count?: boolean, currency?: string }
-type Expression = FormulaTree<{ op: 'input', index: number }>
 type Compiled = { measure: Measure, expression: Expression }
 type Step = { target: number, expression: Expression, type: Field['type'], at?: number, requiredInput?: number }
 const input = (index: number) => ({ op: 'input' as const, index })
@@ -63,6 +60,51 @@ function alternative(left: Measure, right: Measure): Measure {
   return { type: left.type === right.type ? left.type : 'decimal', unit: left.unit, currency: left.currency ?? right.currency }
 }
 
+export function constantMeasure(node: Extract<Expression, { op: 'value' }>): Measure {
+  const { value } = node
+  const unit = node.unit ?? null
+  return typeof value === 'object'
+    ? { type: 'money', unit, currency: value.currency }
+    : { type: typeof value === 'number' ? 'integer' : 'decimal', unit }
+}
+
+export async function compileFormula<T extends Extract<FormulaNode, { op: 'field' }> | NamedInput>(
+  node: FormulaTree<T>, resolve: (leaf: T) => Promise<Measure & { index: number }> | (Measure & { index: number }),
+): Promise<Compiled> {
+  switch (node.op) {
+    case 'field':
+    case 'input': {
+      const { index, ...measure } = await resolve(node)
+      if (!['integer', 'decimal', 'money'].includes(measure.type)) {
+        const details = node.op === 'field' ? { fieldId: node.fieldId } : { input: node.name }
+        throw new EngineError('VALIDATION', 'В формуле можно использовать только числовые столбцы.', details)
+      }
+      return { measure, expression: input(index) }
+    }
+    case 'value': return { measure: constantMeasure(node), expression: node }
+    case 'firstOf': {
+      const items: Compiled[] = []
+      for (const item of node.items) items.push(await compileFormula(item, resolve))
+      return {
+        measure: items.map(item => item.measure).reduce(alternative),
+        expression: { op: 'firstOf', items: items.map(item => item.expression) },
+      }
+    }
+    case 'round': {
+      const child = await compileFormula(node.value, resolve)
+      return { measure: child.measure, expression: { op: 'round', value: child.expression, scale: node.scale } }
+    }
+    default: {
+      const left = await compileFormula(node.left, resolve)
+      const right = await compileFormula(node.right, resolve)
+      return {
+        measure: arithmeticType(node.op, left.measure, right.measure),
+        expression: { op: node.op, left: left.expression, right: right.expression },
+      }
+    }
+  }
+}
+
 // В начале остаются видимые проекции. Зависимости доступны только при расчёте
 // страницы. Один и тот же столбец на одном пути выбирается один раз.
 function selection(source: QuerySource, replacing?: string, expand = true) {
@@ -83,47 +125,15 @@ function selection(source: QuerySource, replacing?: string, expand = true) {
     return added
   }
 
-  async function compile(node: FormulaNode, from: RowSource): Promise<Compiled> {
-    switch (node.op) {
-      case 'field': {
-        const owner = node.via ? await source.follow(from, node.via, true) : from
-        const index = await project(owner, node.fieldId)
-        const { type, unit, computed } = columns[index]!.metadata
-        if (!['integer', 'decimal', 'money'].includes(type)) {
-          throw new EngineError('VALIDATION', 'В формуле можно использовать только числовые столбцы.', { fieldId: node.fieldId })
-        }
-        await visit(owner, index)
-        const count = !!computed && 'aggregate' in computed && computed.aggregate === 'count'
-        return { measure: { type, unit, count }, expression: input(index) }
-      }
-      case 'value': {
-        const unit = node.unit ?? null
-        const measure: Measure = typeof node.value === 'object'
-          ? { type: 'money', unit, currency: node.value.currency }
-          : { type: typeof node.value === 'number' ? 'integer' : 'decimal', unit }
-        return { measure, expression: node }
-      }
-      case 'firstOf': {
-        const items: Compiled[] = []
-        for (const item of node.items) items.push(await compile(item, from))
-        return {
-          measure: items.map(item => item.measure).reduce(alternative),
-          expression: { op: 'firstOf', items: items.map(item => item.expression) },
-        }
-      }
-      case 'round': {
-        const child = await compile(node.value, from)
-        return { measure: child.measure, expression: { op: 'round', value: child.expression, scale: node.scale } }
-      }
-      default: {
-        const left = await compile(node.left, from)
-        const right = await compile(node.right, from)
-        return {
-          measure: arithmeticType(node.op, left.measure, right.measure),
-          expression: { op: node.op, left: left.expression, right: right.expression },
-        }
-      }
-    }
+  function compile(node: FormulaNode, from: RowSource) {
+    return compileFormula(node, async ref => {
+      const owner = ref.via ? await source.follow(from, ref.via, true) : from
+      const index = await project(owner, ref.fieldId)
+      const { type, unit, computed } = columns[index]!.metadata
+      await visit(owner, index)
+      const count = !!computed && 'aggregate' in computed && computed.aggregate === 'count'
+      return { index, type, unit, count }
+    })
   }
 
   async function visit(from: RowSource, target: number) {
@@ -168,78 +178,6 @@ export async function validateFormula(source: QuerySource, formula: FormulaNode,
   return { type, unit }
 }
 
-type Operand = string | number | Money
-function operand(value: CellValue): Operand {
-  if (typeof value === 'string' || typeof value === 'number' || (value && typeof value === 'object' && 'amount' in value)) {
-    return value
-  }
-  throw new EngineError('VALIDATION', 'Операнд вычисляемого столбца должен быть числом.')
-}
-
-async function numeric(tx: Tx, op: ArithmeticOp | 'round', left: CellValue[], right?: CellValue[], scale?: number) {
-  const inputs: { i: number, a: string | number, b?: string | number }[] = []
-  const outputs: { index: number, currency?: string }[] = []
-  const values: CellValue[] = left.map(() => null)
-  for (const [index, a] of left.entries()) {
-    const b = right?.[index]
-    if (a && typeof a === 'object' && 'error' in a) { values[index] = a; continue }
-    if (b && typeof b === 'object' && 'error' in b) { values[index] = b; continue }
-    if (a == null || (right && b == null)) continue
-    // Масштабирование сохраняет все валюты. Между денежными величинами
-    // считаем только однозначную пару одной валюты, без обменного курса.
-    if ((Array.isArray(a) && typeof b === 'object') || (Array.isArray(b) && typeof a === 'object')) {
-      values[index] = { error: 'MIXED_CURRENCIES' }
-      continue
-    }
-    const pairs: [Operand, Operand | undefined][] = Array.isArray(a) ? a.map(amount => [amount, b == null ? undefined : operand(b)])
-      : Array.isArray(b) ? b.map(amount => [operand(a), amount]) : [[operand(a), b == null ? undefined : operand(b)]]
-    for (const [l, r] of pairs) {
-      const lc = typeof l === 'object' ? l.currency : undefined
-      const rc = typeof r === 'object' ? r.currency : undefined
-      if (lc && rc && lc !== rc) {
-        values[index] = { error: 'MIXED_CURRENCIES' }
-        continue
-      }
-      inputs.push({ i: inputs.length, a: typeof l === 'object' ? l.amount : l, b: typeof r === 'object' ? r.amount : r })
-      outputs.push({ index, currency: op === 'divide' && rc ? undefined : lc ?? rc })
-    }
-  }
-  if (!inputs.length) return values
-  const resultSql = op === 'round'
-    ? sql`trim_scale(round(a, ${scale}::integer))::text`
-    : arithmetic(op, sql`a`, sql`b`)
-  const { rows } = await tx.execute<{ i: number, result: string | null }>(sql`
-    select i, ${resultSql} as result
-    from jsonb_to_recordset(${JSON.stringify(inputs)}::jsonb) as cells(i integer, a numeric, b numeric)
-    order by i
-  `)
-  for (const { i, result } of rows) {
-    const { index, currency } = outputs[i]!
-    if (result === null) values[index] = { error: 'DIVISION_BY_ZERO' }
-    else if (!currency) values[index] = result
-    else {
-      const previous = values[index]
-      const amount = { amount: result, currency }
-      if (Array.isArray(previous)) previous.push(amount)
-      else if (previous && typeof previous === 'object' && 'amount' in previous) values[index] = [previous, amount]
-      else values[index] = amount
-    }
-  }
-  return values
-}
-
-const int32 = z.int32()
-
-function cast(value: CellValue, type: Field['type']): CellValue {
-  if (type === 'decimal' && typeof value === 'number') return String(value)
-  if (type !== 'integer' || typeof value !== 'string') return value
-  const integer = int32.safeParse(Number(value))
-  if (!/^-?\d+(?:\.0+)?$/.test(value) || !integer.success) {
-    return { error: 'INVALID_INTEGER' }
-  }
-  return integer.data
-}
-
 // Для отметки важна выбранная ветвь firstOf, даже когда несколько вариантов
 // дают одинаковые числа. Читаем уже рассчитанные значения узлов этой строки.
 function usesInput(node: Expression, input: number, value: (node: Expression) => CellValue | undefined): boolean {
@@ -275,8 +213,20 @@ export async function calculateColumns(tx: Tx, steps: Step[], page: CellValue[][
         }
         break
       }
-      case 'round': values = await numeric(tx, 'round', await evaluate(node.value), undefined, node.scale); break
-      default: values = await numeric(tx, node.op, await evaluate(node.left), await evaluate(node.right))
+      // Столбцы переиспользуют общие поддеревья на всей странице, в том числе
+      // между формулами. Виджеты передают все независимые деревья сразу.
+      case 'round': {
+        const expression = { ...node, value: input(0) }
+        const left = await evaluate(node.value)
+        values = await calculateExpressions(tx, left.map(value => ({ expression, inputs: [value] })))
+        break
+      }
+      default: {
+        const expression = { ...node, left: input(0), right: input(1) }
+        const left = await evaluate(node.left)
+        const right = await evaluate(node.right)
+        values = await calculateExpressions(tx, left.map((value, i) => ({ expression, inputs: [value, right[i]!] })))
+      }
     }
     results.set(key, values)
     return values
@@ -290,7 +240,7 @@ export async function calculateColumns(tx: Tx, steps: Step[], page: CellValue[][
       // Для отсутствующей связанной строки даже константа и firstOf не создают значения.
       const owner = row[target]
       if (owner == null || (typeof owner === 'object' && 'error' in owner)) continue
-      row[target] = at !== undefined && row[at] == null ? null : cast(values[i]!, type)
+      row[target] = at !== undefined && row[at] == null ? null : castCalculatedValue(values[i]!, type)
       if (requiredInput !== undefined) {
         const value = (node: Expression) => node.op === 'input' ? row[node.index] : results.get(JSON.stringify(node))?.[i]
         if (row[target] == null || !usesInput(expression, requiredInput, value)) {

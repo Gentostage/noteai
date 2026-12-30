@@ -52,7 +52,7 @@ async function requireTarget(tx: Tx, collectionId: string, id: string) {
 }
 
 async function checkReferences(tx: Tx, collectionId: string, id: string, access?: ChatAccess) {
-  await checkQueryDependencies(tx, 'record', id, undefined, access)
+  await checkQueryDependencies(tx, { recordCollectionId: collectionId }, id, undefined, access)
   for (const link of await incomingLinks(tx, collectionId)) {
     if (await inUse(tx, table(link.collectionId), sql`${column(link.id)} = ${id}`)) {
       await access?.collection(link.collectionId)

@@ -58,7 +58,7 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
     return writeEdge(tx, parentId!, after.sourceId, after.targetId, !before, { id: after.id, expectedVersion })
   }
   if (kind === 'chart' || kind === 'widget' || kind === 'template') {
-    return restoreWidget(tx, change, timeZone, expectedVersion, access)
+    return restoreWidget(tx, change, timeZone, expectedVersion, access, now)
   }
   if (kind === 'edge' || kind === 'record') throw new EngineError('DATABASE', 'Повреждён журнал изменений.')
   if (kind === 'field' && before && 'computed' in before && !before.computed && 'computed' in after && after.computed) {

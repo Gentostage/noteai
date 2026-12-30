@@ -14,7 +14,7 @@ type Page = {
   memory?: MemoryPage
   users?: boolean
 }
-type Overlay = 'sidebar' | 'chat' | 'archive'
+type Overlay = 'sidebar' | 'chat' | 'archive' | `widget:${string}`
 type Address = Page & { tab: string, plannerTab: string, day: string, overlay?: Overlay }
 export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undefined>> = Symbol('beforeLeavingEntry')
 

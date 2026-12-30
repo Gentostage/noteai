@@ -6,10 +6,10 @@ import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
 import { querySchema } from '../../shared/query'
 import { reminderSchema } from '../../shared/reminders'
 import { upcomingSchema } from '../../shared/upcoming'
-import { widgetPlanSchema } from '../../shared/widgets'
+import { widgetBlocks, widgetCell, widgetPlanSchema, type WidgetView } from '../../shared/widgets'
 import {
   applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listGoals, listWidgets, listWidgetTemplates,
-  findEntryLinks, readEntry, readHomeWidgets, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
+  findEntryLinks, readEntry, readHomeWidgets, readOverview, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
 import { calculationSchema } from '../engine/calculate'
@@ -47,6 +47,23 @@ async function catalogDetails({ sectionId }: { sectionId?: string }, ctx: ToolCo
   const catalog = await describeCatalog({ pool: ctx.pool, scope: ctx.scope, sectionId })
   if (!ctx.scope.sectionId && !sectionId && catalog.sections.length > 1) return compactCatalog(catalog)
   return { ...catalog, directories: await smallDirectories(ctx.pool, catalog, ctx.timeZone ?? 'UTC', ctx.scope) }
+}
+
+function widgetNumbers(widget: WidgetView) {
+  const slots = new Set<string>()
+  for (const block of widgetBlocks(widget.root)) {
+    if (block.kind === 'list' || block.kind === 'chart' || block.kind === 'sparkline') continue
+    if ('slot' in block && block.slot) slots.add(block.slot)
+    if ('limit' in block) slots.add(block.limit)
+  }
+  const { id, sectionId, title, version, errors } = widget
+  const values = Object.fromEntries([...slots].flatMap(slot => {
+    const cell = widgetCell(widget, slot)
+    if (!cell || errors[slot] || !['decimal', 'integer', 'money'].includes(cell.column.type)) return []
+    const { type, unit } = cell.column
+    return [[slot, { value: cell.value ?? null, type, unit }] as const]
+  }))
+  return { id, sectionId, title, version, values, errors }
 }
 
 // Один локальный тип может встречаться в сотне команд. Сокращаем только
@@ -172,9 +189,14 @@ const tools = [
       ])).min(1),
       expectedSchemaVersion: z.int().nonnegative().optional(),
     })),
-  tool('describeWidgets', 'Виджеты и команды настройки. Без sectionId на Главной — её видимые карточки.',
-    z.strictObject({ sectionId: z.uuid().toLowerCase().optional() }), false, async (input, ctx) => {
+  tool('describeWidgets', 'Виджеты и команды настройки. На Главной без sectionId — видимые карточки. values:true — текущие числа раздела. На Главной для чисел укажи sectionId.',
+    z.strictObject({ sectionId: z.uuid().toLowerCase().optional(), values: z.boolean().optional() }), false, async (input, ctx) => {
       const sectionId = input.sectionId ?? ctx.scope.sectionId
+      if (input.values) {
+        if (!sectionId) throw new EngineError('VALIDATION', 'Укажите раздел, чтобы прочитать текущие числа карточек.')
+        const { items } = await readOverview({ ...ctx, sectionId })
+        return { widgets: items.map(widgetNumbers) }
+      }
       if (!sectionId) {
         const widgets = await readHomeWidgets(ctx)
         return { guide: widgetGuide, widgets: widgets.map(({ id, sectionId, title, version, pinned }) => ({ id, sectionId, title, version, pinned })) }

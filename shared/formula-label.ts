@@ -1,6 +1,6 @@
 import type { ComputedField, RollupField } from './commands'
 import { formatCell } from './format'
-import type { FormulaNode } from './formula'
+import type { FormulaNode, FormulaTree, NamedInput } from './formula'
 import type { Catalog } from './model'
 
 const operator = { add: '+', subtract: '−', multiply: '×', divide: '÷' }
@@ -42,16 +42,28 @@ export function describeCalculation(calculation: ComputedField, catalog: Pick<Ca
     return total
   }
 
-  function formula(node: FormulaNode, grouped = false): string {
+  if ('aggregate' in calculation) return describeRollup(calculation)
+  return describeTree(calculation, (node, grouped) => {
+    const field = fields.get(node.fieldId)
+    const computed = field?.computed
+    const technical = computed && 'aggregate' in computed && computed.technicalFor ? computed : undefined
+    const value = technical ? describeRollup(technical) : fieldLabel(node.fieldId)
+    const text = node.via ? `${technical ? `(${value})` : value} ${source(field?.collectionId, node.via)}` : value
+    return grouped && technical && !node.via ? `(${text})` : text
+  })
+}
+
+export function describeWidgetFormula(tree: FormulaTree<NamedInput>, labels: ReadonlyMap<string, string>) {
+  return describeTree(tree, node => quoted(labels.get(node.name) ?? node.name))
+}
+
+function describeTree<T extends Extract<FormulaNode, { op: 'field' }> | NamedInput>(
+  tree: FormulaTree<T>, label: (node: T, grouped: boolean) => string,
+) {
+  function formula(node: FormulaTree<T>, grouped = false): string {
     switch (node.op) {
-      case 'field': {
-        const field = fields.get(node.fieldId)
-        const computed = field?.computed
-        const technical = computed && 'aggregate' in computed && computed.technicalFor ? computed : undefined
-        const value = technical ? describeRollup(technical) : fieldLabel(node.fieldId)
-        const text = node.via ? `${technical ? `(${value})` : value} ${source(field?.collectionId, node.via)}` : value
-        return grouped && technical && !node.via ? `(${text})` : text
-      }
+      case 'field':
+      case 'input': return label(node, grouped)
       case 'value': {
         const value = formatCell(node.value, { type: 'decimal', unit: node.unit })
         return grouped && value.startsWith('−') ? `(${value})` : value
@@ -71,5 +83,5 @@ export function describeCalculation(calculation: ComputedField, catalog: Pick<Ca
     }
   }
 
-  return 'aggregate' in calculation ? describeRollup(calculation) : formula(calculation)
+  return formula(tree)
 }

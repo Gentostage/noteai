@@ -8,7 +8,7 @@ import { goalPeriodSchema } from '../../shared/goal-period'
 import { goalDirection, goalQuery } from '../../shared/goals'
 import type { QueryColumn, QueryResult } from '../../shared/model'
 import type { Query } from '../../shared/query'
-import { widgetBlockSchema, widgetBlocks, widgetDefinitionSchema, widgetSlots, type WidgetView } from '../../shared/widgets'
+import { widgetBlockSchema, widgetBlocks, widgetDefinitionSchema, widgetInputs, widgetSlots, type WidgetInput, type WidgetView } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { collections, fields, goals, goalTargets, options, relations, sections, widgets, widgetTemplates, type Field, type Relation, type Widget } from '../db/schema'
 import { validateCollectionField, type CatalogLookup } from '../engine/catalog'
@@ -26,6 +26,8 @@ import { computedQuery, queryFieldIds } from '../engine/query/computed'
 import { queryCalendar } from '../engine/query/filters'
 import { ChatAccess, isScopeViolation } from '../engine/scope'
 import { checkWidgetBlocks } from '../engine/widget-data/blocks'
+import { compileWidgetFormula } from '../engine/widget-data/formula'
+import { validateWidgetRecords, widgetRecordReferences } from '../engine/widget-records'
 import { publicWidget } from '../engine/widget-views'
 
 const id = z.uuid().refine(value => value === value.toLowerCase(), 'Ожидается UUID в нижнем регистре.')
@@ -145,33 +147,56 @@ async function validateWidget(tx: Tx, row: Widget, catalog: CatalogLookup, calen
   const datasetSlots = new Set(widgetBlocks(root).flatMap(block =>
     block.kind === 'list' || block.kind === 'chart' || block.kind === 'sparkline' ? [block.slot] : []))
   const data: Record<string, QueryResult> = Object.create(null)
+
+  async function inputColumns(input: WidgetInput, legacyChart = false): Promise<{ columns: QueryColumn[], count?: boolean }> {
+    if (input.kind === 'record') {
+      const collection = catalog.collection(input.collectionId)
+      await access.collection(collection.id)
+      const fieldId = input.fieldId ?? collection.titleFieldId
+      const field = fieldId ? catalog.field(fieldId) : undefined
+      if (field && field.collectionId !== collection.id) invalid('Выберите столбец указанной таблицы.')
+      if (field) await access.field(field.id)
+      const computed = field?.computed
+      return {
+        columns: [{ key: 'value', ...(input.fieldId && field ? { type: field.type, unit: field.unit } : { type: 'text' as const }) }],
+        count: !!computed && 'aggregate' in computed && computed.aggregate === 'count',
+      }
+    }
+
+    const collection = catalog.collection(input.query.collectionId)
+    const query = archiveQuery(input.query, collection, catalog)
+    // Старый API отдельного графика допускал внешний источник.
+    const labels = await access.query({ ...query, recordIds: undefined }).catch((error: unknown) => {
+      if (legacyChart && isScopeViolation(error)) return undefined
+      throw error
+    })
+    const columns = await validateQueryColumns(tx, query, calendar, catalog, labels)
+    if (input.key && !columns.some(column => column.key === input.key)) {
+      invalid(`Ключ «${input.key}» отсутствует в результате запроса.`)
+    }
+    return { columns }
+  }
+
   for (const [slot, binding] of Object.entries(bindings)) {
     await check(`Привязка «${slot}»`, async () => {
-      const collection = catalog.collection(binding.kind === 'record' ? binding.collectionId : binding.query.collectionId)
-      let columns: QueryColumn[]
-      if (binding.kind === 'record') {
-        if (datasetSlots.has(slot)) invalid('Для списка или графика задайте источник с kind:query.')
-        await access.collection(collection.id)
-        const fieldId = binding.fieldId ?? collection.titleFieldId
-        const field = fieldId ? catalog.field(fieldId) : undefined
-        if (field && field.collectionId !== collection.id) invalid('Выберите столбец указанной таблицы.')
-        if (field) await access.field(field.id)
-        columns = [{ key: 'value', ...(binding.fieldId && field ? { type: field.type, unit: field.unit } : { type: 'text' as const }) }]
+      if (binding.kind !== 'query' && datasetSlots.has(slot)) invalid('Для списка или графика задайте источник с kind:query.')
+      if (binding.kind !== 'formula') {
+        const { columns } = await inputColumns(binding, root.kind === 'chart' && root.slot === slot)
+        data[slot] = { columns, rows: [] }
+        return
       }
-      else {
-        const query = archiveQuery(binding.query, collection, catalog)
-        // Старый API отдельного графика допускал внешний источник.
-        const legacyChart = root.kind === 'chart' && root.slot === slot
-        const labels = await access.query({ ...query, recordIds: undefined }).catch((error: unknown) => {
-          if (legacyChart && isScopeViolation(error)) return undefined
-          throw error
+      const inputs: Record<string, QueryResult> = Object.create(null)
+      const counts = new Set<string>()
+      for (const [name, input] of Object.entries(binding.inputs)) {
+        await check(`Вход «${name}»`, async () => {
+          const { columns, count } = await inputColumns(input)
+          inputs[name] = { columns, rows: [] }
+          if (count) counts.add(name)
         })
-        columns = await validateQueryColumns(tx, query, calendar, catalog, labels)
-        if (binding.key && !columns.some(column => column.key === binding.key)) {
-          invalid(`Ключ «${binding.key}» отсутствует в результате запроса.`)
-        }
       }
-      data[slot] = { columns, rows: [] }
+      const { column } = await compileWidgetFormula(binding, inputs, counts)
+      await validateWidgetRecords(tx, widgetRecordReferences(widgetInputs(binding)), catalog)
+      data[slot] = { columns: [column], rows: [] }
     })
   }
   // Отдельные графики старого API допускают любой корректный запрос. Для

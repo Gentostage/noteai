@@ -11,6 +11,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource, widget: WidgetView]
+  openCalculation: [widget: WidgetView, opener: HTMLElement]
   openGoal: [goal: GoalView, opener: HTMLElement]
   suggest: [text: string]
 }>()
@@ -75,6 +76,7 @@ defineExpose({ records, scrollToTab, focusTab })
               :items="overview?.items" :goals="overview?.goals" :error="overviewError" :catalog="catalog!" :time-zone="session.timeZone"
               :section-name="section!.name" :has-collections="collections.length > 0" :editing="overviewEditing" :save="saveWidget"
               @retry="refreshOverview" @open="(source, widget) => emit('open', source, widget)"
+              @open-calculation="(widget, opener) => emit('openCalculation', widget, opener)"
               @open-goal="(goal, opener) => emit('openGoal', goal, opener)" @suggest="emit('suggest', $event)"
             />
             <LazyCollectionRecords
