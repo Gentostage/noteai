@@ -282,7 +282,7 @@ test('История ждёт сохранения черновика и пов�
   await page.route(endpoint, route => route.abort('internetdisconnected'))
   await title(page).fill('Новая раскладка')
   await entryAction(page, 'Прошлые версии')
-  await expect(page.getByText('Сначала сохраните правку заметки или разрешите конфликт.')).toBeVisible()
+  await expect(page.getByText('Сначала сохраните правку заметки или разрешите конфликт.', { exact: true })).toBeVisible()
   await expect(status(page)).toContainText('Черновик остался')
   await expect(title(page)).toHaveValue('Новая раскладка')
   await page.unroute(endpoint)
