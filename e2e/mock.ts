@@ -168,7 +168,7 @@ function confirmProposalSession(items: ResponseInput): ReturnType<ModelProvider[
   throw new Error('В данных NoteAI нет proposalId для подтверждения')
 }
 
-function startSession(phrase: string, items: ResponseInput) {
+function startSession(phrase: string, items: ResponseInput): ReturnType<ModelProvider['start']> | undefined {
   if (phrase === 'Как прошла неделя?') {
     return {
       async step({ results }) {
@@ -180,7 +180,7 @@ function startSession(phrase: string, items: ResponseInput) {
         const period = results.length ? 'week' : 'day'
         return { calls: [{ id: randomUUID(), name: 'periodSummary', arguments: JSON.stringify({ period, previous: true }) }] }
       },
-    } satisfies ReturnType<ModelProvider['start']>
+    }
   }
   if (phrase === 'Создай заметку о выставке и дело внутри') {
     const commands = [
@@ -189,11 +189,11 @@ function startSession(phrase: string, items: ResponseInput) {
     ]
     return {
       async step({ results }) {
-        return results.length
-          ? { calls: [], reply: { kind: 'saved', text: 'Добавил выставку и дело внутри.' } }
-          : { calls: [{ id: randomUUID(), name: 'changeEntries', arguments: JSON.stringify({ commands }) }] }
+        if (results.length) throw new Error('После записи в ежедневник модель вызвана повторно')
+        const reply = { text: 'Добавил выставку и дело внутри.' }
+        return { calls: [{ id: randomUUID(), name: 'changeEntries', arguments: JSON.stringify({ commands, reply }) }] }
       },
-    } satisfies ReturnType<ModelProvider['start']>
+    }
   }
   if (phrase === 'Запиши заметку «Схема подсветки»: Проверить лампы перед открытием.') {
     return {
@@ -204,7 +204,7 @@ function startSession(phrase: string, items: ResponseInput) {
             commands: [{ op: 'create', area: 'notes', title: 'Схема подсветки', body: 'Проверить лампы перед открытием.' }],
           }) }] }
       },
-    } satisfies ReturnType<ModelProvider['start']>
+    }
   }
   if (phrase === 'да' || phrase === 'ага') return confirmProposalSession(items)
   if (phrase === computedPhrase) return computedSession()

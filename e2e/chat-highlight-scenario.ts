@@ -47,9 +47,9 @@ export function chatHighlightSession(phrase: string): ReturnType<ModelProvider['
         return call('applyPlan', { commands: [{
           op: 'updateRecord', collectionId, recordId: row.id, expectedVersion: row.version,
           values: { [amountId]: { amount: '520', currency: 'RUB' } },
-        }] })
+        }], reply: { text: 'Исправил сумму обеда.' } })
       }
-      return { calls: [], reply: { kind: 'saved', text: 'Исправил сумму обеда.' } }
+      throw new Error('После исправления суммы модель вызвана повторно')
     },
   }
 }

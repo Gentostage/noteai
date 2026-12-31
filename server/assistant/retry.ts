@@ -10,9 +10,20 @@ export function retryTarget(clientId?: string | null) {
   return parsed.success && clientId === 'retry:' + parsed.data.toLowerCase() ? parsed.data : undefined
 }
 
+// Ответ не участвует ни в проверке команды, ни в ключе повтора. Вложенные поля не трогаем.
+export function toolArguments(call: ToolCall): { args: unknown, reply?: unknown } {
+  const input: unknown = JSON.parse(call.arguments)
+  if (input && typeof input === 'object' && 'reply' in input
+    && (call.name === 'applyPlan' || call.name === 'changeEntries' || call.name === 'saveNote')) {
+    const { reply, ...args } = input
+    return { args, reply }
+  }
+  return { args: input }
+}
+
 export function callKey(call: ToolCall) {
   let args
-  try { args = JSON.parse(call.arguments) }
+  try { args = toolArguments(call).args }
   catch { return '' }
   const normalized = JSON.stringify(args, (key, value) => {
     if (key === 'expectedSchemaVersion') return undefined

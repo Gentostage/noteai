@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { and, eq, inArray } from 'drizzle-orm'
 import { afterEach, expect, it } from 'vitest'
 import type { ChatTransition } from '../shared/chat'
+import { formatCell } from '../shared/format'
 import { createChat, type Chat } from '../server/assistant/chat'
 import { journalPage, messagePage } from '../server/assistant/feed'
 import { confirmationId, dispatchProposal } from '../server/assistant/proposals'
@@ -187,7 +188,7 @@ it('не принимает слова модели за пересылку и �
         async step() {
           if (attempts++ === 0) return { calls: [call('applyPlan', { commands: [
             { op: 'renameSection', sectionId, name: 'Подмена' },
-          ] })] }
+          ], reply: { text: 'Переименовал.' } })] }
           return { calls: [], reply: { kind: 'answer', text: 'Уже отправил.' } }
         },
       }
@@ -196,6 +197,7 @@ it('не принимает слова модели за пересылку и �
   chat = createChat({ pool, provider, timeZone })
   await chat.send({ clientId: randomUUID(), chatId, text: 'Да!' })
   await chat.idle()
+  expect(attempts).toBe(2)
   expect((await proposalFor(chatId, proposalId)).parts).toMatchObject([{ name: 'Предложение', status: 'pending' }])
   expect(await deliveries(proposalId)).toHaveLength(0)
   expect((await chat.list({ chatId })).items.at(-1)).toMatchObject({ status: 'error', text: expect.stringContaining('Отправить') })
@@ -250,6 +252,39 @@ it('подхватывает подтверждённые части при ст
   expect(snapshots).toEqual([expect.stringMatching(/9 марта 2025.*23:59/), expect.stringMatching(/9 марта 2025.*23:59/)])
   expect(results).toMatchObject([[{ name: 'Тот же день' }], [{ name: 'Тот же день' }]])
   expect(await deliveries(proposalId)).toHaveLength(2)
+})
+
+it('для show в чате получателя считает сегодняшний свод на дату исходной фразы', async () => {
+  const { sectionId, collectionId, date } = await section('Свод за день')
+  const { refs } = await applyPlan([
+    { op: 'createCollection', sectionId, name: 'Листы', ref: 'pages' },
+    { op: 'addField', collectionId: '$pages', name: 'Заголовок', type: 'text', ref: 'title' },
+    { op: 'createRecord', collectionId: '$pages', values: { $title: 'Первый' }, ref: 'page' },
+    { op: 'addField', collectionId, name: 'Лист', type: 'link', targetCollectionId: '$pages', ref: 'link' },
+    { op: 'addComputedField', collectionId: '$pages', name: 'Последняя дата', ref: 'last', computed: {
+      sourceCollectionId: collectionId, linkFieldId: '$link', aggregate: 'max', fieldId: date,
+      filters: [{ field: { fieldId: date }, op: 'inDateRange', value: { kind: 'today' } }],
+    } },
+  ], context())
+  const { proposalId, originalId } = await makeProposal([{ sectionId, draft: 'Отметь сегодня' }])
+  await database.update(messages).set({ createdAt: new Date('2025-03-09T20:59:00Z') }).where(eq(messages.id, originalId))
+  let calls = 0
+  chat = createChat({ pool, timeZone, provider: { start: () => ({
+    async step() {
+      if (++calls > 1) return answer
+      return { calls: [call('applyPlan', {
+        commands: [{ op: 'createRecord', collectionId, values: { [date]: '2025-03-09', [refs.link!]: refs.page } }],
+        reply: { text: 'Отметил.', show: [{ recordId: refs.page, fieldId: refs.last }] },
+      })] }
+    },
+  }) } })
+  await chat.start()
+  await chat.confirm({ proposalId })
+  await chat.idle()
+  const [delivery] = await deliveries(proposalId)
+  const [reply] = await database.select().from(messages).where(eq(messages.replyTo, delivery!.messageId!))
+  expect(reply?.text).toBe('Отметил.\nПервый · Последняя дата: ' + formatCell('2025-03-09', { type: 'date' }, timeZone))
+  expect(calls).toBe(1)
 })
 
 it('архив, ошибка и вопрос не блокируют другую часть, а статус берётся из журнала даже после отмены', async () => {

@@ -162,8 +162,12 @@ it('по уточнению читает прежние кадры только 
 it('проверяет значения, в том числе ссылки и единицы, оставляет до нажатия только карточку, затем пишет ровно один раз и отменяет', async () => {
   const data = await setup()
   const record = data.record('17.35')
-  const { inputs } = start(plan(record), saved)
+  const { inputs, attempts } = start({ calls: [call('applyPlan', {
+    commands: [record], reply: { text: 'Уже записал.' },
+  })] }, saved)
   const { message, reply } = await turn({ sectionId: data.sectionId, fileIds: fileIds() })
+  expect(attempts).toHaveLength(2)
+  expect(JSON.parse(attempts[1]!.results[0]!.output)).toMatchObject({ needsConfirmation: true })
   expect(reply).toMatchObject({ status: 'done', text: 'Записать так?', undo: null, photoPlan: { status: 'pending' } })
   const { id, details } = reply.photoPlan!
   expect(details).toEqual([

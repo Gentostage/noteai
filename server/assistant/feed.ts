@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChangeDetail, ChatTransition, JournalPage, MessageItem, MessagePage, ProposalPart, StepSummary, TurnOutcome } from '../../shared/chat'
+import type { GoalView } from '../../shared/goals'
 import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { db } from '../db'
 import { changeGroups, chats, collections, journal, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
@@ -69,7 +70,8 @@ type Summary = {
   changes: string[]
   undo: MessageItem['undo']
   onlyNewRules: boolean
-  entries: Entry[]
+  entries: (Entry & { groupId: string })[]
+  goals: Map<string, GoalView>
   details: ChangeDetail[]
 }
 
@@ -77,7 +79,7 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
   const result = new Map<string, Summary>()
   if (!ids.length) return result
   const entries = await db(pool).select({
-    kind: journal.kind, before: journal.before, after: journal.after,
+    groupId: journal.groupId, kind: journal.kind, before: journal.before, after: journal.after,
     parentId: journal.parentId, groupPosition: changeGroups.position, position: journal.position,
     messageId: sql<string>`coalesce(${changeGroups.messageId}, ${changeGroups.id})`, undoOf: changeGroups.undoOf,
     undone: sql<boolean>`exists(select 1 from app.change_groups u where u.undo_of = ${changeGroups.id})`,
@@ -92,7 +94,7 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
     const created = !row.before
     if (!messageId) continue
     const summary: Summary = result.get(messageId) ?? {
-      changes: [], undo: 'available', onlyNewRules: true, entries: [], details: [],
+      changes: [], undo: 'available', onlyNewRules: true, entries: [], goals: new Map(), details: [],
     }
     summary.onlyNewRules &&= kind === 'rule' && created && !undoOf
     if (undoOf) summary.undo = null
@@ -113,6 +115,12 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
       summary.changes.push(description.replaceAll(/\s+/g, ' ').slice(0, 300))
     }
     result.set(messageId, summary)
+  }
+  // Итог плана иногда лежит на технической строке без описания для ленты.
+  for (const { messageId, after, undone } of entries) {
+    if (undone || !after.goalResults) continue
+    const summary = result.get(messageId)
+    for (const goal of after.goalResults) summary?.goals.set(goal.id, goal)
   }
   // Короткое описание может попасть в сохранённый ответ. Текст записей читается из снимков.
   for (const summary of result.values()) {

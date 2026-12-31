@@ -24,6 +24,8 @@ import { formulaGuide, goalsGuide, obligationsGuide, trackingGuide } from './rec
 import { widgetGuide } from './widget-guide'
 import type { ChatPhotos } from './chat-photos'
 import { previewPhotoPlan } from './photo-plans'
+import { toolArguments } from './retry'
+import { planReply, writeReply } from './write-reply'
 
 type ToolContext = ChangeContext & {
   now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule,
@@ -68,18 +70,25 @@ function widgetNumbers(widget: WidgetView) {
   return { id, sectionId, title, version, values, errors }
 }
 
-// Один локальный тип может встречаться в сотне команд. Сокращаем только
-// имена определений JSON Schema и соответствующие ссылки, сохраняя все ограничения.
+// Убираем одинаковые определения в схеме для модели и сокращаем имена ссылок.
 function shortReferences(schema: Record<string, unknown>) {
   if (!schema.definitions || typeof schema.definitions !== 'object') return schema
   const refs = new Map<string, string>()
-  schema.definitions = Object.fromEntries(Object.entries(schema.definitions).map(([name, value], i) => {
-    const key = i.toString(36)
+  const keys = new Map<string, string>()
+  const definitions: Record<string, unknown> = {}
+  for (const [name, value] of Object.entries(schema.definitions)) {
+    const shape = JSON.stringify(value)
+    const key = keys.get(shape) ?? keys.size.toString(36)
+    keys.set(shape, key)
     refs.set('#/definitions/' + name, '#/definitions/' + key)
-    return [key, value]
-  }))
-  return JSON.parse(JSON.stringify(schema, (key, value) =>
-    key === '$ref' && typeof value === 'string' ? refs.get(value) ?? value : value)) as Record<string, unknown>
+    definitions[key] = value
+  }
+  schema.definitions = definitions
+  return JSON.parse(JSON.stringify(schema, (key, value) => {
+    // Единственная ссылка внутри allOf эквивалентна самой ссылке.
+    if (value?.allOf?.length === 1 && Object.keys(value).length === 1) return value.allOf[0]
+    return key === '$ref' && typeof value === 'string' ? refs.get(value) ?? value : value
+  })) as Record<string, unknown>
 }
 
 function tool<T>(name: string, description: string, schema: z.ZodType<T>, write: boolean,
@@ -90,7 +99,10 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
       // Для модели достаточно формата. Сервер полностью проверяет UUID и календарные даты через Zod.
       if (jsonSchema.format === 'uuid' || jsonSchema.format === 'date') delete jsonSchema.pattern
       if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum
-      if (typeof jsonSchema.const === 'string' || (jsonSchema.enum && jsonSchema.type === 'string')) delete jsonSchema.type
+      if (jsonSchema.const !== undefined || (jsonSchema.enum && jsonSchema.type === 'string')) delete jsonSchema.type
+      if (jsonSchema.properties && !Object.keys(jsonSchema.properties).length) delete jsonSchema.properties
+      const extra = jsonSchema.additionalProperties
+      if (extra && typeof extra === 'object' && !Object.keys(extra).length) delete jsonSchema.additionalProperties
     },
   })
   delete parameters.$schema
@@ -123,7 +135,7 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. pin: pinned (заметки). keep без срока, restore из архива. reminder (create/update, planner): off — не напоминать, null — обычный. startAt: start в начале, 5m/15m/30m/1h/1d до, обычно 15m. Без времени: morning в 9:00 первого дня (обычно), eve накануне в 18:00.',
+  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. pin: pinned (заметки). keep без срока, restore из архива. reminder (create/update planner): off выключить, null обычный. startAt: start в начале, 5m/15m/30m/1h/1d до (обычно 15m). Без времени: обычно morning в 9:00 первого дня, eve накануне в 18:00.',
     z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
       if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
       if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
@@ -131,7 +143,7 @@ const tools = [
       if (first?.op === 'create') first.area ??= ctx.builtin ?? 'notes'
       return ctx.photos.attach(commands, ctx)
     },
-    z.strictObject({ photos: z.literal(true).optional(), commands: z.array(z.looseObject({
+    z.strictObject({ reply: writeReply.optional(), photos: z.literal(true).optional(), commands: z.array(z.looseObject({
       op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore', 'pin']),
       pinned: z.boolean().optional(),
       reminder: reminderSchema.nullable().optional(),
@@ -145,17 +157,18 @@ const tools = [
     calculationSchema, false, calculate),
   tool('searchNotes', 'Поиск в памяти. sectionId:null — общая.', searchNotesSchema, false, searchNotes),
   tool('readNote', 'Текст по id. Продолжение с offset=nextOffset.', readNoteSchema, false, readNotePage),
-  tool('saveNote', 'Один вызов на запись в памяти. Создай по title и text. Правь по id и expectedVersion. remove удаляет. После saved:true не повторяй.', saveNoteSchema, true, saveNote),
+  tool('saveNote', 'Память, одна запись. Новая: title, text. Правка: id, expectedVersion. remove удаляет. После saved:true не повторяй.', saveNoteSchema, true, saveNote,
+    saveNoteSchema.extend({ reply: writeReply.optional() })),
   tool('suggestRule', 'Предложить запись в памяти. sectionId:null — общая.', suggestRuleSchema, false, offerRule),
   tool('describeCatalog', 'Каталог и справочники. На Главной укажи sectionId.',
     z.strictObject({ sectionId: z.uuid().toLowerCase().optional() }), false, catalogDetails),
-  tool('runQuery', 'Записи или агрегаты. via — ID ссылки. movements:true разворачивает обе стороны для суммы или детализации по fromFieldId.',
+  tool('runQuery', 'Строки, итоги. via — ID ссылки. movements:true — обе стороны суммы или детализации по fromFieldId.',
     querySchema, false, runQuery),
   tool('upcoming', 'Сроки и остатки в «Ближайшем».', upcomingSchema, false,
     (input, ctx) => upcoming(input, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })),
-  tool('periodSummary', 'Итоги. «Как прошла неделя» — previous:true. on — дата периода. При sign сравни + и − отдельно. Короткий вывод с датами, строки покажет экран.',
+  tool('periodSummary', '«Как прошла неделя» — previous:true. on — дата периода. При sign сравни + и − отдельно. Кратко с датами, строки покажет экран.',
     periodSummarySchema, false, periodSummary),
-  tool('applyPlan', 'Настройки и записи атомарно.',
+  tool('applyPlan', 'Настройки и записи атомарно. reply.show: до 3 вычисляемых значений, recordId допускает $ref.',
     z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
     async ({ commands, expectedSchemaVersion }, ctx) => {
       if (ctx.photos?.sourceId) {
@@ -174,6 +187,7 @@ const tools = [
       }) }
     },
     z.strictObject({
+      reply: planReply.optional(),
       // Подробности сложных действий даны в инструкциях и readRecipe. Сервер валидирует полный planSchema.
       commands: z.array(z.union([
         ...commandSchema.options.filter(({ shape }) => !describedOperations.some(op => op === shape.op.value)).map((command) => {
@@ -192,7 +206,7 @@ const tools = [
       ])).min(1),
       expectedSchemaVersion: z.int().nonnegative().optional(),
     })),
-  tool('describeWidgets', 'Виджеты и команды настройки. На Главной без sectionId — видимые карточки. values:true — текущие числа раздела. На Главной для чисел укажи sectionId.',
+  tool('describeWidgets', 'Виджеты и команды. values:true — текущие числа. На Главной для чисел нужен sectionId, без него — видимые карточки.',
     z.strictObject({ sectionId: z.uuid().toLowerCase().optional(), values: z.boolean().optional() }), false, async (input, ctx) => {
       const sectionId = input.sectionId ?? ctx.scope.sectionId
       if (input.values) {
@@ -209,7 +223,7 @@ const tools = [
       ])
       return { guide: widgetGuide, widgets, templates }
     }),
-  tool('changeWidgets', 'Настроить обзор или Главную командами из describeWidgets.',
+  tool('changeWidgets', 'Обзор или Главная. Команды из describeWidgets.',
     z.strictObject({ commands: widgetPlanSchema }), true, ({ commands }, ctx) => changeWidgets(commands, ctx),
     z.strictObject({ commands: z.array(z.record(z.string(), z.unknown())) })),
   tool('confirmProposal', 'По явному согласию на Главной отправить предыдущее предложение из proposalId.',
@@ -258,13 +272,14 @@ export async function callTool(call: ToolCall, context: ToolContext) {
     || call.name === 'confirmProposal' || call.name === 'suggestRule')) {
     throw new EngineError('VALIDATION', 'В сообщении с фото доступна только карточка записи и прикрепление фото по просьбе пользователя.')
   }
-  let args: unknown
+  let input
   try {
-    args = JSON.parse(call.arguments)
+    input = toolArguments(call)
   }
   catch {
     throw new EngineError('VALIDATION', 'Аргументы инструмента должны быть объектом JSON.')
   }
+  const { args, reply } = input
   if (call.name === viewPhotosSpec.name) {
     if (!context.photos) throw new EngineError('VALIDATION', 'В этом чате нет фото.')
     const photos = await context.photos.view(parse(viewPhotosSchema, args).messageId)
@@ -273,5 +288,10 @@ export async function callTool(call: ToolCall, context: ToolContext) {
   if (!entry) throw new EngineError('VALIDATION', 'Неизвестный инструмент.')
   const result = await entry.invoke(args, context)
   const unchanged = result && typeof result === 'object' && ('needsConfirmation' in result || ('groupId' in result && result.groupId === ''))
-  return { result, changed: entry.write && !unchanged }
+  const changed = entry.write && !unchanged
+  if (changed && reply !== undefined) {
+    const draft = (call.name === 'applyPlan' ? planReply : writeReply).safeParse(reply)
+    if (draft.success) return { result, changed, reply: draft.data }
+  }
+  return { result, changed }
 }

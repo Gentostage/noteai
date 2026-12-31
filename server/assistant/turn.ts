@@ -12,7 +12,8 @@ import { checkedTransitions, isDestination } from './proposals'
 import { ModelError, type ModelReply, type ToolCall, type ToolResult } from './provider'
 import { callTool, isWriteTool } from './tools'
 import { toolFailure } from './tool-error'
-import { callKey } from './retry'
+import { callKey, toolArguments } from './retry'
+import { confirmsWrite, goalLine, maxText, writeReplyText, type WriteReply } from './write-reply'
 import { prepareTurn, type Turn } from './turn-context'
 
 export type TurnReply = ModelReply & { photoPlan?: PhotoDraft, forwardPhotosFrom?: string, changedEntries?: string[] }
@@ -38,7 +39,6 @@ const maxReads = 60
 const maxWrites = 20
 const maxFailures = 3
 export const failedAction = 'Не удалось записать.'
-const maxText = 12000
 const maxToolSize = 64000
 
 async function waitForModel<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -100,15 +100,18 @@ export async function runTurn(turn: Turn): Promise<TurnReply> {
       continue
     }
     if (!response.calls.length) {
-      const decision = await decideReply(response.reply, context, state, i + 1 < maxSteps)
+      const decision = await decideReply(response.reply, context, state, { canRetry: i + 1 < maxSteps })
       if ('feedback' in decision) {
         state.feedback = decision.feedback
         continue
       }
       return decision
     }
-    for (const call of response.calls) {
-      const result = await executeToolCall(call, context, state)
+    // Следующий вызов в том же ответе ещё не мог учесть ошибку предыдущего.
+    const failures = state.toolFailures
+    for (const [index, call] of response.calls.entries()) {
+      const allowReply = index === response.calls.length - 1 && state.toolFailures === failures
+      const result = await executeToolCall(call, context, state, allowReply)
       if ('kind' in result) return result
       results.push(result)
     }
@@ -116,11 +119,22 @@ export async function runTurn(turn: Turn): Promise<TurnReply> {
   throw new ModelError(state.deniedTool ? failedAction : 'Превышен лимит шагов одного сообщения.')
 }
 
-async function executeToolCall(call: ToolCall, context: PreparedTurn, state: TurnState): Promise<ToolResult | TurnReply> {
+async function executeToolCall(
+  call: ToolCall, context: PreparedTurn, state: TurnState, allowReply: boolean,
+): Promise<ToolResult | TurnReply> {
   const { turn, builtin, tools, now, photos, completed, priorGroupIds } = context
   const { pool, scope, timeZone, message, signal } = turn
   signal.throwIfAborted()
-  if (call.arguments.length > maxToolSize) throw new ModelError('Превышен размер команды.')
+  if (call.arguments.length > maxToolSize) {
+    // Длинный черновик ответа не должен помешать записи допустимого размера.
+    let fits = false
+    try {
+      const { args, reply } = toolArguments(call)
+      fits = reply !== undefined && JSON.stringify(args).length <= maxToolSize
+    }
+    catch { /* Превышение лимита у неразобранной команды. */ }
+    if (!fits) throw new ModelError('Превышен размер команды.')
+  }
   const write = isWriteTool(call.name)
   if (write ? ++state.writeCalls > maxWrites : ++state.readCalls > maxReads) {
     throw new ModelError(write ? 'Превышен лимит команд изменения.' : 'Превышен лимит чтения данных.')
@@ -131,6 +145,7 @@ async function executeToolCall(call: ToolCall, context: PreparedTurn, state: Tur
   let viewed: ToolResult['photos']
   let change: DataChange | undefined
   let extensionQuestion: string | undefined
+  let draft: { reply: WriteReply, groupId: string } | undefined
   try {
     if (builtin && !tools.some(t => t.name === call.name)) {
       throw new EngineError('SCOPE_VIOLATION', 'Эта команда недоступна во встроенном разделе.')
@@ -158,6 +173,7 @@ async function executeToolCall(call: ToolCall, context: PreparedTurn, state: Tur
     const changed = outcome.changed
     if (changed && ['applyPlan', 'saveNote', 'changeEntries'].includes(call.name) && outcome.result && typeof outcome.result === 'object'
       && 'groupId' in outcome.result && typeof outcome.result.groupId === 'string') {
+      if ('reply' in outcome && outcome.reply) draft = { reply: outcome.reply, groupId: outcome.result.groupId }
       completed.set(key, outcome.result)
       if (call.name === 'applyPlan') priorGroupIds.push(outcome.result.groupId)
     }
@@ -196,6 +212,16 @@ async function executeToolCall(call: ToolCall, context: PreparedTurn, state: Tur
     return { kind: 'answer', text: !sent ? 'Не удалось отправить.' : failed ? 'Часть сообщений отправлена.' : 'Отправлено.' }
   }
   if (state.toolFailures >= maxFailures) throw new ModelError(failedAction)
+  // Только новая фиксация вызывает onCommit. Квитанция повтора его не вызывает.
+  if (allowReply && draft && change && !change.targets.includes('catalog')
+    && !state.failedWrites.size && !state.deniedTool && !state.requiredSectionId && !context.proposalId && !photos?.sourceId) {
+    signal.throwIfAborted()
+    const text = await writeReplyText(draft.reply, step.result, { pool, scope, timeZone, now })
+    if (text && text.length <= maxText) {
+      const decision = await decideReply({ kind: 'saved', text }, context, state, { writeGroupId: draft.groupId })
+      if ('kind' in decision && decision.kind === 'saved' && decision.text.length <= maxText) return decision
+    }
+  }
   return { id: call.id, output: JSON.stringify(step.result), ...(viewed && { photos: viewed }) }
 }
 
@@ -219,7 +245,8 @@ function entryIds(changes: Entry[]) {
 }
 
 async function decideReply(
-  reply: ModelReply | undefined, context: PreparedTurn, state: TurnState, canRetry: boolean,
+  reply: ModelReply | undefined, context: PreparedTurn, state: TurnState,
+  { canRetry, writeGroupId }: { canRetry?: boolean, writeGroupId?: string },
 ): Promise<TurnReply | { feedback: string }> {
   const { turn, builtin, sectionName, photos } = context
   const { pool, scope, timeZone, message, signal } = turn
@@ -238,6 +265,9 @@ async function decideReply(
   if (!reply.text.trim() && !transitions.length && !photos?.draft) throw new ModelError('Модель вернула пустой ответ.')
   const logged = (await changesByMessage(pool, [message.id], timeZone)).get(message.id)
   signal.throwIfAborted()
+  if (writeGroupId && !logged?.entries.some(row => row.groupId === writeGroupId && confirmsWrite(row))) {
+    return { feedback: correctWrite }
+  }
   const comparison = logged && formulaSummary(logged.entries)
   const changedEntries = logged && entryIds(logged.entries)
   const targets = reply.targets
@@ -263,6 +293,7 @@ async function decideReply(
     // Повторная команда при уже зафиксированном изменении создаст дубликат.
     let text = comparison ? changeLabel(logged.entries) : logged.changes.slice(0, 3).join('\n')
     if (reply.kind === 'saved' && reply.text.trim()) text = reply.text
+    if (writeGroupId) text = [text, ...Array.from(logged.goals.values(), goalLine)].join('\n')
     if (comparison) text += '\n' + comparison
     return { kind: 'saved', transitions, text: text + question, targets, changedEntries }
   }

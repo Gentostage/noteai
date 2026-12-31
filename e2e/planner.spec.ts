@@ -278,6 +278,7 @@ test('Чат ежедневника сразу показывает две за�
   await input.fill('Создай заметку о выставке и дело внутри')
   await input.press('Enter')
   const outcome = chat.getByTestId('turn-outcome')
+  await expect(chat.getByTestId('assistant-message').last()).toContainText('Добавил выставку и дело внутри.')
   await expect(outcome).toContainText('Добавлено 2 записи в ежедневнике')
   await outcome.getByRole('button', { name: /Добавлено 2 записи/ }).click()
   await expect(outcome.getByTestId('outcome-details')).toContainText('Сверить афиши')
