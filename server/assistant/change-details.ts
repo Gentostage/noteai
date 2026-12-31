@@ -62,6 +62,11 @@ function describeWidget(after: Widget, before: Snapshot | null, action: Action, 
     return [{ label: `${verbs[action]} ${label}`, value: history.name(after.sectionId) }]
   }
   const details: ChangeDetail[] = []
+  if ('homeRemoval' in after) return [{ label: `Убрал виджет «${after.homeRemoval}» с Главной` }]
+  if ('homeResize' in after) {
+    const width = (size: Widget['homeSize']) => size ? sizes[size] : 'Автоматически'
+    details.push({ label: `Ширина «${after.title}» на Главной`, value: transition(width(before.homeSize), width(after.homeSize)) })
+  }
   if (before.title !== after.title) details.push({ label: 'Название виджета', value: transition(before.title, after.title) })
   if (before.pinned !== after.pinned) {
     details.push({ label: after.pinned ? `Закрепил ${label} на Главной` : `Открепил ${label} от Главной` })

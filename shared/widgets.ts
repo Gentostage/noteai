@@ -78,6 +78,7 @@ export type WidgetMeta = WidgetLayout & {
   version: number
   position: number
   homePosition?: number | null
+  homeSize?: WidgetSize | null
   pinned: boolean
   bindings: Record<string, WidgetBinding>
   automatic?: boolean
@@ -313,6 +314,8 @@ export const widgetCommandSchema = z.discriminatedUnion('op', [
   }),
   z.strictObject({ op: z.literal('move'), ...target, beforeId: uuid.nullable() }),
   z.strictObject({ op: z.literal('moveHome'), ...target, beforeId: uuid.nullable() }),
+  z.strictObject({ op: z.literal('resizeHome'), ...target, size: z.enum(widgetSizes) }),
+  z.strictObject({ op: z.literal('removeHome'), ...target }),
   z.strictObject({ op: z.literal('resize'), ...target, size: z.enum(widgetSizes) }),
   z.strictObject({ op: z.literal('remove'), ...target }),
   z.strictObject({ op: z.literal('pin'), ...target, pinned: z.boolean() }),

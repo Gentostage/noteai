@@ -9,6 +9,8 @@ const noArrange = '[data-widget-no-arrange], li, table, [role="listitem"], [role
 const desktopSpans = { small: 2, medium: 3, wide: 4, full: 6 }
 const narrowSizes = ['small', 'full'] as const
 
+export type WidgetPlacement = { widget: WidgetView, size: WidgetSize }
+
 type Point = { x: number, y: number }
 type Gesture = {
   id: number
@@ -17,7 +19,7 @@ type Gesture = {
   phase: 'hold' | 'ready' | 'move' | 'resize'
   grid: HTMLElement
   card: HTMLElement
-  widget: WidgetView
+  placement: WidgetPlacement
   index: number
   origin: Point
   point: Point
@@ -39,22 +41,25 @@ function isNarrow(grid: HTMLElement) {
   return grid.getBoundingClientRect().width < 600
 }
 
-function displayedSize(size: WidgetSize, narrow: boolean) {
-  return narrow && size !== 'small' ? 'full' : size
+function displayedSize(size: WidgetSize, grid: HTMLElement, card: HTMLElement) {
+  if (!isNarrow(grid)) return size
+  // В узкой области прежняя сетка Главной иногда уже показывает две карточки в ряд.
+  return card.offsetWidth < grid.clientWidth ? 'small' : 'full'
 }
 
-function resizeBy(grid: HTMLElement, widget: WidgetView) {
+function resizeBy(grid: HTMLElement, card: HTMLElement, placement: WidgetPlacement) {
   const narrow = isNarrow(grid)
-  const displayed = displayedSize(widget.style.size, narrow)
-  const sizes = widgetResizeSizes(widget, narrow)
+  const displayed = displayedSize(placement.size, grid, card)
+  const sizes = widgetResizeSizes(placement.widget, narrow)
   if (sizes.every(size => size === displayed)) return
   const span = (size: WidgetSize) => narrow ? (size === 'small' ? 1 : 2) : desktopSpans[size]
   const gap = Number.parseFloat(getComputedStyle(grid).columnGap) || 0
   const step = (grid.getBoundingClientRect().width + gap) / (narrow ? 2 : 6)
   return (delta: number) => {
     const goal = span(displayed) + delta / step
-    const nearest = sizes.reduce((best, size) => Math.abs(span(size) - goal) < Math.abs(span(best) - goal) ? size : best)
-    return nearest === displayed ? widget.style.size : nearest
+    // Автоматическая ширина Главной может быть меньше разрешённой для явного выбора.
+    const nearest = sizes.reduce((best, size) => Math.abs(span(size) - goal) < Math.abs(span(best) - goal) ? size : best, displayed)
+    return nearest === displayed ? placement.size : nearest
   }
 }
 
@@ -113,13 +118,14 @@ function makePreview(card: HTMLElement, bounds: DOMRect, reducedMotion: boolean)
 
 export function useWidgetArrange(
   grid: Readonly<Ref<HTMLElement | null>>,
-  props: { items?: WidgetView[], editing: boolean },
+  layout: Readonly<Ref<WidgetPlacement[]>>,
+  editing: Readonly<Ref<boolean>>,
   pending: Readonly<Ref<boolean>>,
   startEditing: () => void,
   change: (command: ManualWidgetCommand) => Promise<void>,
 ) {
-  const preview = shallowRef<WidgetView[]>()
-  const items = computed(() => preview.value ?? props.items ?? [])
+  const preview = shallowRef<WidgetPlacement[]>()
+  const items = computed(() => preview.value ?? layout.value)
   const draggingId = ref<string>()
   const sizingId = ref<string>()
   const animations = new Map<HTMLElement, Animation>()
@@ -133,7 +139,7 @@ export function useWidgetArrange(
     animations.clear()
   }
 
-  function showLayout(current: Gesture, next: WidgetView[]) {
+  function showLayout(current: Gesture, next: WidgetPlacement[]) {
     const positions = current.reducedMotion ? undefined
       : new Map(cards(current.grid).map(card => [card, card.getBoundingClientRect()]))
     preview.value = next
@@ -163,14 +169,19 @@ export function useWidgetArrange(
     if (current.over && touchesCard(point, current.over)) return
     current.over = undefined
     const target = cards(current.grid).find(card => card !== current.card && touchesCard(point, cardBounds(card)))
-    if (!target) return
+    if (!target) {
+      // На пути к чужому разделу можно пересечь соседа. Не сохраняем этот промежуточный перенос.
+      if (items.value[current.index] === current.placement) return
+      const section = document.elementFromPoint(current.point.x, current.point.y)?.closest('[data-testid="home-section"]')
+      if (!section || section.contains(current.grid)) return
+    }
     const next = [...items.value]
-    const from = next.findIndex(widget => widget.id === current.widget.id)
-    const to = next.findIndex(widget => widget.id === target.dataset.widgetId)
+    const from = next.indexOf(current.placement)
+    const to = target ? next.findIndex(({ widget }) => widget.id === target.dataset.widgetId) : current.index
     if (from < 0 || to < 0) return
-    current.over = cardBounds(target)
+    if (target) current.over = cardBounds(target)
     next.splice(from, 1)
-    next.splice(to, 0, current.widget)
+    next.splice(to, 0, current.placement)
     showLayout(current, next)
   }
 
@@ -211,7 +222,7 @@ export function useWidgetArrange(
     const bounds = current.card.getBoundingClientRect()
     current.phase = 'move'
     suppressClick = true
-    draggingId.value = current.widget.id
+    draggingId.value = current.placement.widget.id
     current.floating = {
       node: makePreview(current.card, bounds, current.reducedMotion),
       offset: { x: current.origin.x - bounds.left, y: current.origin.y - bounds.top },
@@ -247,9 +258,9 @@ export function useWidgetArrange(
       return
     }
     const size = current.resize?.(point.x - current.origin.x)
-    if (!size || size === items.value[current.index]?.style.size) return
+    if (!size || size === items.value[current.index]?.size) return
     const next = [...items.value]
-    next[current.index] = { ...current.widget, style: { ...current.widget.style, size } }
+    next[current.index] = { ...current.placement, size }
     showLayout(current, next)
   }
 
@@ -265,17 +276,17 @@ export function useWidgetArrange(
     stopAnimations()
     draggingId.value = undefined
     sizingId.value = undefined
-    const target = commandTarget(current.widget)
+    const target = commandTarget(current.placement.widget)
     if (commit && current.phase === 'move') {
-      const index = next.findIndex(widget => widget.id === target.widgetId)
+      const index = next.indexOf(current.placement)
       if (index >= 0 && index !== current.index) {
-        void submit({ ...target, op: 'move', beforeId: next[index + 1]?.id ?? null })
+        void submit({ ...target, op: 'move', beforeId: next[index + 1]?.widget.id ?? null })
         return
       }
     }
     if (commit && current.phase === 'resize') {
-      const size = next[current.index]?.style.size
-      if (size && size !== current.widget.style.size) {
+      const size = next[current.index]?.size
+      if (size && size !== current.placement.size) {
         void submit({ ...target, op: 'resize', size })
         return
       }
@@ -320,22 +331,20 @@ export function useWidgetArrange(
     const control = target.closest(controls)
     const handle = control?.matches(resizeSelector)
     if (control && !handle && !control.matches('[data-testid="widget-open"]')) return
-    const snapshot = [...(props.items ?? [])]
-    const index = snapshot.findIndex(widget => widget.id === card.dataset.widgetId)
-    const hold = input === 'touch' && !props.editing && !handle
-    const item = snapshot[index]
-    if (!item || (!handle && !hold && snapshot.length < 2)) return
-    const widget = { ...item, style: { ...item.style } }
-    snapshot[index] = widget
-    const resize = handle ? resizeBy(node, widget) : undefined
+    const snapshot = [...layout.value]
+    const index = snapshot.findIndex(({ widget }) => widget.id === card.dataset.widgetId)
+    const hold = input === 'touch' && !editing.value && !handle
+    const placement = snapshot[index]
+    if (!placement || (!handle && !hold && snapshot.length < 2)) return
+    const resize = handle ? resizeBy(node, card, placement) : undefined
     if (handle && !resize) return
     const current: Gesture = {
-      id, input, startedWithScroll: hold, phase: resize ? 'resize' : hold ? 'hold' : 'ready', grid: node, card, widget, index, resize,
+      id, input, startedWithScroll: hold, phase: resize ? 'resize' : hold ? 'hold' : 'ready', grid: node, card, placement, index, resize,
       origin: point, point, listeners: new AbortController(),
       reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     }
     if (resize) {
-      sizingId.value = widget.id
+      sizingId.value = placement.widget.id
       suppressClick = true
     }
     preview.value = snapshot
@@ -435,15 +444,15 @@ export function useWidgetArrange(
     if (!node || card?.parentElement !== node) return
     event.preventDefault()
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || gesture || pending.value || saving) return
-    const widget = items.value.find(widget => widget.id === card.dataset.widgetId)
-    if (!widget) return
+    const placement = items.value.find(({ widget }) => widget.id === card.dataset.widgetId)
+    if (!placement) return
     const narrow = isNarrow(node)
-    const current = widgetSizes.indexOf(displayedSize(widget.style.size, narrow))
-    const sizes = widgetResizeSizes(widget, narrow)
+    const current = widgetSizes.indexOf(displayedSize(placement.size, node, card))
+    const sizes = widgetResizeSizes(placement.widget, narrow)
     const size = event.key === 'ArrowRight'
       ? sizes.find(size => widgetSizes.indexOf(size) > current)
       : sizes.findLast(size => widgetSizes.indexOf(size) < current)
-    if (size) void submit({ ...commandTarget(widget), op: 'resize', size })
+    if (size) void submit({ ...commandTarget(placement.widget), op: 'resize', size })
   }
 
   watch(grid, (node, _, onCleanup) => {
@@ -463,7 +472,7 @@ export function useWidgetArrange(
       cancel()
     })
   }, { flush: 'post', immediate: true })
-  watch(() => props.editing, (editing) => { if (!editing) cancel() })
+  watch(editing, (active) => { if (!active) cancel() })
   watch(pending, (busy) => { if (busy) cancel() })
 
   return { items, draggingId, sizingId, onResizeKeydown, cancel }

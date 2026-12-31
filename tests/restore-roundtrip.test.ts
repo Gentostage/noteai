@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import { eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { expect, it, vi } from 'vitest'
 import type { InsideField } from '../shared/commands'
 import { formulaNow, formulaRows, setupFormulas } from '../scripts/eval/formulas'
 import { createChat } from '../server/assistant/chat'
 import { db } from '../server/db'
-import { chats, messages } from '../server/db/schema'
+import { chats, messages, widgets } from '../server/db/schema'
 import { applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, readNotebookPage, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
@@ -59,6 +60,49 @@ it('восстанавливает заметки и чат без новых п
     expect(restored.data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], []])
   }
 }))
+
+it('переносит отдельную ширину карточки на Главной и читает архив без этой настройки', () =>
+  withTemporaryDatabase(async (source) => {
+    const { refs } = await applyPlan([
+      { op: 'createSection', name: 'Печать', ref: 'section' },
+      { op: 'createCollection', sectionId: '$section', name: 'Партии', ref: 'batches' },
+    ], context(source))
+    const { refs: { widget } } = await changeWidgets([{
+      op: 'create', sectionId: refs.section, title: 'Партии', style: { size: 'wide' },
+      root: { id: 'root', kind: 'stack', children: [
+        { id: 'title', kind: 'title' },
+        { id: 'total', kind: 'value', slot: 'value' },
+        { id: 'details', kind: 'columns', children: [
+          { id: 'first', kind: 'caption', text: 'Учёт печати' },
+          { id: 'second', kind: 'caption', text: 'Все партии' },
+        ] },
+        { id: 'unit', kind: 'caption', text: 'Штуки' },
+      ] },
+      bindings: { value: { kind: 'query', query: { collectionId: refs.batches, aggregates: [{ op: 'count', key: 'total' }] } } },
+    }], context(source))
+    await db(source).update(widgets).set({ homePosition: 9, homeSize: 'medium' }).where(eq(widgets.id, widget!))
+    const { data, bytes } = await capture(source)
+    expect(data.widgets).toMatchObject([{ id: widget, homePosition: 9, homeSize: 'medium', style: { size: 'wide' } }])
+
+    await withTemporaryDatabase(async (target) => {
+      await replace(target, bytes)
+      expect((await capture(target)).data.widgets).toEqual(data.widgets)
+
+      for (const [homeSize, message] of [['narrow', 'widgets'], ['small', 'помещается 6 блоков']] as const) {
+        const invalid = structuredClone(data)
+        invalid.widgets[0].homeSize = homeSize
+        await expect(replace(target, await pack(invalid))).rejects.toMatchObject({
+          code: 'VALIDATION', message: expect.stringContaining(message),
+        })
+      }
+      expect((await capture(target)).data.widgets).toEqual(data.widgets)
+
+      const old = structuredClone(data)
+      delete old.widgets[0].homeSize
+      await replace(target, await pack(old))
+      expect((await capture(target)).data.widgets).toEqual([{ ...data.widgets[0], homeSize: null }])
+    })
+  }))
 
 it('переносит назначение строк в пустую базу и отклоняет несовместимые настройки', () => withTemporaryDatabase(async (pool) => {
   const { refs } = await applyPlan([

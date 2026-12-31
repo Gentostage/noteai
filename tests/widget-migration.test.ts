@@ -99,3 +99,28 @@ it('переносит графики из 0008 и отменяет их ста�
     await instance.close()
   }
 })
+
+it('при обновлении с 0027 сохраняет карточку и оставляет ширину на Главной пустой', async () => {
+  const instance = temporaryDatabase()
+  const { pool } = instance
+  try {
+    await instance.create()
+    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' })
+    for (const migration of migrations.slice(0, 28)) await pool.query(migration.sql.join('\n'))
+
+    const collectionId = randomUUID()
+    const root = { id: 'value', kind: 'value', slot: 'value' }
+    const style = { background: 'surface', pattern: 'none', accent: 'blue', size: 'medium' }
+    const bindings = { value: { kind: 'query', query: querySchema.parse({ collectionId, aggregates: [{ op: 'count', key: 'total' }] }) } }
+    const { rows: [before] } = await pool.query(`
+      with s as (insert into app.sections (name) values ('Печать') returning id),
+      c as (insert into app.collections (id, section_id, name) select $1::uuid, id, 'Партии' from s returning section_id)
+      insert into app.widgets (section_id, title, root, style, bindings, position, home_position, pinned, version)
+      select section_id, 'Количество партий', $2::jsonb, $3::jsonb, $4::jsonb, 4, 9, true, 7 from c returning *
+    `, [collectionId, root, style, bindings])
+
+    for (const migration of migrations.slice(28)) await pool.query(migration.sql.join('\n'))
+    expect((await pool.query('select * from app.widgets')).rows).toEqual([{ ...before, home_size: null }])
+  }
+  finally { await instance.close() }
+})

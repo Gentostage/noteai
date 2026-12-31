@@ -216,7 +216,9 @@ const tools = [
       }
       if (!sectionId) {
         const widgets = await readHomeWidgets(ctx)
-        return { guide: widgetGuide, widgets: widgets.map(({ id, sectionId, title, version, pinned }) => ({ id, sectionId, title, version, pinned })) }
+        return { guide: widgetGuide, widgets: widgets.map(({ id, sectionId, title, version, pinned, homeSize }) => ({
+          id, sectionId, title, version, pinned, ...(homeSize && { homeSize }),
+        })) }
       }
       const [widgets, templates] = await Promise.all([
         listWidgets({ ...ctx, sectionId }), listWidgetTemplates({ ...ctx, sectionId }),

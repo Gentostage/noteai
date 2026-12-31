@@ -9,6 +9,7 @@ import type { ManualWidgetCommand, WidgetSelection } from '~/utils/widget-render
 
 const props = defineProps<{
   selection: WidgetSelection
+  home?: boolean
   items: WidgetView[]
   catalog: Catalog
   timeZone: string
@@ -65,10 +66,10 @@ const menu = computed<DropdownMenuItem[][]>(() => {
       open.value = false
     } }]] : []),
     [
-      {
+      ...(props.home ? [] : [{
         label: pinned ? 'Открепить с Главной' : 'Закрепить на Главной', icon: pinned ? 'i-lucide-pin-off' : 'i-lucide-pin',
         onSelect: () => saveCard({ ...base, op: 'pin', pinned: !pinned }),
-      },
+      }]),
       {
         label: 'Переместить раньше', icon: 'i-lucide-arrow-up', disabled: index <= 0,
         onSelect: () => saveCard({ ...base, op: 'move', beforeId: props.items[index - 1]!.id }),
@@ -78,7 +79,11 @@ const menu = computed<DropdownMenuItem[][]>(() => {
         onSelect: () => saveCard({ ...base, op: 'move', beforeId: props.items[index + 2]?.id ?? null }),
       },
     ],
-    [{ label: 'Убрать', icon: 'i-lucide-trash-2', color: 'error', onSelect: () => saveCard({ ...base, op: 'remove' }) }],
+    [{
+      label: props.home ? 'Убрать с Главной' : 'Убрать', icon: props.home ? 'i-lucide-pin-off' : 'i-lucide-trash-2',
+      color: 'error', disabled: props.home && (index < 0 || props.items.length < 2),
+      onSelect: () => saveCard({ ...base, op: 'remove' }),
+    }],
   ]
 })
 
@@ -152,7 +157,10 @@ onBeforeUnmount(() => {
       <UAlert v-if="error" color="error" variant="soft" class="sticky top-0 z-10 mb-3" :description="error" />
       <div
         inert data-testid="widget-preview" :aria-busy="loading"
-        class="my-2 mb-3 min-w-0" :class="{ 'w-[calc((100%_-_12px)/2)]': preview.style.size === 'small', 'opacity-55': loading || previewError }"
+        class="my-2 mb-3 min-w-0" :class="{
+          'w-[calc((100%_-_12px)/2)]': (home ? preview.homeSize : preview.style.size) === 'small',
+          'opacity-55': loading || previewError,
+        }"
       >
         <WidgetCard :widget="preview" :catalog="catalog" :time-zone="timeZone" read-only />
       </div>

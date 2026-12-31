@@ -65,7 +65,7 @@ async function* manifest(tx: Tx, stage: Staging, settings: ExportSettings, now: 
   yield* list('goalTargets', sql`select goal_id as "goalId", to_json(starts_on) as "from", amount::text as amount
     from ${goalTargets} join ${goals} on goal_id = id where not archived order by goal_id, starts_on`)
   yield* list('widgets', sql`${selectColumns(widgets, [
-    'id', 'sectionId', 'title', 'root', 'style', 'bindings', 'pinned', 'position', 'homePosition', 'version',
+    'id', 'sectionId', 'title', 'root', 'style', 'bindings', 'pinned', 'position', 'homePosition', 'homeSize', 'version',
   ])} where not archived order by ${widgets.id}`, 32)
   // После удаления последнего виджета обзор намеренно пуст. Содержимое удалённых карточек не нужно.
   yield* list('dismissedOverviews', sql`select distinct section_id as "sectionId" from ${widgets} where dismissed order by 1`)

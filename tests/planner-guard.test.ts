@@ -193,6 +193,8 @@ it('защищает ежедневник во всём реестре кома�
     configure: { op: 'configure', ...target, title: 'Другие маршруты' },
     move: { op: 'move', ...target, beforeId: null },
     moveHome: { op: 'moveHome', ...target, beforeId: null },
+    resizeHome: { op: 'resizeHome', ...target, size: 'full' },
+    removeHome: { op: 'removeHome', ...target },
     resize: { op: 'resize', ...target, size: 'wide' },
     remove: { op: 'remove', ...target },
     pin: { op: 'pin', ...target, pinned: true },

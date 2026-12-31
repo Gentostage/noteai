@@ -26,7 +26,8 @@ it('для каждой таблицы и каждого столбца живо
     saved(app.relations, 'relations')
     saved(app.goals, 'goals', ['archived'])
     saved(app.goalTargets, 'goalTargets')
-    saved(app.widgets, 'widgets', ['archived', 'dismissed']) // Отдельное решение по dismissedOverviews.
+    // У старых архивов homeSize отсутствует и восстанавливается как NULL. Признак dismissed хранится отдельно.
+    saved(app.widgets, 'widgets', ['archived', 'dismissed'])
     saved(app.widgetTemplates, 'widgetTemplates', ['archived'])
     saved(app.rules, 'memory', ['archived'])
     saved(app.entries, 'entries', ['archived', 'cleared_at'])

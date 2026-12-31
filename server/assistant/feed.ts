@@ -7,6 +7,7 @@ import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { db } from '../db'
 import { changeGroups, chats, collections, journal, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { parse } from '../engine/errors'
+import { isHomeWidgetChange } from '../engine/scope'
 import { isOverviewMaterialization } from '../engine/widgets'
 import { describeEntry } from './change-details'
 import { changeHistory, type Entry } from './change-history'
@@ -226,7 +227,8 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
   ])
   return {
     items: turns.map((row, i) => ({
-      messageId: row.id, text: row.text, sectionName: row.sectionName,
+      messageId: row.id, sectionName: row.sectionName,
+      text: row.manual && summaries.get(row.id)?.entries.some(isHomeWidgetChange) ? 'Настройка Главной' : row.text,
       ...(row.manual && summaries.get(row.id)?.undo === 'available' && { manualGroupId: row.id }),
       createdAt: row.createdAt.toISOString(), day: days[i]!, outcome: results.get(row.id)!,
     })),

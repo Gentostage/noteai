@@ -10,7 +10,7 @@ import type { GoalPeriod } from '../../shared/goal-period'
 import type { GoalQuery, GoalView } from '../../shared/goals'
 import type { EventSpec } from '../../shared/events'
 import type { CellValue, ChartMeta } from '../../shared/model'
-import type { WidgetBinding, WidgetBlock, WidgetStyle } from '../../shared/widgets'
+import { widgetSizes, type WidgetBinding, type WidgetBlock, type WidgetStyle } from '../../shared/widgets'
 import { replyKinds, type ChatTransition, type PhotoPlan, type StoredChatTarget } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
 import { entryAreas, type EntryBinding } from '../../shared/planner'
@@ -375,6 +375,7 @@ export const widgets = app.table('widgets', {
   pinned: boolean().notNull().default(false),
   position: integer().notNull(),
   homePosition: integer('home_position'),
+  homeSize: text('home_size', { enum: widgetSizes }),
   version: integer().notNull().default(1),
   archived: boolean().notNull().default(false),
   dismissed: boolean().notNull().default(false),

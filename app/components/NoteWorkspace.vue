@@ -623,7 +623,7 @@ const sidebarEvents = {
         </main>
         <HomePage
           v-else-if="isHome" class="flex-1" :store="entryDrafts"
-          :snapshot="home" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
+          :snapshot="home" :save="data.saveWidget" :time-zone="session.timeZone" :desktop="wide" :error="overviewError"
           @open-entry="openEntry({ id: $event })" @changed="treeChanged" @open-goal="showGoal"
           @retry="refreshOverview" @open-section="openArea" @open-record="openUpcoming" @open-source="showSource" @suggest="suggestOverview"
           @open-calculation="showCalculation"

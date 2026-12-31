@@ -1,12 +1,15 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { orderWidgetsForHome, widgetDefinitionSchema, widgetInputs, type WidgetCommand, type WidgetMeta, type WidgetPlan } from '../../shared/widgets'
+import {
+  orderWidgetsForHome, widgetBlocks, widgetDefinitionSchema, widgetInputs, widgetLimits, widgetsForHome,
+  type WidgetCommand, type WidgetMeta, type WidgetPlan,
+} from '../../shared/widgets'
 import type { Tx } from '../db'
 import { collections, fields, widgets, widgetTemplates, type Change, type Widget } from '../db/schema'
 import { checkVersion, getCustomSection, getSection } from './catalog'
 import { asWidget, chartMeta, validateChart } from './charts'
 import { EngineError, parse } from './errors'
 import { queryCalendar } from './query/filters'
-import type { ChatAccess } from './scope'
+import { isHomeWidgetChange, type ChatAccess } from './scope'
 import { resolveWidgetData } from './widget-data'
 import { copyBindings, createDefinition, editDefinition, invalid, isBuiltIn } from './widget-layout'
 import { validateWidgetRecords, widgetRecordReferences } from './widget-records'
@@ -19,9 +22,8 @@ function changed(before: Widget | null, after: Widget, materialization = false):
   return { kind: 'widget', parentId: null, before, after: snapshot }
 }
 
-function changedHomeOrder(before: Widget, after: Widget, shifted = false): Change {
-  const snapshot = { ...after, homeOrder: true, ...(shifted && { setupStep: true }) }
-  return { kind: 'widget', parentId: null, before, after: snapshot }
+function changedHome(before: Widget, after: Widget, action: { homeOrder: true, setupStep?: true } | { homeResize: true } | { homeRemoval: string }) {
+  return changed(before, { ...after, ...action })
 }
 
 export function isOverviewMaterialization({ kind, after }: Change) {
@@ -88,6 +90,10 @@ export async function setupOverview(tx: Tx, changes: Change[], timeZone: string,
 }
 
 async function update(tx: Tx, before: Widget, patch: Partial<Widget>) {
+  const homeSize = patch.homeSize === undefined ? before.homeSize : patch.homeSize
+  if (homeSize && widgetBlocks(patch.root ?? before.root).length > widgetLimits[homeSize]) {
+    invalid('Виджет не помещается на Главной. Увеличьте его ширину или уберите лишние блоки.')
+  }
   const [after] = await tx.update(widgets).set({ ...patch, version: before.version + 1 })
     .where(eq(widgets.id, before.id)).returning()
   return after!
@@ -133,7 +139,19 @@ async function reorderHome(tx: Tx, rows: Widget[], source: Widget, beforeId: str
   const pairs = moved.map(({ after }) => sql`(${after.id}::uuid, ${after.homePosition}::int)`)
   await tx.execute(sql`update ${widgets} w set home_position = p.pos, version = w.version + 1
     from (values ${sql.join(pairs, sql`, `)}) p(id, pos) where w.id = p.id`)
-  for (const { before, after } of moved) changes.push(changedHomeOrder(before, after, before.id !== source.id))
+  for (const { before, after } of moved) {
+    changes.push(changedHome(before, after, { homeOrder: true, ...(before.id !== source.id && { setupStep: true }) }))
+  }
+}
+
+async function removeHome(tx: Tx, rows: Widget[], source: Widget) {
+  const visible = widgetsForHome(rows)
+  if (!visible.some(row => row.id === source.id)) invalid('Виджет уже убран с Главной.')
+  if (visible.length === 1) invalid('Последнюю карточку раздела нельзя убрать с Главной.')
+  // Без закреплений видны ровно две карточки. Закрепляем оставшуюся, чтобы подборка не вернула убранную.
+  const before = source.pinned ? source : visible.find(row => row.id !== source.id)!
+  const after = await update(tx, before, { pinned: !source.pinned })
+  return changedHome(before, after, { homeRemoval: source.title })
 }
 
 async function templateFor(tx: Tx, sectionId: string, template?: string, access?: ChatAccess) {
@@ -180,7 +198,7 @@ export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: strin
   const materialized = new Set<string>()
   for (const command of commands) {
     const { sectionId } = command
-    if (command.op === 'moveHome') access?.homeSettings()
+    if (command.op === 'moveHome' || command.op === 'resizeHome' || command.op === 'removeHome') access?.homeSettings()
     access?.section(sectionId)
     await getCustomSection(tx, sectionId)
     const all = await sectionWidgets(tx, sectionId)
@@ -236,6 +254,14 @@ export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: strin
     else if (command.op === 'moveHome') {
       await reorderHome(tx, rows, current, command.beforeId, changes)
     }
+    else if (command.op === 'resizeHome') {
+      if (current.homeSize === command.size) invalid('У виджета уже такая ширина на Главной.')
+      const after = await update(tx, current, { homeSize: command.size })
+      changes.push(changedHome(current, after, { homeResize: true }))
+    }
+    else if (command.op === 'removeHome') {
+      changes.push(await removeHome(tx, rows, current))
+    }
     else {
       const after = command.op === 'configure'
         ? await update(tx, current, await configureWidget(tx, current, command, access))
@@ -275,10 +301,17 @@ export async function restoreWidget(
   if (previous?.archived && previous.sectionId !== current.sectionId) {
     await getCustomSection(tx, previous.sectionId, true)
   }
-  if ('homeOrder' in after) {
+  if (isHomeWidgetChange(change)) {
     await getSection(tx, current.sectionId)
-    const row = await update(tx, current, { homePosition: previous?.homePosition ?? null })
-    return changedHomeOrder(current, row)
+    if ('homeOrder' in after) {
+      const row = await update(tx, current, { homePosition: previous?.homePosition ?? null })
+      return changedHome(current, row, { homeOrder: true })
+    }
+    if ('homeResize' in after) {
+      const row = await update(tx, current, { homeSize: previous?.homeSize ?? null })
+      return changedHome(current, row, { homeResize: true })
+    }
+    return changed(current, await update(tx, current, { pinned: previous!.pinned }))
   }
   if (previous && !previous.archived) {
     const graph = kind === 'chart' && chartMeta(previous)
@@ -289,7 +322,8 @@ export async function restoreWidget(
       await validateFormulaQueries(tx, [previous])
     }
   }
-  const row = await update(tx, current, previous ? { ...previous, homePosition: previous.homePosition ?? null }
-    : { archived: true, pinned: false, dismissed: false })
+  const row = await update(tx, current, previous ? {
+    ...previous, homePosition: previous.homePosition ?? null, homeSize: previous.homeSize ?? null,
+  } : { archived: true, pinned: false, dismissed: false })
   return { ...changed(current, row, isOverviewMaterialization(change)), kind }
 }

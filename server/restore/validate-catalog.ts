@@ -8,7 +8,7 @@ import { goalPeriodSchema } from '../../shared/goal-period'
 import { goalDirection, goalQuery } from '../../shared/goals'
 import type { QueryColumn, QueryResult } from '../../shared/model'
 import type { Query } from '../../shared/query'
-import { widgetBlockSchema, widgetBlocks, widgetDefinitionSchema, widgetInputs, widgetSlots, type WidgetInput, type WidgetView } from '../../shared/widgets'
+import { widgetBlockSchema, widgetBlocks, widgetDefinitionSchema, widgetInputs, widgetLimits, widgetSlots, type WidgetInput, type WidgetView } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { collections, fields, goals, goalTargets, options, relations, sections, widgets, widgetTemplates, type Field, type Relation, type Widget } from '../db/schema'
 import { validateCollectionField, type CatalogLookup } from '../engine/catalog'
@@ -145,7 +145,11 @@ function archiveQuery(query: Query, table: ReturnType<CatalogLookup['collection'
 
 async function validateWidget(tx: Tx, row: Widget, catalog: CatalogLookup, calendar: ReturnType<typeof queryCalendar>, access: ChatAccess) {
   const { root, style, bindings } = parseStored(widgetDefinitionSchema, { root: row.root, style: row.style, bindings: row.bindings })
-  const datasetSlots = new Set(widgetBlocks(root).flatMap(block =>
+  const blocks = widgetBlocks(root)
+  if (row.homeSize !== null && blocks.length > widgetLimits[row.homeSize]) {
+    invalid(`В размере ${row.homeSize} на Главной помещается ${widgetLimits[row.homeSize]} блоков.`)
+  }
+  const datasetSlots = new Set(blocks.flatMap(block =>
     block.kind === 'list' || block.kind === 'chart' || block.kind === 'sparkline' ? [block.slot] : []))
   const data: Record<string, QueryResult> = Object.create(null)
 

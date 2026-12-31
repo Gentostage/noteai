@@ -3,7 +3,7 @@ import { formatCell, formatDecimal } from '#shared/format'
 import type { Catalog } from '#shared/model'
 import { widgetPalette } from '#shared/widget-palette'
 import { singleNumberCell } from '#shared/widgets'
-import type { WidgetSource, WidgetView } from '#shared/widgets'
+import type { WidgetSize, WidgetSource, WidgetView } from '#shared/widgets'
 import type { WidgetSelection } from '~/utils/widget-render'
 import { primaryWidgetSlot } from '~/utils/widget-render'
 
@@ -15,6 +15,8 @@ const props = defineProps<{
   editing?: boolean
   sizing?: boolean
   readOnly?: boolean
+  home?: boolean
+  size?: WidgetSize
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource]
@@ -111,11 +113,11 @@ function openSource(event: MouseEvent) {
 
 <template>
   <article
-    data-testid="widget" :data-widget-id="widget.id" :data-widget-size="widget.style.size"
+    data-testid="widget" :data-widget-id="widget.id" :data-widget-size="size ?? widget.style.size"
     :aria-label="widget.title"
     :data-background="widget.style.background" :data-pattern="widget.style.pattern" :data-editing="editing || undefined"
     :style="cssColors" class="widget-card relative isolate min-w-0 overflow-hidden rounded-[16px]"
-    :class="{ 'widget-single-number': singleNumber, 'widget-with-history': history, 'widget-sizing': sizing, 'widget-arrange': !readOnly }"
+    :class="{ 'widget-single-number': singleNumber, 'widget-with-history': history, 'widget-sizing': sizing, 'widget-arrange': !readOnly, 'widget-home': home }"
   >
     <div :data-testid="isChart ? 'chart' : undefined" class="relative flex h-full min-w-0 flex-col">
       <UButton
@@ -134,8 +136,11 @@ function openSource(event: MouseEvent) {
         <circle v-else-if="widget.sparkline?.length === 1" cx="140" cy="26" r="3" fill="currentColor" />
         <path v-else :d="history.path" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
       </svg>
-      <div class="widget-content pointer-events-none relative flex min-w-0 flex-1 flex-col gap-2 p-4" :class="{ 'pt-10': !readOnly && !startsWithTitle }">
-        <h3 v-if="isChart" class="min-w-0 text-base font-medium wrap-anywhere" :class="{ 'pe-8': !readOnly }">{{ widget.title }}</h3>
+      <div
+        class="widget-content pointer-events-none relative flex min-w-0 flex-1 flex-col gap-2 p-4"
+        :class="{ 'pt-10': !readOnly && !home && !startsWithTitle, 'widget-no-title': home && !startsWithTitle }"
+      >
+        <h3 v-if="isChart" class="min-w-0 text-base font-medium wrap-anywhere">{{ widget.title }}</h3>
         <WidgetBlocks ref="blocks" :block="widget.root" :widget="widget" :catalog="catalog" :time-zone="timeZone" :accent="accent" />
       </div>
       <template v-if="!readOnly">
@@ -189,7 +194,9 @@ function openSource(event: MouseEvent) {
 .widget-single-number :deep(.formatted-unit) { color: var(--widget-muted); font-size: 15px; font-weight: 400; letter-spacing: normal; }
 .widget-single-number :deep(.widget-comparison) { font-size: clamp(0.75rem, 7cqi, 0.8125rem); }
 .widget-with-history .widget-content { min-block-size: 140px; padding-block-end: 50px; }
-.widget-arrange .widget-history { width: calc(100% - 43px); }
+/* На Главной сохраняем прежний вид до появления кнопок. */
+.widget-home { --widget-handles: 0; }
+.widget-arrange .widget-history { width: calc(100% - 28px - 15px * var(--widget-handles, 1)); }
 .widget-history {
   position: absolute;
   inset: auto 14px 8px;
@@ -214,7 +221,9 @@ function openSource(event: MouseEvent) {
 .widget-card[data-pattern="waves"]::before {
   background: repeating-linear-gradient(145deg, transparent 0 13px, var(--widget-pattern) 14px 15px, transparent 16px 24px);
 }
-.widget-card:has(.widget-menu) .widget-content :deep([data-widget-block="title"]:first-child) { padding-inline-end: 2rem; }
+.widget-arrange .widget-content :deep([data-widget-block="title"]:first-child),
+.widget-arrange .widget-content > h3,
+.widget-no-title > :first-child { padding-inline-end: calc(2rem * var(--widget-handles, 1)); }
 .widget-content :deep(.widget-muted) { color: var(--widget-muted); }
 .widget-content :deep(.widget-accent) { color: var(--widget-accent); }
 .widget-cover, .widget-control { color: var(--widget-text); background: transparent; }
@@ -222,11 +231,11 @@ function openSource(event: MouseEvent) {
 .widget-control { opacity: 0; pointer-events: none; touch-action: none; }
 .widget-resize { cursor: ew-resize; }
 .widget-resize svg { position: absolute; inset: auto 7px 7px auto; }
-.widget-card[data-editing] .widget-control,
-.widget-card:has(:focus-visible) .widget-control,
-.widget-sizing .widget-control { opacity: 1; pointer-events: auto; }
+.widget-card:is([data-editing], :has(:focus-visible), .widget-sizing) { --widget-handles: 1; }
+.widget-card:is([data-editing], :has(:focus-visible), .widget-sizing) .widget-control { opacity: 1; pointer-events: auto; }
 @media (hover: hover) and (pointer: fine) {
   .widget-arrange .widget-cover { cursor: grab; }
+  .widget-card:hover { --widget-handles: 1; }
   .widget-card:hover .widget-control { opacity: 1; pointer-events: auto; }
   .widget-cover:hover { box-shadow: inset 0 0 0 1px var(--widget-accent); }
 }

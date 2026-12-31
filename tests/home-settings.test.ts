@@ -3,10 +3,10 @@ import { eq, sql } from 'drizzle-orm'
 import { expect, it } from 'vitest'
 import type { ChatScope } from '../shared/chat'
 import { widgetsForHome, type WidgetMeta } from '../shared/widgets'
-import { changesByMessage } from '../server/assistant/feed'
+import { changesByMessage, journalPage } from '../server/assistant/feed'
 import { db } from '../server/db'
 import { chats, journal, messages, sections } from '../server/db/schema'
-import { applyPlan, changeWidgets, describeCatalog, listWidgets, undoGroup, undoMessage } from '../server/engine'
+import { applyPlan, changeWidgets, describeCatalog, listWidgets, readHome, undoGroup, undoMessage } from '../server/engine'
 import { useTestDatabase } from './database'
 
 const pool = useTestDatabase()
@@ -135,17 +135,122 @@ it('ограничивает настройки Главной её чатом �
   expect(titles(widgetsForHome(await readWidgets(sectionId!)))).toEqual(['Читаю', 'Прочитано'])
 })
 
+it('сохраняет ширину отдельно для Главной, проверяет права и версию и отменяет только последнюю настройку', async () => {
+  const [sectionId, other] = await createSections('Афиши', 'Каталоги')
+  const { items } = await createWidgets(sectionId!, 'Заказы', 'Тираж')
+  const main = await chat(null)
+  const local = await chat(sectionId!)
+  // Подставляем тот же ключ журнала, чтобы при повторе проверялась область уже записанной правки.
+  const retry = context(local)
+  const ctx = { ...context(), clientId: `scope:${local.chatId}:${retry.clientId}` }
+  const resize = { op: 'resizeHome', ...target(items[0]!), size: 'wide' }
+  const remove = { op: 'removeHome', ...target(items[0]!) }
+  for (const command of [resize, remove]) {
+    await expect(changeWidgets([command], context(local))).rejects.toMatchObject({ code: 'SCOPE_VIOLATION' })
+    await expect(changeWidgets([{ ...command, sectionId: other }], context(main))).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  }
+  const saved = await changeWidgets([resize], ctx)
+  expect((await changeWidgets([resize], ctx)).groupId).toBe(saved.groupId)
+  await expect(changeWidgets([resize], retry)).rejects.toMatchObject({ code: 'SCOPE_VIOLATION' })
+  await expect(changeWidgets([resize], context())).rejects.toMatchObject({ code: 'CONFLICT' })
+  await expect(changeWidgets([remove], context())).rejects.toMatchObject({ code: 'CONFLICT' })
+  const read = async () => widgetsForHome(await readWidgets(sectionId!))
+  const [wide] = await read()
+  expect(wide).toMatchObject({ style: items[0]!.style, homeSize: 'wide', homePosition: null })
+  const moved = await changeWidgets([{ op: 'moveHome', ...target(wide!), beforeId: null }], context())
+  expect(titles(await read())).toEqual(['Тираж', 'Заказы'])
+  await undoGroup(moved.groupId, context())
+  expect(await read()).toMatchObject([{ title: 'Заказы', homeSize: 'wide', homePosition: null }, { title: 'Тираж' }])
+
+  await changeWidgets([{ op: 'moveHome', ...target((await read())[0]!), beforeId: null }], context())
+  const [first, second] = await read()
+  const resized = await changeWidgets([{ op: 'resizeHome', ...target(second!), size: 'full' }], context(main))
+  expect((await read())[1]).toMatchObject({ homeSize: 'full', homePosition: 2 })
+  await undoGroup(resized.groupId, context())
+  expect(await read()).toMatchObject([first!, { title: 'Заказы', homeSize: 'wide', homePosition: 2 }])
+  await changeWidgets([{ op: 'resize', ...target((await read())[1]!), size: 'medium' }], context(local))
+  expect((await read())[1]).toMatchObject({ style: { size: 'medium' }, homeSize: 'wide', homePosition: 2 })
+})
+
+it('убирает с Главной одной группой с закреплениями и без них, оставляет последнюю карточку в разделе', async () => {
+  const [sectionId] = await createSections('Печать')
+  const { items } = await createWidgets(sectionId!, 'Первый', 'Второй', 'Третий')
+  const read = async () => widgetsForHome(await readWidgets(sectionId!))
+  const local = await chat(sectionId!)
+  for (const pinned of [false, true]) {
+    if (pinned) {
+      await changeWidgets((await readWidgets(sectionId!)).slice(1).map(item => ({ op: 'pin', ...target(item), pinned })), context())
+    }
+    const before = await read()
+    const retry = context(local)
+    const ctx = { ...context(), clientId: `scope:${local.chatId}:${retry.clientId}` }
+    const command = { op: 'removeHome', ...target(before[0]!) }
+    const saved = await changeWidgets([command], ctx)
+    expect((await changeWidgets([command], ctx)).groupId).toBe(saved.groupId)
+    await expect(changeWidgets([command], retry)).rejects.toMatchObject({ code: 'SCOPE_VIOLATION' })
+    const last = await read()
+    expect(last).toMatchObject([{ id: before[1]!.id, pinned: true }])
+    expect(titles(await readWidgets(sectionId!))).toEqual(titles(items))
+    const entry = (await journalPage(pool, {}, 'UTC')).items.find(row => row.manualGroupId === saved.groupId)
+    expect(entry?.text).toBe('Настройка Главной')
+    const summary = (await changesByMessage(pool, [saved.groupId], 'UTC')).get(saved.groupId)
+    expect(summary?.details).toEqual([{ label: `Убрал виджет «${before[0]!.title}» с Главной` }])
+    await expect(changeWidgets([{ op: 'removeHome', ...target(last[0]!) }], context())).rejects.toMatchObject({ code: 'VALIDATION' })
+    await undoGroup(saved.groupId, context())
+    expect((await read()).map(({ id, pinned }) => ({ id, pinned }))).toEqual(before.map(({ id, pinned }) => ({ id, pinned })))
+  }
+})
+
+it('первая ширина на Главной сохраняет предварительный обзор и отменяется до версии 0', async () => {
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Пробный раздел', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Замеры', ref: 't' },
+    { op: 'addField', collectionId: '$t', name: 'Значение', type: 'integer', ref: 'n' },
+    { op: 'createRecord', collectionId: '$t', values: { $n: 17 } },
+  ], context())
+  const read = async () => (await readHome({ pool })).sections.find(row => row.id === refs.s)!.items
+  const draft = await read()
+  expect(draft[0]!.version).toBe(0)
+  const result = await changeWidgets([{ op: 'resizeHome', ...target(draft[0]!), size: 'full' }], context())
+  expect((await read())[0]).toMatchObject({ id: draft[0]!.id, homeSize: 'full', style: draft[0]!.style, version: 2 })
+  const entry = (await journalPage(pool, {}, 'UTC')).items.find(row => row.manualGroupId === result.groupId)
+  expect(entry?.text).toBe('Настройка Главной')
+  const summary = (await changesByMessage(pool, [result.groupId], 'UTC')).get(result.groupId)
+  expect(summary?.details).toMatchObject([{ label: `Ширина «${draft[0]!.title}» на Главной` }])
+  await undoGroup(result.groupId, context())
+  expect(await read()).toEqual(draft)
+})
+
+it('проверяет вместимость ширины Главной при сужении карточки и добавлении блоков в обзоре', async () => {
+  const [sectionId] = await createSections('Макеты')
+  const { items } = await createWidgets(sectionId!, 'За месяц')
+  const addBlocks = (item: WidgetMeta) => ({
+    op: 'edit', ...target(item), style: { size: 'medium' },
+    patches: Array.from({ length: 4 }, (_, i) => ({
+      op: 'insert', parentId: 'root', block: { id: `caption${i}`, kind: 'caption', text: 'Подпись' },
+    })),
+  })
+  const size = (item: WidgetMeta) => ({ op: 'resizeHome', ...target(item), size: 'small' })
+  const saved = await changeWidgets([size(items[0]!)], context())
+  const read = async () => (await readWidgets(sectionId!))[0]!
+  await expect(changeWidgets([addBlocks(await read())], context())).rejects.toMatchObject({ code: 'VALIDATION' })
+  await undoGroup(saved.groupId, context())
+  await changeWidgets([addBlocks(await read())], context())
+  await expect(changeWidgets([size(await read())], context())).rejects.toMatchObject({ code: 'VALIDATION' })
+  expect((await read()).homeSize).toBeNull()
+})
+
 it('отменяет правки со снимками разделов и виджетов без настроек Главной', async () => {
   const [sectionId] = await createSections('Рецепты')
   const { items: [item] } = await createWidgets(sectionId!, 'Хлеб')
   const section = await applyPlan([{ op: 'renameSection', sectionId, name: 'Кулинария' }], context())
   const widget = await changeWidgets([{ op: 'edit', ...target(item!), title: 'Домашний хлеб' }], context())
   for (const [groupId, key] of [[section.groupId, 'hiddenOnHome'], [widget.groupId, 'homePosition']] as const) {
-    await db(pool).update(journal).set({ before: sql`${journal.before} - ${key}::text`, after: sql`${journal.after} - ${key}::text` })
+    await db(pool).update(journal).set({ before: sql`${journal.before} - ${key}::text - 'homeSize'`, after: sql`${journal.after} - ${key}::text - 'homeSize'` })
       .where(eq(journal.groupId, groupId))
     await undoGroup(groupId, context())
   }
   expect((await describeCatalog({ pool })).sections.find(row => row.id === sectionId))
     .toMatchObject({ name: 'Рецепты', hiddenOnHome: false })
-  expect(await readWidgets(sectionId!)).toMatchObject([{ title: 'Хлеб', homePosition: null }])
+  expect(await readWidgets(sectionId!)).toMatchObject([{ title: 'Хлеб', homePosition: null, homeSize: null }])
 })

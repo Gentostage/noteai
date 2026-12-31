@@ -81,7 +81,7 @@
 | `POST /api/notes` | Передайте `clientId` и [запись в памяти](../shared/notes.ts) в `note`. Для новой записи нужны `sectionId` (в профиле null), `title`, `text` и `enabled`. Для изменения нужны `id` и `expectedVersion`, для удаления также `remove:true`. Для автосохранения один `editId` на сессию правки и отдельный `clientId` для каждого запроса. |
 | `POST /api/notes/suggestion` | Передайте `messageId` ответа и `decision` со значением `accept` или `decline`. |
 | `POST /api/widgets/preview` | Одна команда `configure` без `clientId` и массива `commands`. Возвращает пересчитанную карточку без изменений в базе и журнале |
-| `POST /api/widgets` | [Команды настройки обзора](widgets.md) с `clientId` и массивом `commands` |
+| `POST /api/widgets` | [Команды настройки обзора и Главной](widgets.md#настройка) с `clientId` и массивом `commands` |
 | `GET /api/charts` | Список виджетов с одним корневым графиком |
 | `POST /api/charts` | Создание или полная замена `{ clientId, title, type, sectionId, query, chartId?, expectedVersion? }` |
 | `DELETE /api/charts` | Архивация `{ clientId, chartId, expectedVersion? }` |
@@ -97,6 +97,8 @@
 Маршруты `/api/charts` работают с той же записью виджета. График хранит запрос и тип `number`, `line`, `bar` или `table`. Чтобы получить свежие значения, отправьте сохранённый `query` на `/api/query`. На временной оси расстояние между точками и столбцами пропорционально интервалу между датами. Порядок в таблице значений задаёт исходный запрос. Чужие изменения защищены проверкой `expectedVersion`. Архивировать поле, используемое графиком, можно после изменения или удаления графика.
 
 Для [настройки карточки](widgets.md#настройка-показателя) передайте `op: "configure"`, `sectionId`, `widgetId`, `expectedVersion` и только изменённые поля. Поддерживаются `title`, `background`, `fieldId` (или `null` для количества записей), `method` (`last`, `max`, `min`, `avg`, `sum`, `count`), `period` (`month`, `"30"`, `"90"`, `all`), `view` (`number`, `line`, `bar`) и `comparison` (логическое значение). Предпросмотр и запись сверяют версию, включая версию 0 предварительного обзора. Несовпадение даёт `CONFLICT`. Для сохранения поместите команду в `commands` и передайте `clientId` в `POST /api/widgets`.
+
+Для [Главной](widgets.md#главная) в `POST /api/widgets` доступны `moveHome` с `beforeId` (ID следующей карточки того же раздела или `null` для конца), `resizeHome` с `size` (`small`, `medium`, `wide`, `full`) и `removeHome`. Каждой команде нужны `sectionId`, `widgetId` и `expectedVersion`. Последнюю видимую карточку раздела `removeHome` оставляет на месте с ошибкой `VALIDATION`. В ответах `/api/home` и `/api/overview` поля `homePosition` и `homeSize` задают расположение на Главной независимо от `position` и `style.size` в обзоре. При `null` или отсутствии `homeSize` ширина выбирается автоматически.
 
 В `GET /api/overview`, `GET /api/home` и предварительном просмотре `settings.color` разрешает выбор фона. При наличии `settings.number` форма получает таблицу, столбец, способ расчёта, признак доступной даты `dated`, период, вид и состояние сравнения. Для `period: "custom"` приходит подпись `customPeriod`. В ответе `sparkline` содержит точки `{ date, value }` в порядке времени, `comparison` содержит разницу строкой `difference` и подпись `label`, если сравнение возможно. Сохранённые виджеты без новых свойств продолжают читаться.
 

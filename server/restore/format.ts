@@ -7,6 +7,7 @@ import { goalPeriodSchema } from '../../shared/goal-period'
 import { entryAreas } from '../../shared/planner'
 import { reminderSchema } from '../../shared/reminders'
 import { ruleTextSchema } from '../../shared/rules'
+import { widgetSizes } from '../../shared/widgets'
 import { EngineError } from '../engine/errors'
 import { safeName } from '../files'
 
@@ -75,7 +76,7 @@ export const rows = {
   goalTargets: z.strictObject({ goalId: id, from: z.iso.date(), amount: decimalSchema }),
   widgets: z.strictObject({
     id, sectionId: id, title: text, root: object, style: object, bindings: object, pinned: flag,
-    position, homePosition: position.nullable(), version,
+    position, homePosition: position.nullable(), homeSize: z.enum(widgetSizes).nullable().optional(), version,
   }),
   dismissedOverviews: z.strictObject({ sectionId: id }),
   widgetTemplates: z.strictObject({ id, sectionId: id, name, root: object, style: object, version }),

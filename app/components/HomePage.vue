@@ -5,7 +5,7 @@ import type { GoalView } from '#shared/goals'
 import type { HomePage as HomeSnapshot } from '#shared/home'
 import type { EntryResult } from '#shared/planner'
 import type { PlannerUpcomingItem, UpcomingItem } from '#shared/upcoming'
-import type { WidgetSource, WidgetView } from '#shared/widgets'
+import type { WidgetCommand, WidgetSource, WidgetView } from '#shared/widgets'
 import type { useEntryDrafts } from '~/composables/useEntryDrafts'
 
 const props = defineProps<{
@@ -14,6 +14,7 @@ const props = defineProps<{
   desktop: boolean
   error: boolean
   store: ReturnType<typeof useEntryDrafts>
+  save: (command: WidgetCommand, clientId?: string) => Promise<void>
 }>()
 const emit = defineEmits<{
   openSection: [id: string]
@@ -29,6 +30,7 @@ const emit = defineEmits<{
 const api = useNoteApi()
 const { vChatRow, vChatNumber } = useChatHighlights()
 const toast = useToast()
+const editing = ref(false)
 const headingEl = useTemplateRef('headingEl')
 const list = useTemplateRef('list')
 
@@ -226,6 +228,10 @@ const sections = computed(() => {
       <template v-if="snapshot">
         <Teleport to="#page-actions">
           <h1 ref="headingEl" tabindex="-1" class="page-title">{{ heading }}</h1>
+          <UButton
+            v-if="editing" data-testid="overview-edit-done" type="button" color="neutral" variant="soft"
+            class="shrink-0" @click="editing = false"
+          >Готово</UButton>
         </Teleport>
         <QuickNotes
           v-if="snapshot.catalog.planner" :items="snapshot.quickEntries ?? []" :time-zone="timeZone" :store="store"
@@ -293,17 +299,13 @@ const sections = computed(() => {
                 </span>
               </button>
             </h2>
-            <div class="grid min-w-0 gap-3.5" :class="{ 'home-widget-grid': desktop && section.items.length === 1 && section.goals?.length }">
-              <div v-if="section.items.length" class="grid min-w-0 gap-3.5" :class="{ 'home-widget-grid': desktop && section.items.length > 1 }">
-                <WidgetCard
-                  v-for="widget in section.items" :key="widget.id" :widget="widget" :catalog="snapshot.catalog"
-                  :time-zone="timeZone" read-only
-                  @open="source => emit('openSource', source, widget)"
-                  @open-calculation="opener => emit('openCalculation', widget, opener)"
-                />
-              </div>
-              <GoalRows v-if="section.goals?.length" :goals="section.goals" @open="(goal, opener) => emit('openGoal', goal, opener)" />
-            </div>
+            <WidgetGrid
+              home :desktop="desktop" :items="section.items" :goals="section.goals" :catalog="snapshot.catalog"
+              :time-zone="timeZone" :editing="editing" :save="save" @start-editing="editing = true"
+              @open="(source, widget) => emit('openSource', source, widget)"
+              @open-calculation="(widget, opener) => emit('openCalculation', widget, opener)"
+              @open-goal="(goal, opener) => emit('openGoal', goal, opener)"
+            />
           </section>
         </div>
         <p v-else-if="!snapshot.catalog.sections.length && !snapshot.quickEntries?.length && !entries.length" class="mt-4 text-sm text-muted">
@@ -346,7 +348,6 @@ const sections = computed(() => {
   transform: translateY(-50%);
 }
 
-.home-widget-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(242px, 42%)), 1fr)); }
 
 @media (min-width: 821px) {
   .upcoming-fold { --upcoming-date-width: 92px; }

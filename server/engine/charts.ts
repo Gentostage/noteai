@@ -23,7 +23,7 @@ export function chartMeta(widget: Widget): ChartMeta | undefined {
 }
 
 export function asWidget({ type, query, ...meta }: ChartMeta): Widget {
-  return { ...meta, ...builtIn('chart', [], type), bindings: { data: { kind: 'query', query } }, pinned: false, dismissed: false, homePosition: null }
+  return { ...meta, ...builtIn('chart', [], type), bindings: { data: { kind: 'query', query } }, pinned: false, dismissed: false, homePosition: null, homeSize: null }
 }
 
 export async function validateChart(tx: Tx, { sectionId, query }: Pick<ChartMeta, 'sectionId' | 'query'>, timeZone: string, access?: ChatAccess) {
@@ -85,7 +85,9 @@ export async function writeChart(tx: Tx, input: ChartWrite, timeZone: string, ac
     }
     const result = before
       ? await tx.update(widgets).set({ ...row, position, version: before.version + 1,
-          homePosition: before.sectionId === sectionId ? before.homePosition : null }).where(eq(widgets.id, before.id)).returning()
+          homePosition: before.sectionId === sectionId ? before.homePosition : null,
+          homeSize: before.sectionId === sectionId ? before.homeSize : null,
+        }).where(eq(widgets.id, before.id)).returning()
       : await tx.insert(widgets).values({ ...row, style: layout.style, position: position! }).returning()
     after = result[0]
   }

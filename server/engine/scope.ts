@@ -16,6 +16,10 @@ import { table } from './names'
 import { computedQuery, type RowQuery } from './query/computed'
 import { widgetRecordReferences } from './widget-records'
 
+export function isHomeWidgetChange({ kind, after }: Pick<Change, 'kind' | 'after'>) {
+  return kind === 'widget' && ('homeOrder' in after || 'homeResize' in after || 'homeRemoval' in after)
+}
+
 export function scopeViolation(): never {
   throw new EngineError('SCOPE_VIOLATION', 'Объект или действие недоступны в этом чате.')
 }
@@ -362,7 +366,7 @@ export class ChatAccess {
       if (before) this.entryLabel(before.labelSectionId)
       return this.entry(after.id)
     }
-    if ((kind === 'widget' && 'homeOrder' in after) || (kind === 'section' && before && 'position' in before && 'position' in after
+    if (isHomeWidgetChange({ kind, after }) || (kind === 'section' && before && 'position' in before && 'position' in after
       && (before.position !== after.position
         || ('hiddenOnHome' in before && 'hiddenOnHome' in after && before.hiddenOnHome !== after.hiddenOnHome)))) {
       this.homeSettings()
