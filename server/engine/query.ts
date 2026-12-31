@@ -14,6 +14,7 @@ import { atSeriesEnds, refreshBoundary, type QueryCalendar as Calendar } from '.
 import { queryCalendar } from './query/filters'
 import { referenceLabel } from './query/labels'
 import { compileOrder } from './query/order'
+import { partPreviews } from './query/part-previews'
 import { formatValue, isReference, knownFromName, labelName, resultColumns, valueName } from './query/projection'
 import { finishQuery, type ResultRow } from './query/result'
 import { prepareRows, type QueryOptions } from './query/rows'
@@ -155,12 +156,18 @@ export async function runQuery(
   input: unknown,
   { pool, timeZone = 'UTC', now = new Date(), scope }: { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope },
 ): Promise<QueryResult> {
-  const { tableFilter, ...query } = scope
-    ? { ...parse(querySchema, input), tableFilter: undefined }
+  const { tableFilter, includeParts, ...query } = scope
+    ? { ...parse(querySchema, input), tableFilter: undefined, includeParts: undefined }
     : parse(tableQuerySchema, input)
   const calendar = queryCalendar(timeZone, now)
   return withTransaction(pool, async (tx) => {
     const result = await executeQuery(tx, query, calendar, await chatAccess(tx, scope), { tableFilter })
+    if (includeParts) {
+      if (query.groupBy.length || query.aggregates.length || query.ratios.length) {
+        throw new EngineError('VALIDATION', 'Строки внутри записи доступны в запросе записей.')
+      }
+      result.parts = await partPreviews(tx, query.collectionId, result.rows.flatMap(row => typeof row.id === 'string' ? [row.id] : []))
+    }
     return { ...result, ...await refreshBoundary(tx, calendar) }
   }, 'read')
 }

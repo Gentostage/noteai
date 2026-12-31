@@ -5,7 +5,7 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { aggregateNames, fieldTypeNames } from '../../shared/fields'
 import type { FieldValue } from '../../shared/fields'
-import type { ComputedField, Plan } from '../../shared/commands'
+import type { ComputedField, InsideField, Plan } from '../../shared/commands'
 import type { GoalPeriod } from '../../shared/goal-period'
 import type { GoalQuery, GoalView } from '../../shared/goals'
 import type { EventSpec } from '../../shared/events'
@@ -176,6 +176,7 @@ export const fields = app.table('fields', {
   aggregates: aggregate().array().notNull(),
   computed: jsonb().$type<ComputedField>(),
   required: boolean().notNull().default(false),
+  inside: jsonb().$type<InsideField>(),
   targetCollectionId: uuid('target_collection_id').references(() => collections.id),
 }, t => [
   uniqueIndex('active_field_name').on(t.collectionId, sql`lower(${t.name})`).where(sql`not ${t.archived}`),

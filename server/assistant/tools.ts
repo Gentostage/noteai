@@ -30,7 +30,7 @@ type ToolContext = ChangeContext & {
   photos?: ChatPhotos, builtin?: 'notes' | 'planner',
 }
 const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
-  'createGoal', 'setGoalTarget', 'removeGoal'] as const
+  'createGoal', 'setGoalTarget', 'removeGoal', 'setInside'] as const
 const compactValues = z.looseObject({}).optional()
 const cursor = z.int().nonnegative().optional()
 

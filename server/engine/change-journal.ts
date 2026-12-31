@@ -36,6 +36,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
   const refIds = new Set(Object.values(refs))
   let setupRules: ReadonlyMap<string, string> | undefined
   if (access.sectionId === null) {
+    if ('commands' in operation && operation.commands.some(command => command.op === 'setInside')) scopeViolation()
     if ('commands' in operation) setupRules = setupRuleOwners(entries)
     else if ('undo' in operation && undoOf) {
       const original = await tx.select().from(journal).where(eq(journal.groupId, undoOf)).orderBy(journal.position)
@@ -49,6 +50,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
     }
     else if (access.sectionId && (refIds.has(entry.after.id) || entry.kind === 'widget' || 'allocation' in entry.after || entry.after.goalResults
       || 'inferredRoles' in entry.after || 'formulaChange' in entry.after
+      || (entry.kind === 'field' && [entry.before, entry.after].some(snapshot => snapshot && 'inside' in snapshot && snapshot.inside))
       || ('event' in entry.after && entry.after.event?.obligation?.objectFieldId))) {
       await access.changeOwner(entry)
     }

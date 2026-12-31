@@ -147,6 +147,11 @@ function describeStructure(after: Extract<Snapshot, { name: string }>, before: S
     if ('computed' in before && 'computed' in after && Boolean(before.computed) !== Boolean(after.computed)) {
       return [{ label: after.computed ? `Сделал столбец «${after.name}» вычисляемым` : `Вернул ручной ввод в «${after.name}»` }]
     }
+    if ('inside' in after && !isDeepStrictEqual('inside' in before ? before.inside : null, after.inside)) {
+      return [{ label: after.inside
+        ? `Настроил показ строк внутри записи по ссылке «${after.name}»`
+        : `Отключил показ строк внутри записи по ссылке «${after.name}»` }]
+    }
     if ('required' in before && 'required' in after && before.required !== after.required) {
       return [{ label: `Сделал столбец «${after.name}» ${after.required ? 'обязательным' : 'необязательным'}` }]
     }

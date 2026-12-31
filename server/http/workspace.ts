@@ -4,17 +4,18 @@ import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { messageSchema, planSchema } from '../../shared/commands'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
-  applyPlan, changeWidgets, describeCatalog, listCharts, readGoal, readOverview, removeChart, runQuery,
+  applyPlan, changeWidgets, describeCatalog, listCharts, readGoal, readOverview, readRecordParts, removeChart, runQuery,
   saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse } from '../engine/errors'
+import { expectedPartsSchema } from '../engine/record-parts'
 import { search } from '../engine/search'
 import { readSidebar, renameSidebarGroup } from '../engine/sidebar'
 import type { ApiContext, ApiRequest } from './api'
 import { readJson } from './body'
 
 const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
-const plan = mutation.extend({ commands: planSchema })
+const plan = mutation.extend({ commands: planSchema, expectedParts: expectedPartsSchema.optional() })
 const widgets = mutation.extend({ commands: widgetPlanSchema })
 const undo = z.union([
   mutation.extend({ groupId: z.uuid() }),
@@ -52,7 +53,7 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
   async function editData({ event, onCommit }: ApiRequest) {
     const request = parse(plan, await readJson(event))
     await checkQuota(request.commands)
-    return applyPlan(request.commands, context(request, 'Ручная правка', onCommit))
+    return applyPlan(request.commands, { ...context(request, 'Ручная правка', onCommit), expectedParts: request.expectedParts })
   }
 
   async function undoChanges({ event, onCommit }: ApiRequest) {
@@ -81,6 +82,7 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     catalog: () => describeCatalog({ pool }),
     charts: () => listCharts({ pool }),
     query: async (event: H3Event) => runQuery(await readJson(event), { pool, timeZone }),
+    recordParts: async (event: H3Event) => readRecordParts(await readJson(event), { pool, timeZone }),
     search: async (event: H3Event) => search(await readJson(event), { pool, timeZone }),
     goalDetail: async (event: H3Event) => readGoal(await readJson(event), { pool, timeZone }),
     upcoming: async (event: H3Event) => upcoming(await readJson(event), { pool, timeZone }),

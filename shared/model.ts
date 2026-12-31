@@ -1,6 +1,7 @@
 import type { Aggregate, FieldType, FieldValue, Money } from './fields'
-import type { ComputedField } from './commands'
+import type { ComputedField, InsideField } from './commands'
 import type { Query } from './query'
+import type { PartPreview } from './record-parts'
 import type { chartTypes } from './charts'
 import type { EventSpec, TimeBoundary } from './events'
 import type { EntryArea } from './planner'
@@ -18,6 +19,7 @@ export type FieldMeta = NamedEntity & {
   targetCollectionId: string | null
   computed?: ComputedField | null
   required?: boolean
+  inside?: InsideField | null
 }
 type OptionMeta = NamedEntity & { fieldId: string }
 type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCollectionId: string }
@@ -51,6 +53,7 @@ export type QueryResult = TimeBoundary & {
   rows: Record<string, CellValue>[]
   plannedIds?: string[]
   totals?: QueryTotals
+  parts?: PartPreview[]
 }
 export type Session = {
   expiresAt: string | null

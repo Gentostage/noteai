@@ -35,6 +35,11 @@ export type RollupField = z.infer<ReturnType<typeof rollupSchema>> & {
 }
 export type ComputedField = RollupField | FormulaNode
 
+export const insideSchema = (id: z.ZodType<string>) => z.strictObject({
+  groupFieldId: id.optional(), orderFieldId: id.optional(),
+})
+export type InsideField = z.infer<ReturnType<typeof insideSchema>>
+
 export const commandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('createGoal'), ...create, query: goalQuery(id), period: goalPeriodSchema, direction: goalDirection, target: goalTarget }),
   z.strictObject({ op: z.literal('setGoalTarget'), goalId: id, target: goalTarget, expectedVersion }),
@@ -67,6 +72,10 @@ export const commandSchema = z.discriminatedUnion('op', [
     'Для замены задайте fieldId. Для создания нужны collectionId и name.'),
   z.strictObject({ op: z.literal('renameField'), fieldId: id, name }),
   z.strictObject({ op: z.literal('setFieldRequired'), fieldId: id, required: z.boolean(), expectedVersion }),
+  z.strictObject({ op: z.literal('setInside'), fieldId: id, expectedVersion, inside: insideSchema(id).nullable() })
+    .refine(c => c.expectedVersion !== undefined || c.fieldId.startsWith('$'), {
+      path: ['expectedVersion'], message: 'Укажите версию существующего столбца.',
+    }),
   z.strictObject({ op: z.literal('archiveField'), fieldId: id }),
   z.strictObject({ op: z.literal('addOption'), fieldId: id, ...create }),
   z.strictObject({ op: z.literal('renameOption'), optionId: id, name }),

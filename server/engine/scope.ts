@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { ChatScope } from '../../shared/chat'
 import type { EntryArea } from '../../shared/planner'
-import type { Command, ComputedField } from '../../shared/commands'
+import type { Command, ComputedField, InsideField } from '../../shared/commands'
 import { formulaFields } from '../../shared/formula'
 import type { QueryField } from '../../shared/query'
 import { widgetInputs, type WidgetMeta } from '../../shared/widgets'
@@ -294,6 +294,16 @@ export class ChatAccess {
     }
   }
 
+  async inside(field: Pick<typeof fields.$inferSelect, 'targetCollectionId'>, inside: InsideField | null) {
+    if (!this.sectionId) return
+    if (field.targetCollectionId) await this.collection(field.targetCollectionId, 'targetCollectionId')
+    if (inside?.groupFieldId) {
+      const group = await this.field(inside.groupFieldId, 'groupFieldId')
+      if (group?.targetCollectionId) await this.collection(group.targetCollectionId, 'groupFieldId')
+    }
+    if (inside?.orderFieldId) await this.field(inside.orderFieldId, 'orderFieldId')
+  }
+
   async entity(kind: CatalogKind, id: string) {
     if (this.sectionId === null) return
     switch (kind) {
@@ -387,6 +397,11 @@ export class ChatAccess {
       return this.rule(rule.sectionId)
     }
     await this.entity(kind, after.id)
+    if (kind === 'field') {
+      for (const snapshot of [before, after]) {
+        if (snapshot && 'inside' in snapshot && snapshot.inside) await this.inside(snapshot, snapshot.inside)
+      }
+    }
   }
 
   async value(field: typeof fields.$inferSelect, value: unknown, argument = 'values') {

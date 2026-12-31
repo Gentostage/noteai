@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Command, RollupField } from '../../shared/commands'
 import type { Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
@@ -244,6 +245,19 @@ const registry: Registry = {
     if (field.required === cmd.required) return []
     return changeCatalog(tx, 'field', field.id, { required: cmd.required })
   },
+  async setInside({ tx, resolve, access }, cmd) {
+    const field = await getField(tx, resolve(cmd.fieldId))
+    const inside = cmd.inside && {
+      ...(cmd.inside.groupFieldId && { groupFieldId: resolve(cmd.inside.groupFieldId) }),
+      ...(cmd.inside.orderFieldId && { orderFieldId: resolve(cmd.inside.orderFieldId) }),
+    }
+    if (field.inside) await access?.inside(field, field.inside)
+    await access?.inside(field, inside)
+    checkVersion(field, cmd.expectedVersion ?? 1)
+    if (field.type !== 'link') throw new EngineError('VALIDATION', 'Выберите столбец-ссылку на запись.')
+    if (isDeepStrictEqual(field.inside, inside)) return []
+    return changeCatalog(tx, 'field', field.id, { inside })
+  },
   archiveField: ({ tx, resolve, access }, cmd) =>
     changeCatalog(tx, 'field', resolve(cmd.fieldId), { archived: true }, undefined, access),
 
@@ -338,6 +352,10 @@ async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: C
       if (cmd.fieldId) await access.field(resolve(cmd.fieldId))
       if (cmd.collectionId) await access.collection(resolve(cmd.collectionId))
       if (cmd.seedMarkers) await access.dataCommand(cmd, resolve)
+      break
+    case 'setInside':
+      if (access.sectionId === null) scopeViolation()
+      await access.entity('field', resolve(cmd.fieldId))
       break
     case 'renameField':
     case 'setFieldRequired':

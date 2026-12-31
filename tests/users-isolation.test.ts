@@ -25,7 +25,7 @@ const endpoints = [
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
-  'POST /widgets', 'POST /goals/detail', 'POST /query', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
+  'POST /widgets', 'POST /goals/detail', 'POST /query', 'POST /record-parts', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
   'POST /planner/entries', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
 ]
 
@@ -188,6 +188,8 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           { op: 'updateRecord', collectionId: c, recordId: r, expectedVersion: 1, values: { [f]: 'Подмена' } },
         ] })
         await reject('POST /query', query)
+        await reject('POST /record-parts', { collectionId: c, recordId: r })
+        expect(await ok(b, 'POST /record-parts', { collectionId: c, recordId: r })).toMatchObject({ rows: [], total: 0 })
         await reject('POST /goals/detail', { goalId: goal })
         await reject('POST /charts', { ...spec, chartId: chart, expectedVersion: 1, clientId: clientId() })
         await reject('DELETE /charts', { chartId: chart, expectedVersion: 1, clientId: clientId() })

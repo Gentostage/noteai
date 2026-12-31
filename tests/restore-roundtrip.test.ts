@@ -4,11 +4,12 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Pool } from 'pg'
 import { expect, it, vi } from 'vitest'
+import type { InsideField } from '../shared/commands'
 import { formulaNow, formulaRows, setupFormulas } from '../scripts/eval/formulas'
 import { createChat } from '../server/assistant/chat'
 import { db } from '../server/db'
 import { chats, messages } from '../server/db/schema'
-import { applyPlan, changeEntries, changeNote, changeWidgets, readNotebookPage, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
+import { applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, readNotebookPage, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
 import { png } from './image-fixtures'
@@ -57,6 +58,48 @@ it('восстанавливает заметки и чат без новых п
     expect(restored.data.entries[0]).toMatchObject({ ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt })
     expect(restored.data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], []])
   }
+}))
+
+it('переносит назначение строк в пустую базу и отклоняет несовместимые настройки', () => withTemporaryDatabase(async (pool) => {
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Пробный', ref: 'section' },
+    { op: 'createCollection', sectionId: '$section', name: 'Листы', ref: 'parent' },
+    { op: 'createCollection', sectionId: '$section', name: 'Ячейки', ref: 'child' },
+    { op: 'addField', collectionId: '$child', type: 'link', targetCollectionId: '$parent', name: 'Лист', ref: 'link' },
+    { op: 'addField', collectionId: '$child', type: 'link', targetCollectionId: '$parent', name: 'Соседний лист', ref: 'otherLink' },
+    { op: 'addField', collectionId: '$child', type: 'choice', name: 'Оттенок', ref: 'group' },
+    { op: 'addField', collectionId: '$child', type: 'integer', name: 'Позиция', ref: 'order' },
+    { op: 'addField', collectionId: '$parent', type: 'choice', name: 'Разметка', ref: 'otherGroup' },
+    { op: 'setInside', fieldId: '$link', inside: { groupFieldId: '$group', orderFieldId: '$order' } },
+  ], context(pool))
+  const { data, bytes, parts } = await capture(pool)
+  const find = (manifest: { fields: { id: string, inside?: InsideField | null }[] }, id: string) =>
+    manifest.fields.find(field => field.id === id)!
+  const inside = { groupFieldId: refs.group, orderFieldId: refs.order }
+  expect(find(data, refs.link!).inside).toEqual(inside)
+  expect(find(data, refs.otherLink!).inside).toBeNull()
+
+  await withTemporaryDatabase(async (target) => {
+    await replace(target, bytes)
+    expect((await describeCatalog({ pool: target })).fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: refs.link, inside }),
+      expect.objectContaining({ id: refs.otherLink, inside: null }),
+    ]))
+    const invalid = [
+      { id: refs.link!, inside: { groupFieldId: '$group' }, message: 'fields' },
+      { id: refs.link!, inside: { groupFieldId: refs.otherGroup }, message: 'Для группы' },
+      { id: refs.link!, inside: { orderFieldId: refs.group }, message: 'Для порядка' },
+      { id: refs.otherLink!, inside: {}, message: 'уже показываются' },
+    ]
+    for (const { id, inside, message } of invalid) {
+      const archive = structuredClone(data)
+      find(archive, id).inside = inside
+      await expect(replace(target, await pack(archive, parts))).rejects.toMatchObject({
+        code: 'VALIDATION', message: expect.stringContaining(message),
+      })
+    }
+    expect((await capture(target)).data).toEqual({ ...data, exportedAt: expect.any(String) })
+  })
 }))
 
 it('сохраняет обратную ссылку, свод с отметкой, предыдущие расчёты и расчёт частей от формулы', () =>

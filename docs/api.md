@@ -45,13 +45,14 @@
 | `POST /api/messages` | Принимает `{ clientId, text, sectionId, chatId, fileIds?, voiceDraftId? }`, возвращает сообщение с `chatId`. Для фото укажите до пяти ID из `/api/files` в порядке показа, подпись необязательна. Для диктовки укажите UUID черновика. Главная использует `sectionId: null`, новый чат создаётся при `chatId: null`. Пока идёт обработка, статус HTTP 202 |
 | `POST /api/proposals/confirm` | Принимает только `{ proposalId }`. Ответ `{ ok: true }` подтверждает приём запроса. Результат каждой части смотрите в ленте |
 | `GET /api/messages` | Переписка по `chatId` или последний чат Главной. Возвращает `{ chat, items, nextBefore }`. Параметр `limit` задаёт от 1 до 50 ходов, по умолчанию 20. Для предыдущей страницы передайте `before=nextBefore` |
-| `GET /api/journal` | Завершённые ходы от новых к старым, итоги по дням и за текущий месяц в `{ items, nextBefore, days, month }`. Параметры `limit` и `before` те же |
+| `GET /api/journal` | Завершённые ходы и ручные правки от новых к старым, итоги по дням и за текущий месяц в `{ items, nextBefore, days, month }`. Параметры `limit` и `before` те же |
 | `GET /api/events` | Поток событий SSE |
 | `GET /api/catalog` | Согласованный каталог с версией схемы |
 | `POST /api/search` | [Общий поиск](plans/search.md) в базе текущего аккаунта. В теле `{ query, group?, offset?, limit? }`. Операция только читает данные |
-| `POST /api/query` | [Спецификация запроса](queries.md) прямо в теле. Для [поиска и итогов таблицы](queries.md#отбор-и-итог-таблицы) передайте `tableFilter` |
+| `POST /api/query` | [Спецификация запроса](queries.md) прямо в теле. Для [поиска и итогов таблицы](queries.md#отбор-и-итог-таблицы) передайте `tableFilter`. Флаг `includeParts` добавляет к странице записей подписи групп или число строк в `parts` |
+| `POST /api/record-parts` | [Строки внутри записи](architecture.md#строки-внутри-записи). В теле `{ collectionId, recordId, offset? }`. Приходят до 200 строк с версиями, сведения о группах, общее число строк `total` и версия всего состава `revision` |
 | `POST /api/upcoming` | [Ближайшие события и открытые обязательства](queries.md#ближайшие-события) по всем разделам или одному, с общим лимитом |
-| `POST /api/plan` | Ручной план `{ clientId, commands, expectedSchemaVersion?, source? }` |
+| `POST /api/plan` | Ручной план `{ clientId, commands, expectedSchemaVersion?, expectedParts?, source? }` |
 | `POST /api/undo` | Передайте `clientId` и один из `messageId` или `groupId`. Без обоих отменяется последнее сообщение с действующими изменениями |
 | `GET /api/sidebar` | Названия и версии групп `tables` и `notes` |
 | `PATCH /api/sidebar` | Переименование группы. Передайте `id`, `name` (от 1 до 80 символов), `expectedVersion` и `clientId`. Конфликт возвращает 409 |
@@ -97,6 +98,16 @@
 `POST /api/widgets` в командах `create` и `edit` принимает [расчёт в виджете](widgets.md#расчёт-в-виджете) в виде `{ kind: "formula", inputs, formula }`. В ответах `/api/overview` и `/api/home` число находится в `data[слот]`. Расшифровка `calculations[слот]` содержит `total`, строки `rows` и для сложных выражений текст `expression`. В строке приходят имя входа `input`, подпись `label`, при наличии столбец `field` и знак `sign`, значение `cell` и условия отбора записей `source`. У постоянного значения нет `input` и `source`.
 
 Для чтения чисел из чата есть `describeWidgets({ values: true, sectionId })`. В чате раздела можно опустить `sectionId`. Ответ содержит числовые слоты `values` с типом и единицей, а также ошибки `errors`. Без `values: true` инструмент возвращает прежнее описание виджетов и справку.
+
+### Строки внутри записи
+
+В `GET /api/catalog` у столбца-ссылки `inside: null` означает обычную ссылку. Команда `{ op: 'setInside', fieldId, expectedVersion, inside: { groupFieldId?, orderFieldId? } }` включает или заменяет настройку. Для выключения передайте `inside: null`. Указывайте версию столбца ссылки. При создании столбцов в том же плане допустимы локальные ссылки `$ref`.
+
+Для правки существующей записи со строками передайте в `POST /api/plan` поле `expectedParts: { collectionId, recordId, expectedVersion, revision }`. В нём укажите версию основной записи и `revision` из `POST /api/record-parts`. Изменение состава или версий строк с момента чтения даёт `409 CONFLICT`. Для каждой правки или удаления строки нужна и её собственная `expectedVersion`. При создании задайте основной записи `ref` и используйте его в значении ссылки у новых строк.
+
+Если обязательное поле не заполнено, в `error.details` для строки указываются `fieldId` и индекс команды `index` с нуля. Ручная правка записи и строк появляется в `GET /api/journal` одной группой. Для её отмены передайте `manualGroupId` как `groupId` в `POST /api/undo`.
+
+Чтобы удалить запись со всеми строками, передайте `expectedParts` и единственную команду `deleteRecord` этой записи с её версией. Удаление охватывает все страницы за одну транзакцию. Без `expectedParts` команда удаляет только указанную запись. Посторонние ссылки по-прежнему дают `DEPENDENCY`.
 
 ## Области и контекст
 

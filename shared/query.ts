@@ -122,6 +122,7 @@ const tableFilterSchema = z.strictObject({
 
 export const tableQuerySchema = querySchema.extend({
   tableFilter: tableFilterSchema.optional(),
+  includeParts: z.boolean().optional(),
   excludeMarkers: z.boolean().optional(),
 })
 

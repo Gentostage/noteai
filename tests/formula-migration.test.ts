@@ -155,7 +155,7 @@ it('переносит арифметику, сохраняет результа
     // Современный движок и отмена работают на полностью обновлённой базе.
     for (const migration of migrations.slice(formulaMigrationIndex + 1)) await pool.query(migration.sql.join('\n'))
     expect(await database.select().from(fields).orderBy(fields.position))
-      .toEqual(originalFields.map(row => ({ ...row, computed: migrated[row.id] ?? row.computed, required: false })))
+      .toEqual(originalFields.map(row => ({ ...row, computed: migrated[row.id] ?? row.computed, required: false, inside: null })))
     const { rows } = await runQuery({ collectionId,
       select: Object.entries(selection).map(([key, fieldId]) => ({ key, field: { fieldId } })),
     }, { pool })

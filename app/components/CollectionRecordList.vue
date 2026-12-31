@@ -9,22 +9,29 @@ import { eventRecordPreview, hasRecordValue, mobilePreviewFields, mobileRecordPr
 type Sort = Query['orderBy'][number]
 const props = defineProps<{
   collection: CollectionMeta
-  page: Pick<ReturnType<typeof useCollectionRows>, 'rows' | 'plannedIds' | 'defaultDateFieldId' | 'sort'>
+  page: Pick<ReturnType<typeof useCollectionRows>, 'rows' | 'plannedIds' | 'defaultDateFieldId' | 'sort' | 'partFields'>
   preview: ReturnType<typeof useRecordPreview>
   tableLayout?: { width: number, measure?: (value: string) => number }
 }>()
 
 const emit = defineEmits<{ open: [event: Event, row: RecordRow], sort: [key: string, direction: Sort['direction']] }>()
-const { rows, plannedIds, defaultDateFieldId, sort } = props.page
+const { rows, plannedIds, defaultDateFieldId, sort, partFields } = props.page
+const isPart = (field: FieldMeta) => partFields.value.some(part => part.id === field.id)
 const { usefulFields, computedFields, directions, display } = props.preview
 const { vChatRow, vChatNumber } = useChatHighlights()
 const event = computed(() => props.collection.event)
 const tableFieldLimit = 5
 const visibleTableFields = computed(() => tablePreviewFields(usefulFields.value,
-  tableFieldLimit - computedFields.value.length, { ...event.value, dateFieldId: defaultDateFieldId.value }, directions.value.size > 0))
+  tableFieldLimit - computedFields.value.length - partFields.value.length, { ...event.value, dateFieldId: defaultDateFieldId.value }, directions.value.size > 0))
 const tableFields = computed(() => {
   const stored = visibleTableFields.value
   const fields = [...stored, ...computedFields.value]
+  if (partFields.value.length) {
+    const first = stored[0]
+    const beforeText = !first || (first.type === 'text' && first.id !== props.collection.titleFieldId)
+    fields.splice(beforeText ? 0 : 1, 0, ...partFields.value)
+    fields.splice(tableFieldLimit)
+  }
   const columns = fields.map(field => ({ field, width: minimumColumnWidth(field, field === stored[0]) }))
   return fitCollectionColumns(columns, props.tableLayout?.width ?? Infinity, event.value)
 })
@@ -35,14 +42,15 @@ const cards = computed(() => {
     const text = directions.value.get(row.id) ?? labelById?.get(row.id)?.text
     const { title, facts } = event.value ? eventRecordPreview(row, mobileFields, event.value, !!text)
       : mobileRecordPreview(row, mobileFields, props.collection.titleFieldId)
-    const formattedFacts = facts.map(field => ({
+    const parts = partFields.value.flatMap(field => row[field.id] ? [String(row[field.id])] : []).join(' · ')
+    const formattedFacts = facts.filter(field => !parts || field.type !== 'text').map(field => ({
       id: field.id, value: display(row, field), type: field.type, planned: isPlannedDate(row, field.id),
     }))
     const wideNumber = !event.value ? formattedFacts.find(fact =>
       (fact.type === 'money' || fact.type === 'decimal' || fact.type === 'integer') && fact.value.length >= 20)
       : undefined
     return {
-      row,
+      row, parts,
       title: text ?? (title ? display(row, title) : 'Запись'),
       titlePlanned: title && isPlannedDate(row, title.id),
       number: wideNumber?.value,
@@ -53,13 +61,14 @@ const cards = computed(() => {
     }
   })
 })
+const openerField = computed(() => tableFields.value.find(field => !field.computed && !isPart(field)))
 const tableSorting = computed(() => [{ id: sort.value.key, desc: sort.value.direction === 'desc' }])
 const columns = computed<TableColumn<RecordRow>[]>(() => [
-  ...(tableFields.value.some(field => !field.computed) ? [] : [{ id: 'record', header: 'Запись' }]),
+  ...(openerField.value ? [] : [{ id: 'record', header: 'Запись' }]),
   ...tableFields.value.map(field => ({
     id: field.id,
     header: field.name,
-    enableSorting: !field.computed,
+    enableSorting: !field.computed && !isPart(field),
     accessorFn: (row: RecordRow) => row[field.id],
     meta: { class: { td: isNumericField(field) ? 'max-w-none text-end tabular-nums' : isDateField(field) ? 'max-w-none' : undefined } },
   })),
@@ -121,7 +130,10 @@ function toggleSort(key: string) {
     @select="(event, row) => emit('open', event, row.original)"
   >
     <template v-for="field in tableFields" :key="field.id" #[`${field.id}-header`]>
-      <span v-if="field.computed" class="flex min-h-11 items-center justify-end px-2 text-end font-semibold wrap-anywhere whitespace-normal">
+      <span
+        v-if="field.computed || isPart(field)" class="flex min-h-11 items-center px-2 font-semibold wrap-anywhere whitespace-normal"
+        :class="field.computed ? 'justify-end text-end' : 'text-start'"
+      >
         <InlineText :text="field.name" />
       </span>
       <UButton
@@ -136,9 +148,9 @@ function toggleSort(key: string) {
         <InlineText :text="field.name" class="line-clamp-2 min-w-0 max-w-48 wrap-anywhere" />
       </UButton>
     </template>
-    <template v-for="(field, index) in tableFields" :key="field.id" #[`${field.id}-cell`]="{ row }">
+    <template v-for="field in tableFields" :key="field.id" #[`${field.id}-cell`]="{ row }">
       <UButton
-        v-if="index === 0 && !field.computed"
+        v-if="field === openerField"
         v-chat-row:tr="row.original"
         data-testid="record-actions"
         aria-label="Изменить запись"
@@ -178,10 +190,10 @@ function toggleSort(key: string) {
 
   <div v-else class="divide-y divide-default">
     <UButton
-      v-for="{ row, title, titlePlanned, number, facts, computedFacts } in cards" :key="row.id"
+      v-for="{ row, title, titlePlanned, number, facts, computedFacts, parts } in cards" :key="row.id"
       v-chat-row="row"
       data-testid="record" aria-label="Изменить запись"
-      :aria-description="[titlePlanned ? `${title} · План` : title, number, ...facts.map(fact => fact.planned ? `${fact.value} · План` : fact.value), ...computedFacts.map(fact => `${fact.name}: ${fact.value}`)].filter(Boolean).join(', ')"
+      :aria-description="[titlePlanned ? `${title} · План` : title, parts, number, ...facts.map(fact => fact.planned ? `${fact.value} · План` : fact.value), ...computedFacts.map(fact => `${fact.name}: ${fact.value}`)].filter(Boolean).join(', ')"
       color="neutral" variant="ghost"
       class="flex min-h-11 w-full flex-col items-stretch justify-center gap-1 rounded-none px-2 py-2 text-start font-normal text-default whitespace-nowrap"
       @click="emit('open', $event, row)"
@@ -212,6 +224,7 @@ function toggleSort(key: string) {
           </span>
         </span>
       </span>
+      <span v-if="parts" class="line-clamp-2 text-muted wrap-anywhere whitespace-normal">{{ parts }}</span>
       <span v-if="number && facts.length" class="flex flex-wrap justify-end gap-x-3 text-end text-muted">
         <span v-for="fact in facts" :key="fact.id" class="inline-flex min-w-0 items-center gap-1">
           <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" />

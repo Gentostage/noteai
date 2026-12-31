@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { decimalSchema, moneySchema, type FieldValue } from '../../shared/fields'
 import type { CellValue, FieldMeta, RecordRow } from '../../shared/model'
 
-type FieldInput = { value: string, currency: string }
+type FieldInput = { value: string, currency: string, label?: string }
 type RecordDraft = Record<string, FieldInput>
 
 export function temporalInputValue(value: string, withTime: boolean): DateValue | null {
@@ -45,11 +45,36 @@ export function recordDraft(fields: FieldMeta[], row: RecordRow | undefined, tim
   }))
 }
 
+export function recordEdit(fields: FieldMeta[], row: RecordRow | undefined, timeZone: string, currency: string) {
+  return {
+    initial: recordDraft(fields, row, timeZone, currency),
+    draft: recordDraft(fields, row, timeZone, currency),
+    incompleteDates: new Set<string>(),
+  }
+}
+
+export type RecordEdit = ReturnType<typeof recordEdit>
+
+export function recordChanged(edit: RecordEdit) {
+  return edit.incompleteDates.size > 0 || Object.entries(edit.draft).some(([id, input]) => {
+    const initial = edit.initial[id]!
+    return input.value !== initial.value || !!input.value && input.currency !== initial.currency
+  })
+}
+
+export function recordChanges(fields: FieldMeta[], edit: RecordEdit, timeZone: string) {
+  const result = parseRecordDraft(fields, edit.draft, edit.initial, timeZone)
+  for (const name of edit.incompleteDates) {
+    result.errors.push({ name, message: 'Заполните дату полностью или очистите её через календарь.' })
+  }
+  return result
+}
+
 const integer = z.string().regex(/^-?\d+$/).transform(Number).pipe(z.int32())
 const date = z.iso.date()
 const id = z.uuid()
 
-function parseValue(field: FieldMeta, input: FieldInput, timeZone: string): FieldValue {
+export function parseValue(field: FieldMeta, input: FieldInput, timeZone: string): FieldValue {
   const value = field.type === 'text' ? input.value : input.value.trim()
   if (!value) return null
   switch (field.type) {

@@ -6,7 +6,7 @@ import type { CellValue } from '../../shared/model'
 import { querySchema } from '../../shared/query'
 import type { Tx } from '../db'
 import { fields, type Change, type Field } from '../db/schema'
-import { checkVersion, dependency, getCollection, getField } from './catalog'
+import { checkInsideDependency, checkVersion, dependency, getCollection, getField } from './catalog'
 import { EngineError } from './errors'
 import { column, currencyColumn, table } from './names'
 import { executeQuery, validateComputedField } from './query'
@@ -80,6 +80,10 @@ export async function verifyValues(tx: Tx, field: Field, originals: Original[], 
 }
 
 export async function setCalculation(tx: Tx, before: Field, computed: Field['computed'], aggregates: Field['aggregates']): Promise<Change> {
+  if (computed && !before.computed) {
+    if (before.inside) dependency('Сначала снимите настройку строк внутри записи с этого столбца.', before.id)
+    await checkInsideDependency(tx, before)
+  }
   const [after] = await tx.update(fields).set({ computed, aggregates, version: before.version + 1 })
     .where(eq(fields.id, before.id)).returning()
   return { kind: 'field', parentId: null, before, after: after! }

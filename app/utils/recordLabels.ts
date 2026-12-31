@@ -1,8 +1,8 @@
 import { formatCell } from '#shared/format'
-import type { CellValue, FieldMeta } from '#shared/model'
+import type { FieldMeta } from '#shared/model'
 
 export function formatRecordReference(
-  reference: Extract<CellValue, { id: string }>, title: FieldMeta | undefined, timeZone: string,
+  reference: { label: string }, title: FieldMeta | undefined, timeZone: string,
 ): string {
   const { label } = reference
   if (!label || label === 'Без названия') return 'Без названия'

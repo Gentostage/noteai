@@ -1,3 +1,7 @@
+export const workspaceViewport: InjectionKey<{
+  wide: Ref<boolean>, size: Ref<{ height: string, top: string } | undefined>,
+}> = Symbol('workspaceViewport')
+
 export function useWorkspaceViewport(pages: Pick<ReturnType<typeof usePlannerPages>, 'overlay' | 'back'>) {
   const { overlay } = pages
   const desktop = window.matchMedia('(min-width: 821px)')
@@ -69,5 +73,6 @@ export function useWorkspaceViewport(pages: Pick<ReturnType<typeof usePlannerPag
     listeners.abort()
   })
 
+  provide(workspaceViewport, { wide, size })
   return { wide, reducedMotion, size, keyboardOpen }
 }

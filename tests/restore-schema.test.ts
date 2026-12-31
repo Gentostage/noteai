@@ -61,7 +61,7 @@ it('для каждой таблицы и каждого столбца живо
     expect(Object.fromEntries(columns.map(row => [row.name, row.names.sort()]))).toEqual(expected)
   }))
 
-it('обновление с 0024 не делает существующие столбцы обязательными и не меняет их версии', async () => {
+it('обновление с 0024 сохраняет версии столбцов и оставляет новые настройки выключенными', async () => {
   const instance = temporaryDatabase()
   const { pool } = instance
   try {
@@ -73,8 +73,8 @@ it('обновление с 0024 не делает существующие ст
       insert into app.fields (collection_id, name, type, aggregates, version)
       select id, 'Тираж', 'integer', '{}', 7 from t`)
     for (const migration of migrations.slice(25)) await pool.query(migration.sql.join('\n'))
-    expect((await pool.query('select name,version,required from app.fields')).rows)
-      .toEqual([{ name: 'Тираж', version: 7, required: false }])
+    expect((await pool.query('select name,version,required,inside from app.fields')).rows)
+      .toEqual([{ name: 'Тираж', version: 7, required: false, inside: null }])
   }
   finally { await instance.close() }
 })

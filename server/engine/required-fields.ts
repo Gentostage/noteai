@@ -10,6 +10,7 @@ const spaces = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u200
 
 export async function validateRequiredFields(
   tx: Tx, collection: typeof collections.$inferSelect, columns: Field[], recordIds?: Set<string>,
+  recordSteps?: ReadonlyMap<string, number>,
 ) {
   const required = columns.filter(field => field.required)
   if (!required.length) return
@@ -22,7 +23,11 @@ export async function validateRequiredFields(
     }
     const value = column(field.id)
     const blank = field.type === 'text' ? sql`or btrim(${value}, ${spaces}) = ''` : sql``
-    return sql`count(*) filter (where ${value} is null ${blank}) as ${sql.identifier(field.id)}`
+    const empty = sql`filter (where ${value} is null ${blank})`
+    const count = sql`count(*) ${empty} as ${sql.identifier(field.id)}`
+    // При создании нескольких строк у клиента ещё нет их ID. Нужен номер команды с ошибкой.
+    if (!recordIds || !recordSteps?.size) return count
+    return sql`${count}, min(id::text) ${empty} as ${sql.identifier('missing_' + field.id)}`
   })
   if (recordIds?.size === 0) return
   const scope = recordIds ? sql`and id = any(${sql.param([...recordIds])}::uuid[])` : sql``
@@ -31,15 +36,17 @@ export async function validateRequiredFields(
   for (const field of required) {
     const emptyCount = Number(rows[0]![field.id])
     if (!emptyCount) continue
+    const missing = rows[0]!['missing_' + field.id]
+    const index = missing && recordSteps?.get(missing)
     const count = recordIds ? '' : ` Пустых строк — ${emptyCount}.`
     throw new EngineError('VALIDATION', `В таблице «${collection.name}» заполните обязательный столбец «${field.name}».${count}`,
-      { collectionId: collection.id, fieldId: field.id, emptyCount })
+      { collectionId: collection.id, fieldId: field.id, emptyCount, ...(index !== undefined && { index }) })
   }
 }
 
 // Смотрим на состояние после всех команд и автоматических правок. При включении
 // или возврате из архива проверяем также строки, которые сам план не менял.
-export async function finishRequiredFields(tx: Tx, changes: Change[]) {
+export async function finishRequiredFields(tx: Tx, changes: Change[], recordSteps?: ReadonlyMap<string, number>) {
   const touched = new Map<string, Set<string>>()
   const full = new Set<string>()
   for (const { kind, parentId, before, after } of changes) {
@@ -58,6 +65,6 @@ export async function finishRequiredFields(tx: Tx, changes: Change[]) {
       or(eq(fields.required, true), isNotNull(fields.computed))))
     .orderBy(fields.position)
   for (const [id, group] of Map.groupBy(definitions, row => row.field.collectionId)) {
-    await validateRequiredFields(tx, group[0]!.collection, group.map(row => row.field), full.has(id) ? undefined : touched.get(id))
+    await validateRequiredFields(tx, group[0]!.collection, group.map(row => row.field), full.has(id) ? undefined : touched.get(id), recordSteps)
   }
 }

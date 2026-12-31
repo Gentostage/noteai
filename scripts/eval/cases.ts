@@ -19,6 +19,7 @@ import { missingDateScenario } from './missing-date'
 import { notebookScenario } from './notebook'
 import { notesScenario } from './notes'
 import { plannerScenarios } from './planner'
+import { recordPartsScenario } from './record-parts'
 import { rulesScenarios } from './rules'
 import { evaluationScenarios } from './scenarios'
 import { scopeRetryScenario } from './scope-retry'
@@ -28,7 +29,7 @@ import { widgetScenarios } from './widgets'
 
 const cases = [
   ...eventScenarios, existingEventScenario, eventDialogue, followupScenario, missingDateScenario, ...homeScenarios, ...rulesScenarios, upcomingScenario, notesScenario,
-  ...plannerScenarios, notebookScenario, chatTargetScenario, ...formulaScenarios, ...deadlineScenarios, deadlineTransferScenario, goalScenario,
+  ...plannerScenarios, notebookScenario, chatTargetScenario, ...formulaScenarios, recordPartsScenario, ...deadlineScenarios, deadlineTransferScenario, goalScenario,
   ...evaluationScenarios, ...dialogueScenarios, catScenario, cashScenario,
   ...computedScenarios, ...chatScenarios, chatExpenseScenario, ...widgetScenarios, widgetExpenseScenario, loanScenario, scopeRetryScenario,
 ]

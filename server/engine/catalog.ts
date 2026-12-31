@@ -4,13 +4,14 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import type { EventSpec } from '../../shared/events'
-import type { ComputedField } from '../../shared/commands'
+import type { ComputedField, InsideField } from '../../shared/commands'
 import { withTransaction, type Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
 import type { CatalogObject, Change, Field, Relation } from '../db/schema'
 import { checkQueryDependencies } from './query-dependencies'
 import { EngineError, parse } from './errors'
 import { checkEventField, checkEventRemoval, validateEventSpec } from './event-config'
+import { validateInside } from './inside'
 import { column, relationTable, table } from './names'
 import { chatAccess, isScopeViolation, type ChatAccess } from './scope'
 
@@ -95,6 +96,14 @@ export function dependency(reason: string, id: string): never {
   throw new EngineError('DEPENDENCY', reason, { id })
 }
 
+export async function checkInsideDependency(tx: Tx, field: Field) {
+  const [link] = await tx.select({ id: fields.id, name: fields.name }).from(fields)
+    .where(and(eq(fields.collectionId, field.collectionId), eq(fields.archived, false),
+      or(sql`${fields.inside}->>'groupFieldId' = ${field.id}`, sql`${fields.inside}->>'orderFieldId' = ${field.id}`)))
+    .limit(1)
+  if (link) dependency(`«${field.name}» используется для строк внутри записи. Сначала снимите его назначение в столбце «${link.name}».`, link.id)
+}
+
 export async function inUse(tx: Tx, target: SQL, condition: SQL = sql`true`) {
   const result = await tx.execute(sql`select 1 from ${target} where not deleted and (${condition}) limit 1`)
   return result.rows.length > 0
@@ -136,6 +145,7 @@ async function checkFieldArchive(tx: Tx, field: Field, undoCreation: boolean) {
     const [option] = await tx.select().from(options).where(and(eq(options.fieldId, field.id), eq(options.archived, false)))
     if (option) dependency('После создания поля добавлен вариант выбора.', option.id)
   }
+  await checkInsideDependency(tx, field)
 }
 
 async function checkFieldRestore(tx: Tx, field: Field) {
@@ -167,6 +177,7 @@ async function checkArchive(tx: Tx, kind: CatalogKind, object: CatalogObject, un
       break
     case 'field':
       await checkFieldArchive(tx, object as Field, undoCreation)
+      if ('inside' in object && object.inside) await access?.inside(object, object.inside)
       break
     case 'relation':
       if (await inUse(tx, relationTable(id))) dependency('Сначала разорвите связи между записями.', id)
@@ -192,6 +203,7 @@ const readers = { section: getSection, collection: getCollection, field: getFiel
 
 type CatalogPatch = {
   required?: boolean
+  inside?: InsideField | null
   name?: string, archived?: boolean, titleFieldId?: string | null, excludeFromTotalsFieldId?: string | null
   event?: EventSpec | null, computed?: ComputedField, hiddenOnHome?: boolean, position?: number
 }
@@ -226,7 +238,18 @@ export async function changeCatalog(
     validateCollectionField(kind === 'collection' ? id : '', field, 'exclusion')
   }
   if (patch.archived) await checkArchive(tx, kind, before, undo?.creation ?? false, access)
-  if (kind === 'field' && before.archived && patch.archived === false) await checkFieldRestore(tx, before as Field)
+  if (kind === 'field') {
+    const field = before as Field
+    if (field.archived && patch.archived === false) await checkFieldRestore(tx, field)
+    if (patch.inside && !patch.archived) {
+      await access?.inside(field, patch.inside)
+      const source = await getCollection(tx, field.collectionId)
+      const target = field.targetCollectionId ? await getCollection(tx, field.targetCollectionId) : undefined
+      const siblings = new Map((await listFields(tx, field.collectionId)).map(sibling => [sibling.id, sibling]))
+      validateInside({ ...field, ...patch }, patch.inside, source, target, siblings)
+    }
+    if (patch.archived && field.inside) patch = { ...patch, inside: null }
+  }
   const entity = entities[kind]
   const update = { ...patch, version: before.version + 1 }
   await tx.update(entity).set(update).where(eq(entity.id, id))

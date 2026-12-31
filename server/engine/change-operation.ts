@@ -3,6 +3,7 @@ import type { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import type { ChartWrite } from '../../shared/charts'
 import type { Plan } from '../../shared/commands'
+import type { ExpectedParts } from '../../shared/record-parts'
 import type { DataChange } from '../../shared/live'
 import type { EntryCommand, NotebookRestoreCommand } from '../../shared/planner'
 import type { ruleSchema } from '../../shared/rules'
@@ -16,6 +17,7 @@ import { finishEvents } from './event-data'
 import { planGoalFeedback } from './goal-query'
 import { describeChange } from './live'
 import { saveEdit, type NoteWrite } from './note-edits'
+import { planWithParts } from './record-parts'
 import { finishRequiredFields } from './required-fields'
 import { writeAcceptedRule, writeNote, writeRule } from './rules'
 import { runCommands } from './run-commands'
@@ -26,7 +28,7 @@ import { setupOverview, writeWidgets } from './widgets'
 export type VerifyPlan = (tx: Tx, phase: 'before' | 'after', changes: Change[]) => Promise<void>
 type EditOperation = { note: NoteWrite, editId?: string }
   | { entries: EntryCommand[] | [NotebookRestoreCommand], editId?: string, windowId?: string, photoNames?: string[] }
-export type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan } | { chart: ChartWrite } | { widgets: WidgetPlan }
+export type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan, expectedParts?: ExpectedParts } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | EditOperation
 
 export type OperationChanges = { refs: Record<string, string>, batches: { changes: Change[], undoOf?: string }[] }
@@ -87,8 +89,9 @@ export async function executeOperation(tx: Tx, operation: Operation, context: Op
     return { refs: plan.refs, batches: [plan] }
   }
   await operation.verify?.(tx, 'before', [])
-  const feedback = await planGoalFeedback(tx, operation.commands, timeZone, now, scope)
-  const plan = await runCommands(tx, operation.commands, timeZone, now, access)
+  const commands = operation.expectedParts ? await planWithParts(tx, operation.commands, operation.expectedParts) : operation.commands
+  const feedback = await planGoalFeedback(tx, commands, timeZone, now, scope)
+  const plan = await runCommands(tx, commands, timeZone, now, access)
   await operation.verify?.(tx, 'after', plan.changes)
   if (context.retryGroupIds?.length) await preventDuplicateRows(tx, plan.changes, context.retryGroupIds)
   await setupOverview(tx, plan.changes, timeZone, !!operation.buildOverview, access)

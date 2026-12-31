@@ -47,6 +47,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
       return result
     },
   }
+  const recordSteps = new Map<string, number>()
   const createdSectionRefs = new Map<string, number>()
   const planContext = { ...context, autoEventRoles: true, createdSectionRefs }
   const inputs = await formulaInputs(context, commands)
@@ -59,6 +60,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
         changes.push(...change)
         continue
       }
+      if (change.kind === 'record' && command.op !== 'deleteRecord') recordSteps.set(change.after.id, index)
       if (ref) bind(ref, change.after.id)
       if (ref && command.op === 'createSection') createdSectionRefs.set('$' + ref, 0)
       changes.push(change)
@@ -74,7 +76,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
   await finishEvents(tx, [changes], timeZone, now, access)
   await finishFormulas(context, changes, inputs)
   await access?.checkSetup(changes)
-  await finishRequiredFields(tx, changes)
+  await finishRequiredFields(tx, changes, recordSteps)
   await finishValueMarks(context, commands, changes)
   return { changes, refs: Object.fromEntries(refs) }
 }

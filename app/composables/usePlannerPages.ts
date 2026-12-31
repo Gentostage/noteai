@@ -17,6 +17,7 @@ type Page = {
 type Overlay = 'sidebar' | 'chat' | 'archive' | `widget:${string}` | `record:${string}`
 type Address = Page & { tab: string, plannerTab: string, day: string, overlay?: Overlay }
 export const beforeLeavingEntry: InjectionKey<ShallowRef<(() => boolean) | undefined>> = Symbol('beforeLeavingEntry')
+export const beforeLeavingRecord: InjectionKey<ShallowRef<(() => boolean) | undefined>> = Symbol('beforeLeavingRecord')
 
 // Панель и полноэкранный чат занимают один шаг. Выбор в панели заменяет этот шаг,
 // поэтому «Назад» ведёт на исходный экран. Тексты и черновики в history не попадают.
@@ -39,8 +40,11 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   const users = computed(() => page.value.users === true)
   const leaveGuard = shallowRef<() => boolean>()
   provide(beforeLeavingEntry, leaveGuard)
+  const recordGuard = shallowRef<() => boolean>()
+  provide(beforeLeavingRecord, recordGuard)
 
   function canLeave(next: Page) {
+    if (recordGuard.value && !recordGuard.value()) return false
     return next.entry?.key === entry.value?.key || !leaveGuard.value || leaveGuard.value()
   }
 

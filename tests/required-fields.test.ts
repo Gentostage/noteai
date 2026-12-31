@@ -32,7 +32,9 @@ it('проверяет только итог плана, не даёт оста�
   const { field, create, update, rows, error } = await fixture('Эмали', true)
   expect(await field()).toMatchObject({ required: true, version: 1 })
   for (const empty of [undefined, null, '', ' \n\t \u00a0', '\u2003']) {
-    await expect(applyPlan([create('Белый'), create(empty)], context())).rejects.toMatchObject(error)
+    await expect(applyPlan([create('Белый'), create(empty)], context())).rejects.toMatchObject({
+      ...error, details: { ...error.details, index: 1 },
+    })
   }
   expect(await rows()).toEqual([])
   const plan = [create(null, 'r'), update('$r', 'Синий')]

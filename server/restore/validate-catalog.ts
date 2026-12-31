@@ -19,6 +19,7 @@ import { validateRequiredFields } from '../engine/required-fields'
 import { allowedAggregates } from '../engine/field-types'
 import { goalPeriods } from '../engine/goal-period'
 import { goalTargetAmount, initialGoalTargetDate, validateGoalQuery } from '../engine/goals'
+import { validateInside } from '../engine/inside'
 import { validateSchedules } from '../engine/obligation-data'
 import { schedulesFrom, type EventTable } from '../engine/obligation-query'
 import { validateComputedField, validateQueryColumns } from '../engine/query'
@@ -284,7 +285,8 @@ export async function validateCatalog(tx: Tx, timeZone: string, now: Date) {
   for (const field of columns) {
     const catalog = activeFields.has(field.id) ? active : historical
     await check(`Столбец «${field.name}»`, async () => {
-      if (field.targetCollectionId) catalog.collection(field.targetCollectionId)
+      const target = field.targetCollectionId ? catalog.collection(field.targetCollectionId) : undefined
+      if (field.inside) validateInside(field, field.inside, catalog.collection(field.collectionId), target, catalog.fields(field.collectionId))
       if (!field.computed) return
       const definition = field.computed
       if ('technicalFor' in definition && definition.technicalFor) {

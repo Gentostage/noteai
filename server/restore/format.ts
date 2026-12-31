@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { maxChatTargetLabel, maxChatTargets, replyKinds } from '../../shared/chat'
-import { planSchema } from '../../shared/commands'
+import { insideSchema, planSchema } from '../../shared/commands'
 import { aggregateSchema, decimalSchema, fieldTypeSchema } from '../../shared/fields'
 import { maxFileSize } from '../../shared/files'
 import { goalPeriodSchema } from '../../shared/goal-period'
@@ -61,7 +61,7 @@ export const rows = {
   }),
   fields: z.strictObject({
     ...named, collectionId: id, type: fieldTypeSchema, unit: text.nullable(), aggregates: aggregateSchema.array(),
-    computed: object.nullable(), targetCollectionId: id.nullable(), required: flag.optional(),
+    computed: object.nullable(), targetCollectionId: id.nullable(), required: flag.optional(), inside: insideSchema(id).nullable().optional(),
   }).refine(f => (f.type === 'link') === (f.targetCollectionId !== null)),
   options: z.strictObject({ ...named, fieldId: id }),
   relations: z.strictObject({ ...named, sourceCollectionId: id, targetCollectionId: id }),

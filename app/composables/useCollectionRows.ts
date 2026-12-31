@@ -1,6 +1,8 @@
 import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow } from '#shared/model'
 import type { Query, TableFilter } from '#shared/query'
 import { isDateField } from '~/utils/collectionColumns'
+import { formatRecordReference } from '~/utils/recordLabels'
+import { recordPartTables } from '~/utils/recordParts'
 import type { TableSource } from '~/utils/widget-render'
 
 type Sort = Query['orderBy'][number]
@@ -37,6 +39,11 @@ export function useCollectionRows(props: {
   const loading = ref<'replace' | 'append'>()
   const loadError = ref('')
   const storedFields = computed(() => props.fields.filter(field => !field.archived && !field.computed))
+  const partFields = computed(() => recordPartTables(props.catalog, props.collection.id).map(({ link, name, group }) => {
+    const titleId = props.catalog.collections.find(item => item.id === group?.targetCollectionId)?.titleFieldId
+    const title = props.catalog.fields.find(field => field.id === titleId)
+    return { ...link, name, type: 'text' as const, title }
+  }))
   const eventDateFieldId = computed(() => props.collection.event?.dateFieldId)
   const defaultDateFieldId = computed(() => {
     if (eventDateFieldId.value) return eventDateFieldId.value
@@ -97,6 +104,7 @@ export function useCollectionRows(props: {
     const collectionId = props.collection.id
     const source = props.widgetSource?.query
     const filter = tableFilter.value
+    const parts = partFields.value
     const track = read?.()
     try {
       const fetched: RecordRow[] = []
@@ -108,11 +116,23 @@ export function useCollectionRows(props: {
         const response = await api<QueryResult>('/query', {
           method: 'POST', signal: controller.signal,
           body: {
-            ...source, ...(filter && { tableFilter: filter }), collectionId, select, orderBy, offset: offset + fetched.length, limit,
+            ...source, ...(filter && { tableFilter: filter }), ...(parts.length && { includeParts: true }),
+            collectionId, select, orderBy, offset: offset + fetched.length, limit,
           },
         })
         if (controller.signal.aborted) return
         if (!response.rows.every(isRecord)) throw new Error('Не удалось прочитать записи.')
+        if (response.parts?.length) {
+          const byId = new Map(response.rows.map(row => [row.id, row]))
+          for (const { recordId, fieldId, value } of response.parts) {
+            const row = byId.get(recordId)
+            if (!row) continue
+            const title = parts.find(field => field.id === fieldId)?.title
+            row[fieldId] = Array.isArray(value)
+              ? value.map(label => label === 'Без группы' ? label : formatRecordReference({ label }, title, props.timeZone)).join(', ')
+              : String(value)
+          }
+        }
         fetched.push(...response.rows)
         fetchedTotals = response.totals
         for (const id of response.plannedIds ?? []) fetchedPlans.add(id)
@@ -218,6 +238,6 @@ export function useCollectionRows(props: {
 
   return {
     rows, totals, plannedIds, hasLoaded, hasMore, loading, loadError, loadRows, loadRecord, refresh,
-    search, from, to, filterActive, filterError, storedFields, eventDateFieldId, defaultDateFieldId, sort, changeSort,
+    search, from, to, filterActive, filterError, storedFields, partFields, eventDateFieldId, defaultDateFieldId, sort, changeSort,
   }
 }

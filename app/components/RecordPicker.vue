@@ -11,9 +11,13 @@ const props = defineProps<{
   current?: CellValue
   timeZone: string
   disabled: boolean
+  selectionLabel?: string
+  soft?: boolean
+  exclude?: string[]
 }>()
 
 const model = defineModel<string>({ required: true })
+const emit = defineEmits<{ selected: [value: string, label?: string] }>()
 const api = useNoteApi()
 const pageSize = 25
 const target = computed(() => props.catalog.collections.find(collection => collection.id === props.field.targetCollectionId))
@@ -39,13 +43,15 @@ let request: AbortController | undefined
 let offset = 0
 
 const options = computed(() => {
+  const exclude = props.exclude
+  if (exclude) return results.value.filter(option => !exclude.includes(option.value))
   if (!model.value || results.value.some(option => option.value === model.value)) return results.value
   const previous = props.current
   const currentLabel = previous && typeof previous === 'object' && 'label' in previous
     ? formatRecordReference(previous, configuredTitle.value, props.timeZone)
     : 'Без названия'
   const active = selected.value?.value === model.value ? selected.value : {
-    value: model.value, label: currentLabel,
+    value: model.value, label: props.selectionLabel ?? currentLabel,
   }
   return [active, ...results.value]
 })
@@ -109,7 +115,8 @@ watch([open, () => remoteSearch.value ? search.value : ''], ([isOpen, term], pri
 
 function select(value: string | null | undefined) {
   selected.value = options.value.find(option => option.value === value)
-  model.value = value ?? ''
+  emit('selected', value ?? '', selected.value?.label)
+  if (!props.exclude) model.value = value ?? ''
 }
 
 onScopeDispose(() => request?.abort())
@@ -119,17 +126,18 @@ onScopeDispose(() => request?.abort())
   <USelectMenu
     v-model:open="open"
     v-model:search-term="search"
-    :model-value="model || undefined"
+    :model-value="model"
     :items="options"
     :disabled="disabled || !target"
     :ignore-filter="remoteSearch"
     :search-input="{ placeholder: 'Найти запись…', ui: { base: 'min-h-11' } }"
     :clear="{ 'aria-label': 'Очистить выбранную запись' }"
     value-key="value"
-    variant="soft"
-    placeholder="Выберите запись"
-    :ui="{ item: 'min-h-11', content: 'shadow-none', trailingClear: 'size-11 justify-center', trailing: 'end-0 pe-0' }"
-    class="w-full min-h-11 pe-12"
+    :variant="soft ? 'soft' : 'none'"
+    :placeholder="exclude ? '+ ' + field.name : 'Выберите запись'"
+    :ui="{ item: 'min-h-11', content: 'min-w-60 shadow-none', trailingClear: 'size-11 justify-center', trailing: 'end-0 pe-0' }"
+    class="min-h-11 min-w-0 focus-visible:ring-2 focus-visible:ring-primary"
+    :class="[exclude ? 'max-w-full ps-0 pe-6 text-muted' : 'w-full pe-12', !soft && 'ps-0 text-[15px]']"
     @update:model-value="select"
   >
     <template #empty="{ searchTerm }">

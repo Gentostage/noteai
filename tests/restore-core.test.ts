@@ -19,7 +19,7 @@ it('читает прежний экспорт, сохраняет обязат�
     const old = JSON.parse(await readFile('tests/fixtures/export-0024.json', 'utf8'))
     await replace(pool, await pack(old))
     const [{ id, collectionId }] = old.fields
-    expect((await describeCatalog({ pool })).fields).toMatchObject([{ id, required: false }])
+    expect((await describeCatalog({ pool })).fields).toMatchObject([{ id, required: false, inside: null }])
     await applyPlan([
       { op: 'updateRecord', collectionId, recordId: old.records[0].id, values: { [id]: 'Пурпурный' } },
       { op: 'setFieldRequired', fieldId: id, required: true },

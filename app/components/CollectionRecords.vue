@@ -20,7 +20,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ changed: [], clearSource: [], recordClosed: [] }>()
 const { vChatNumber } = useChatHighlights()
-const formId = useId()
+const recordDialog = useTemplateRef('recordDialog')
 const filterId = useId()
 const filterOpen = ref(false)
 const searchInput = useTemplateRef('searchInput')
@@ -94,15 +94,32 @@ function clearFilter() {
 
 defineExpose({ sort, changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
 
-function openDialog(event?: Event, row?: RecordRow) {
-  openRequest?.abort()
-  openError.value = ''
-  const opener = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  dialog.value = {
+function dialogState(opener: HTMLElement | null, row?: RecordRow): RecordDialogState {
+  return {
     row, catalog: props.catalog, fields: storedFields.value, calculations: computedFields.value, collectionId: props.collection.id,
     title: row ? recordTitle(row) : 'Запись', opener,
   }
 }
+
+function openDialog(event?: Event, row?: RecordRow) {
+  openRequest?.abort()
+  openError.value = ''
+  dialog.value = dialogState(event?.currentTarget instanceof HTMLElement ? event.currentTarget : null, row)
+}
+
+watch([() => props.revision, () => props.catalog.schemaVersion], async (_, __, onCleanup) => {
+  const opened = dialog.value
+  if (!opened) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const row = opened.row && await loadRecord(opened.row.id, controller.signal)
+    if (!controller.signal.aborted && dialog.value === opened) recordDialog.value?.refresh(dialogState(opened.opener, row))
+  }
+  catch (error) {
+    if (!controller.signal.aborted && dialog.value === opened) recordDialog.value?.refreshError(recordErrorText(error))
+  }
+})
 
 async function openRequestedRecord() {
   openRequest?.abort()
@@ -259,7 +276,7 @@ watch(dialog, (open) => {
     </div>
 
     <CollectionRecordDialog
-      v-model="dialog" :collection-id="collection.id" :form-id="formId" :add-button="addButton" :time-zone="timeZone" :currency="currency"
+      ref="recordDialog" v-model="dialog" :collection-id="collection.id" :add-button="addButton" :time-zone="timeZone" :currency="currency"
       @changed="changed" @conflict="refresh"
     />
   </section>

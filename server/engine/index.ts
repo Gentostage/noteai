@@ -5,6 +5,7 @@ import type { ChatScope } from '../../shared/chat'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { messageSchema, planSchema, type Message } from '../../shared/commands'
 import type { DataChange } from '../../shared/live'
+import type { ExpectedParts } from '../../shared/record-parts'
 import { noteWriteSchema } from '../../shared/notes'
 import { manualEntryCommandsSchema, type EntryResult } from '../../shared/planner'
 import { ruleSchema } from '../../shared/rules'
@@ -34,6 +35,7 @@ export { listCharts } from './charts'
 export { describeCatalog } from './catalog'
 export { EngineError } from './errors'
 export { runQuery } from './query'
+export { readRecordParts } from './record-parts'
 export { listWidgets, listWidgetTemplates, readOverview } from './widget-views'
 
 export type ChangeContext = Message & {
@@ -89,8 +91,12 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
   return result
 }
 
-export async function applyPlan(commands: unknown, context: ChangeContext & { buildOverview?: boolean }, verify?: VerifyPlan) {
-  return apply(context, { commands: parse(planSchema, commands), buildOverview: context.buildOverview, verify })
+export async function applyPlan(commands: unknown, context: ChangeContext & {
+  buildOverview?: boolean, expectedParts?: ExpectedParts,
+}, verify?: VerifyPlan) {
+  const { buildOverview, expectedParts } = context
+  if (expectedParts && context.scope) scopeViolation()
+  return apply(context, { commands: parse(planSchema, commands), buildOverview, expectedParts, verify })
 }
 
 export async function changeWidgets(commands: unknown, context: ChangeContext) {

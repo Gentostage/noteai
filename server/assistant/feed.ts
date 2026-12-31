@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { ChangeDetail, ChatTransition, JournalPage, MessageItem, MessagePage, ProposalPart, StepSummary, TurnOutcome } from '../../shared/chat'
 import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { db } from '../db'
-import { changeGroups, chats, journal, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
+import { changeGroups, chats, collections, journal, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { parse } from '../engine/errors'
 import { isOverviewMaterialization } from '../engine/widgets'
 import { describeEntry } from './change-details'
@@ -188,6 +188,7 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
       where m.role = 'user' and m.status <> 'processing'
       union all
       select g.id, case
+          when j.kind = 'record' then t.name
           when j.kind = 'goal' then j.after->>'name'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
           when j.kind = 'entry' and j.after->>'area' = 'notes' then coalesce(nullif(j.after->>'title', ''), 'Заметка')
@@ -197,8 +198,11 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
           when j.kind = 'entry' and j.after->>'area' = 'notes' then 'Заметки'
           when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
         g.position::bigint * 2 + 1, true
-      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal')
-        left join ${sections} s on s.id = case when j.kind = 'entry' then j.parent_id else (j.after->>'sectionId')::uuid end
+      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal', 'record')
+        left join ${collections} t on j.kind = 'record' and t.id = j.parent_id
+        left join ${sections} s on s.id = case
+          when j.kind = 'record' then t.section_id
+          when j.kind = 'entry' then j.parent_id else (j.after->>'sectionId')::uuid end
       where g.message_id is null and g.undo_of is null
     )
     select * from entries

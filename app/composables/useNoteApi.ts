@@ -6,7 +6,7 @@ export function useSession() {
 }
 
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number, readonly details?: { extension?: EntryExtension, fieldId?: string }, readonly code?: string) {
+  constructor(message: string, readonly status: number, readonly details?: { extension?: EntryExtension, fieldId?: string, field?: string, index?: number }, readonly code?: string) {
     super(message)
   }
 }
