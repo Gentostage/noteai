@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { chartTypes } from './charts'
+import type { Aggregate } from './fields'
 import { formulaFields, formulaTreeSchema, type FormulaTree, type NamedInput } from './formula'
-import type { CellValue, QueryColumn, QueryResult } from './model'
+import type { CellValue, FieldMeta, QueryColumn, QueryResult } from './model'
 import type { TimeBoundary } from './events'
 import { querySchema, type Query } from './query'
 
@@ -11,6 +12,32 @@ export const widgetPatterns = ['none', 'waves', 'dots', 'rings'] as const
 export const widgetAccents = ['blue', 'green', 'amber', 'violet'] as const
 export const widgetIcons = ['card', 'wallet', 'activity', 'dumbbell', 'book', 'car', 'heart', 'moon', 'star', 'calendar', 'clock', 'target'] as const
 export const widgetTemplates = ['card', 'number', 'progress', 'chart', 'list'] as const
+const numberView = z.enum(['number', 'line', 'bar'])
+const numberMethod = z.enum(['last', 'max', 'min', 'avg', 'sum', 'count'])
+const numberPeriod = z.enum(['month', '30', '90', 'all'])
+export type WidgetNumber = {
+  collectionId: string
+  fieldId: string | null
+  method: z.infer<typeof numberMethod>
+  dayMethod?: Aggregate
+  period: z.infer<typeof numberPeriod> | 'custom'
+  customPeriod?: string
+  dated: boolean
+  view: z.infer<typeof numberView>
+  comparison: boolean
+}
+
+export function widgetMethods(field: FieldMeta, dated: boolean, dayMethod: Aggregate = 'max'): WidgetNumber['method'][] {
+  if (field.computed || field.archived || !['money', 'integer', 'decimal'].includes(field.type)) return []
+  const methods: WidgetNumber['method'][] = field.aggregates.filter(op => op !== 'count')
+  if (dated && field.aggregates.includes(dayMethod)) methods.unshift('last')
+  return methods
+}
+
+export function canCompareNumber(number: Pick<WidgetNumber, 'dated' | 'method' | 'period'>) {
+  return number.dated && (number.method === 'last' || number.period !== 'all')
+}
+
 export type WidgetSize = typeof widgetSizes[number]
 export type WidgetStyle = {
   size: WidgetSize
@@ -21,7 +48,7 @@ export type WidgetStyle = {
 export type WidgetBlock = { id: string } & (
   | { kind: 'stack' | 'row' | 'columns', children: WidgetBlock[], gap?: 'none' | 'xs' | 'sm' | 'md' | 'lg', align?: 'top' | 'bottom' | 'between' }
   | { kind: 'title' | 'caption', text?: string, slot?: string }
-  | { kind: 'value', slot: string, size?: 'md' | 'lg' | 'xl' }
+  | { kind: 'value', slot: string, size?: 'md' | 'lg' | 'xl', view?: WidgetNumber['view'], comparison?: boolean }
   | { kind: 'pair', label: string, slot: string }
   | { kind: 'progress' | 'dots', slot: string, limit: string }
   | { kind: 'sparkline', slot: string }
@@ -65,6 +92,8 @@ export type WidgetCalculation = {
   expression?: string
 }
 export type WidgetView = WidgetMeta & {
+  settings?: { color: boolean, number?: WidgetNumber }
+  comparison?: { difference: string, label: string }
   calculations?: Record<string, WidgetCalculation>
   sparkline?: { date: string, value: string }[]
   listLabels?: Record<string, string>
@@ -126,7 +155,10 @@ const block: z.ZodType<WidgetBlock> = z.discriminatedUnion('kind', [
     gap: gap.optional(), align: align.optional(),
   }),
   z.strictObject({ id: key, kind: z.enum(['title', 'caption']), text: text.optional(), slot: key.optional() }),
-  z.strictObject({ id: key, kind: z.literal('value'), slot: key, size: numberSize.optional() }),
+  z.strictObject({
+    id: key, kind: z.literal('value'), slot: key, size: numberSize.optional(),
+    view: numberView.optional(), comparison: z.boolean().optional(),
+  }),
   z.strictObject({ id: key, kind: z.literal('pair'), label: text, slot: key }),
   z.strictObject({ id: key, kind: z.enum(['progress', 'dots']), slot: key, limit: key }),
   z.strictObject({ id: key, kind: z.enum(['sparkline', 'list']), slot: key }),
@@ -252,7 +284,7 @@ export const widgetDefinitionSchema = z.strictObject({ root: widgetBlockSchema, 
 
 const patch = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('set'), id: key, props: z.strictObject({
-    gap, align, size: numberSize, name: z.enum(widgetIcons), text, label: text, slot: key, limit: key, chartType: z.enum(chartTypes),
+    gap, align, size: numberSize, view: numberView, comparison: z.boolean(), name: z.enum(widgetIcons), text, label: text, slot: key, limit: key, chartType: z.enum(chartTypes),
   }).partial() }),
   z.strictObject({ op: z.literal('insert'), parentId: key, block: widgetBlockSchema, beforeId: key.optional() }),
   z.strictObject({ op: z.literal('remove'), id: key }),
@@ -262,7 +294,14 @@ const patch = z.discriminatedUnion('op', [
 ])
 export type WidgetPatch = z.infer<typeof patch>
 const target = { sectionId: uuid, widgetId: uuid, expectedVersion: z.int().nonnegative() }
+export const configureWidgetSchema = z.strictObject({
+  op: z.literal('configure'), ...target, title: name.optional(), background: z.enum(widgetBackgrounds).optional(),
+  fieldId: uuid.nullable().optional(), method: numberMethod.optional(), period: numberPeriod.optional(),
+  view: numberView.optional(), comparison: z.boolean().optional(),
+})
+export type ConfigureWidget = z.infer<typeof configureWidgetSchema>
 export const widgetCommandSchema = z.discriminatedUnion('op', [
+  configureWidgetSchema,
   z.strictObject({
     op: z.literal('create'), sectionId: uuid, title: name, bindings, root: widgetBlockSchema.optional(),
     template: z.union([z.enum(widgetTemplates), uuid]).optional(), chartType: z.enum(chartTypes).optional(),

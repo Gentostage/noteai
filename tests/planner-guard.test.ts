@@ -190,6 +190,7 @@ it('защищает ежедневник во всём реестре кома�
   const cases = {
     create,
     edit: { op: 'edit', ...target, title: 'Другие маршруты' },
+    configure: { op: 'configure', ...target, title: 'Другие маршруты' },
     move: { op: 'move', ...target, beforeId: null },
     moveHome: { op: 'moveHome', ...target, beforeId: null },
     resize: { op: 'resize', ...target, size: 'wide' },

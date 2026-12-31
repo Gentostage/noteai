@@ -10,7 +10,7 @@ const fieldReference = (id: z.ZodType<string>) => z.strictObject({ fieldId: id, 
 const fieldReferenceSchema = fieldReference(idSchema)
 
 const relativeDateSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.enum(['today', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth', 'thisYear']) }),
+  z.strictObject({ kind: z.enum(['all', 'today', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth', 'thisYear']) }),
   z.strictObject({ kind: z.literal('lastDays'), days: z.int32().positive() }),
   z.strictObject({ kind: z.literal('nextDays'), days: z.int32().positive() }),
 ])

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatCell } from '#shared/format'
+import { formatCell, formatDecimal } from '#shared/format'
 import type { FieldType } from '#shared/fields'
 import type { Catalog, CellValue } from '#shared/model'
 import { hiddenPreviewFields } from '#shared/record-labels'
@@ -52,6 +52,13 @@ const highlightedValue = computed(() => {
     value: error.value ? undefined : numericValue(cell.value?.value, column.type, detail.value),
     target: 'widgets' as const,
   }
+})
+const comparison = computed(() => {
+  const change = props.widget.comparison
+  if (!change || props.block.kind !== 'value') return
+  const difference = formatDecimal(change.difference)
+  const sign = difference !== '0' && !difference.startsWith('−') ? '+' : ''
+  return { difference: sign + difference, label: change.label }
 })
 const blockText = computed(() => widgetBlockText(props.block, props.widget, props.timeZone))
 const listRows = computed(() => {
@@ -148,14 +155,18 @@ const progress = computed(() => {
   <p v-else-if="block.kind === 'caption'" class="widget-muted min-w-0 text-[13px] wrap-anywhere">
     {{ blockText }}
   </p>
-  <div
-    v-else-if="block.kind === 'value'"
-    v-chat-number="highlightedValue"
-    :data-value-size="block.size ?? 'lg'" :title="detail"
-    class="widget-value flex min-w-0 flex-wrap gap-x-3 gap-y-1 leading-tight font-semibold tracking-tight tabular-nums"
-  >
-    <FormattedValue v-for="text in (error ? [error] : parts)" :key="text" :value="text" fit />
-  </div>
+  <template v-else-if="block.kind === 'value'">
+    <div
+      v-chat-number="highlightedValue"
+      :data-value-size="block.size ?? 'lg'" :title="detail"
+      class="widget-value flex min-w-0 flex-wrap gap-x-3 gap-y-1 leading-tight font-semibold tracking-tight tabular-nums"
+    >
+      <FormattedValue v-for="text in (error ? [error] : parts)" :key="text" :value="text" fit />
+    </div>
+    <p v-if="comparison" data-testid="widget-comparison" class="widget-comparison widget-muted leading-4 wrap-anywhere tabular-nums">
+      <span class="font-medium">{{ comparison.difference }}</span> {{ comparison.label }}
+    </p>
+  </template>
   <div v-else-if="block.kind === 'pair'" class="widget-pair flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
     <span class="widget-muted min-w-0 wrap-anywhere">{{ block.label }}</span>
     <FormattedValue v-chat-number="highlightedValue" :value="detail" class="text-end tabular-nums" />
@@ -198,9 +209,9 @@ const progress = computed(() => {
     </ul>
     <p v-else class="widget-muted text-[13px] wrap-anywhere">{{ error || 'Нет записей' }}</p>
   </template>
-  <template v-else-if="block.kind === 'chart' || block.kind === 'sparkline'">
+  <template v-else-if="block.kind === 'chart' || (block.kind === 'sparkline' && !widget.settings?.number)">
     <LazyChartCard
-      v-if="queryBinding" ref="chart" :type="block.kind === 'chart' ? block.chartType : 'line'" :title="widget.title"
+      v-if="queryBinding" ref="chart" data-widget-no-arrange :type="block.kind === 'chart' ? block.chartType : 'line'" :title="widget.title"
       :query="queryBinding.query" :result="result" :error="error" :catalog="catalog" :time-zone="timeZone"
       :measure-key="block.kind === 'sparkline' || block.chartType === 'number' ? queryBinding.key : undefined"
       :spark-color="block.kind === 'sparkline' ? accent : undefined"

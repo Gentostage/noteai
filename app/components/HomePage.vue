@@ -297,7 +297,7 @@ const sections = computed(() => {
               <div v-if="section.items.length" class="grid min-w-0 gap-3.5" :class="{ 'home-widget-grid': desktop && section.items.length > 1 }">
                 <WidgetCard
                   v-for="widget in section.items" :key="widget.id" :widget="widget" :catalog="snapshot.catalog"
-                  :time-zone="timeZone" :has-previous="false" :has-next="false" :pending="false" :editing="false" read-only
+                  :time-zone="timeZone" read-only
                   @open="source => emit('openSource', source, widget)"
                   @open-calculation="opener => emit('openCalculation', widget, opener)"
                 />

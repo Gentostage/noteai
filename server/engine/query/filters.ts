@@ -115,7 +115,10 @@ export function compileFilter(field: SourceField, filter: Filter, now: string, t
       if (!isCalendarField(type)) {
         throw new EngineError('VALIDATION', 'Период применим только к дате или времени', { fieldId: id })
       }
-      const { start, end } = relativeRange(filter.value, now, timeZone)
+      // «Всё время» сохраняет выбранную ось карточки, включая связь. Строки без даты входят в итог.
+      const range = relativeRange(filter.value, now, timeZone)
+      if (!range) return sql`TRUE`
+      const { start, end } = range
       if (type === 'date') {
         return sql`${value} >= (${start})::date AND ${value} < (${end})::date`
       }

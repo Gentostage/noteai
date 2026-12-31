@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { openWidgetSettings } from './ui-assertions'
 import { applyPlan } from '../server/engine'
 import { closeChat, expect, openApp, openChat, openSection, test } from './server'
 import {
@@ -51,6 +52,13 @@ test('Расчёт виджета открывает источники и об�
   const records = page.getByTestId('records')
 
   await expect(card.getByText('48 мест', { exact: true })).toBeVisible()
+  const settings = await openWidgetSettings(page, card, isMobile)
+  await expect(settings.getByLabel('Название', { exact: true })).toHaveValue(formulaCard)
+  await expect(settings.getByRole('group', { name: 'Цвет' })).toBeVisible()
+  await expect(settings.getByRole('combobox')).toHaveCount(0)
+  await expect(settings.getByRole('switch')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeHidden()
   await opener.press('Enter')
   await expect(dialog).toBeVisible()
   await expect(capacity.getByText(standCapacity, { exact: true })).toBeVisible()

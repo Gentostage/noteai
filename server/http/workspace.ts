@@ -4,7 +4,7 @@ import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { messageSchema, planSchema } from '../../shared/commands'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
-  applyPlan, changeWidgets, describeCatalog, listCharts, readGoal, readOverview, readRecordParts, removeChart, runQuery,
+  applyPlan, changeWidgets, describeCatalog, listCharts, previewWidget, readGoal, readOverview, readRecordParts, removeChart, runQuery,
   saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
 import { parse } from '../engine/errors'
@@ -44,6 +44,10 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     return readOverview({ pool, sectionId, timeZone })
   }
 
+  async function preview(event: H3Event) {
+    return previewWidget(await readJson(event), { pool, timeZone })
+  }
+
   async function editWidgets({ event, onCommit }: ApiRequest) {
     const request = parse(widgets, await readJson(event))
     await checkQuota(request.commands)
@@ -77,7 +81,7 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
   }
 
   return {
-    renameGroup, overview, editWidgets, editData, undoChanges, saveChartConfig, removeChartConfig,
+    renameGroup, overview, preview, editWidgets, editData, undoChanges, saveChartConfig, removeChartConfig,
     sidebar: () => readSidebar(pool),
     catalog: () => describeCatalog({ pool }),
     charts: () => listCharts({ pool }),

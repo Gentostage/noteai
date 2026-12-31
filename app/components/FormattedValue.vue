@@ -3,7 +3,7 @@ const props = defineProps<{ value: string, fit?: boolean }>()
 
 const groups = computed(() => {
   const values = props.value.split(' · ')
-  const parts: string[] = []
+  const parts: { text: string, unit?: string, separator?: string }[] = []
   for (const [index, value] of values.entries()) {
     const number = /^(−?\d+(?:\u00a0\d{3})*)(,\d+)?(\u00a0.+)?$/u.exec(value)
     if (!number) return undefined
@@ -11,8 +11,8 @@ const groups = computed(() => {
     const digits = whole.split('\u00a0')
     // Последняя группа остаётся вместе с дробной частью и единицей измерения.
     parts.push(...digits.map((digit, position) => position < digits.length - 1
-      ? digit + '\u00a0'
-      : digit + fraction + unit + (index < values.length - 1 ? ' · ' : '')))
+      ? { text: digit + '\u00a0' }
+      : { text: digit + fraction, unit, separator: index < values.length - 1 ? ' · ' : '' }))
   }
   return parts
 })
@@ -26,7 +26,7 @@ const groups = computed(() => {
   >
     <template v-for="(group, index) in groups" :key="index">
       <wbr v-if="index">
-      <span class="whitespace-nowrap">{{ group }}</span>
+      <span class="whitespace-nowrap">{{ group.text }}<span v-if="group.unit" class="formatted-unit">{{ group.unit }}</span>{{ group.separator }}</span>
     </template>
     <slot />
   </span>

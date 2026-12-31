@@ -10,6 +10,7 @@ import type { ChatAccess } from './scope'
 import { resolveWidgetData } from './widget-data'
 import { copyBindings, createDefinition, editDefinition, invalid, isBuiltIn } from './widget-layout'
 import { validateWidgetRecords, widgetRecordReferences } from './widget-records'
+import { configureWidget } from './widget-settings'
 import { suggestWidgets } from './widget-suggestions'
 import { publicWidget, sectionOverview, sectionWidgets, visibleWidgets } from './widget-views'
 
@@ -236,9 +237,14 @@ export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: strin
       await reorderHome(tx, rows, current, command.beforeId, changes)
     }
     else {
-      const after = await edit(tx, current, command)
+      const after = command.op === 'configure'
+        ? await update(tx, current, await configureWidget(tx, current, command, access))
+        : await edit(tx, current, command)
       changes.push(changed(current, after))
-      if (command.op === 'edit' || command.op === 'resize') validate.push(publicWidget(after))
+      if (command.op === 'edit' || command.op === 'resize'
+        || (command.op === 'configure' && (command.fieldId !== undefined || command.method || command.period || command.view || command.comparison))) {
+        validate.push(publicWidget(after))
+      }
     }
   }
   await resolveWidgetData(tx, validate, calendar, access, true)

@@ -36,6 +36,8 @@ test('Клавиатура обходит карточки разного раз
     await page.keyboard.press('Tab')
     await expect(target(cards[index]!.title).getByRole('button', { name: 'Меню виджета', exact: true })).toBeFocused()
     await page.keyboard.press('Tab')
+    await expect(target(cards[index]!.title).getByRole('button', { name: 'Изменить ширину карточки' })).toBeFocused()
+    await page.keyboard.press('Tab')
     await expect(open(card.title)).toBeFocused()
   }
 

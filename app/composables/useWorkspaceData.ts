@@ -83,9 +83,9 @@ export function useWorkspaceData(
     }
   }
 
-  async function saveWidget(command: WidgetCommand) {
+  async function saveWidget(command: WidgetCommand, clientId = newClientId()) {
     try {
-      await api('/widgets', { method: 'POST', body: { clientId: newClientId(), commands: [command] } })
+      await api('/widgets', { method: 'POST', body: { clientId, commands: [command] } })
     }
     finally {
       await refreshOverview()

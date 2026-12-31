@@ -36,7 +36,7 @@ export { describeCatalog } from './catalog'
 export { EngineError } from './errors'
 export { runQuery } from './query'
 export { readRecordParts } from './record-parts'
-export { listWidgets, listWidgetTemplates, readOverview } from './widget-views'
+export { listWidgets, listWidgetTemplates, previewWidget, readOverview } from './widget-views'
 
 export type ChangeContext = Message & {
   pool: Pool, messageId?: string, timeZone?: string, now?: Date, scope?: ChatScope, retryGroupIds?: string[],

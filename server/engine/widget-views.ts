@@ -2,16 +2,17 @@ import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
-import type { Overview, WidgetMeta } from '../../shared/widgets'
+import { configureWidgetSchema, type Overview, type WidgetMeta } from '../../shared/widgets'
 import { withTransaction, type Tx } from '../db'
 import { sections, widgetTemplates, widgets, type Widget } from '../db/schema'
-import { getSection } from './catalog'
+import { checkVersion, getSection } from './catalog'
 import { pageGoals } from './goal-query'
-import { parse } from './errors'
+import { EngineError, parse } from './errors'
 import { refreshBoundary } from './query/events'
 import { queryCalendar } from './query/filters'
 import { chatAccess, isScopeViolation, scopeViolation, type ChatAccess } from './scope'
 import { preloadWidgetPage, resolveWidgetData } from './widget-data'
+import { configureWidget } from './widget-settings'
 import { suggestWidgets } from './widget-suggestions'
 
 type Context = { pool: Pool, scope?: ChatScope, timeZone?: string, now?: Date }
@@ -79,6 +80,24 @@ export async function listWidgetTemplates({ pool, sectionId, scope }: Section) {
     if ((await getSection(tx, id)).builtin) return []
     return tx.select().from(widgetTemplates).where(and(eq(widgetTemplates.sectionId, id),
       eq(widgetTemplates.archived, false))).orderBy(widgetTemplates.name)
+  }, 'read')
+}
+
+export async function previewWidget(input: unknown, { pool, scope, timeZone = 'UTC', now = new Date() }: Context) {
+  const request = parse(configureWidgetSchema, input)
+  return withTransaction(pool, async tx => {
+    const access = await chatAccess(tx, scope)
+    const calendar = queryCalendar(timeZone, now)
+    const items = await sectionOverview(tx, request.sectionId, calendar, access)
+    const current = items.find(item => item.id === request.widgetId)
+    if (!current) {
+      if (access?.sectionId) access.reject(request.widgetId, 'widgetId')
+      throw new EngineError('NOT_FOUND', 'Карточка не найдена в этом разделе. Обновите обзор.')
+    }
+    checkVersion(current, request.expectedVersion)
+    const updated = await configureWidget(tx, current, request, access)
+    const [preview] = await resolveWidgetData(tx, [{ ...current, ...updated }], calendar, access)
+    return preview!
   }, 'read')
 }
 

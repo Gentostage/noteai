@@ -136,6 +136,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
       case 'POST /api/goals/detail': return workspace.goalDetail(event)
       case 'POST /api/upcoming': return workspace.upcoming(event)
       case 'GET /api/overview': return workspace.overview(event)
+      case 'POST /api/widgets/preview': return workspace.preview(event)
       case 'POST /api/widgets': return workspace.editWidgets(request)
       case 'POST /api/plan': return workspace.editData(request)
       case 'POST /api/undo': return workspace.undoChanges(request)

@@ -190,6 +190,7 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
       select g.id, case
           when j.kind = 'record' then t.name
           when j.kind = 'goal' then j.after->>'name'
+          when j.kind = 'widget' then 'Настройка обзора'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
           when j.kind = 'entry' and j.after->>'area' = 'notes' then coalesce(nullif(j.after->>'title', ''), 'Заметка')
           when j.kind = 'entry' then coalesce(nullif(j.after->>'title', ''), 'Запись в ежедневнике')
@@ -198,7 +199,7 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
           when j.kind = 'entry' and j.after->>'area' = 'notes' then 'Заметки'
           when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
         g.position::bigint * 2 + 1, true
-      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal', 'record')
+      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal', 'record', 'widget')
         left join ${collections} t on j.kind = 'record' and t.id = j.parent_id
         left join ${sections} s on s.id = case
           when j.kind = 'record' then t.section_id

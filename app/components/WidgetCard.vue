@@ -1,41 +1,36 @@
 <script setup lang="ts">
-import type { DropdownMenuItem } from '@nuxt/ui'
 import { formatCell, formatDecimal } from '#shared/format'
 import type { Catalog } from '#shared/model'
 import { widgetPalette } from '#shared/widget-palette'
-import { singleNumberCell, widgetSizes } from '#shared/widgets'
-import type { WidgetSize, WidgetSource, WidgetView } from '#shared/widgets'
-import type { ManualWidgetCommand } from '~/utils/widget-render'
+import { singleNumberCell } from '#shared/widgets'
+import type { WidgetSource, WidgetView } from '#shared/widgets'
+import type { WidgetSelection } from '~/utils/widget-render'
 import { primaryWidgetSlot } from '~/utils/widget-render'
 
 const props = defineProps<{
   widget: WidgetView
   catalog: Catalog
   timeZone: string
-  hasPrevious: boolean
-  hasNext: boolean
-  pending: boolean
-  editing: boolean
+  pending?: boolean
+  editing?: boolean
+  sizing?: boolean
   readOnly?: boolean
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource]
   openCalculation: [opener: HTMLElement]
-  resize: [size: WidgetSize]
-  move: [direction: -1 | 1]
-  change: [command: ManualWidgetCommand]
+  settings: [selection: WidgetSelection]
 }>()
 const blocks = useTemplateRef('blocks')
-const menuOpen = ref(false)
 const historyDescriptionId = useId()
-let press: { id: number, x: number, y: number, timeout: ReturnType<typeof setTimeout> } | undefined
-let suppressClick = false
 const colorMode = useColorMode()
 const isChart = computed(() => props.widget.root.kind === 'chart')
-const singleNumber = computed(() => singleNumberCell(props.widget))
+const number = computed(() => props.widget.settings?.number)
+const singleNumber = computed(() => !!number.value || !!singleNumberCell(props.widget))
+const bars = computed(() => number.value?.view === 'bar')
 const history = computed(() => {
   const samples = props.widget.sparkline
-  if (!singleNumber.value || !samples || samples.length < 3) return
+  if (!singleNumber.value || !samples?.length) return
   const points = samples.flatMap(({ date, value }) => {
     const time = Date.parse(date)
     const decimal = /^(-?\d+)(?:\.(\d+))?$/.exec(value)
@@ -45,7 +40,7 @@ const history = computed(() => {
   }).sort((a, b) => a.time - b.time)
   const start = points[0]?.time ?? 0
   const duration = (points.at(-1)?.time ?? 0) - start
-  if (points.length !== samples.length || duration <= 0) return
+  if (points.length !== samples.length) return
 
   // Сначала вычитаем минимум точно, иначе близкие большие числа могут дать плоскую линию.
   const scale = Math.max(...points.map(({ fraction }) => fraction.length))
@@ -56,19 +51,26 @@ const history = computed(() => {
     if (value < minimum) minimum = value
     if (value > maximum) maximum = value
   }
+  if (bars.value) {
+    if (minimum > 0n) minimum = 0n
+    if (maximum < 0n) maximum = 0n
+  }
   const range = maximum - minimum
-  if (!range) return
-
+  const y = (value: bigint) => range ? 44 - Number((value - minimum) * 3600n / range) / 100 : 26
   const coordinates = points.map(({ time }, index) => {
-    const x = (time - start) / duration * 280
-    const y = 44 - Number((values[index]! - minimum) * 3600n / range) / 100
-    return `${x.toFixed(2)} ${y.toFixed(2)}`
+    const x = duration ? (time - start) / duration * 280 : 140
+    return `${x.toFixed(2)} ${y(values[index]!)}`
   })
+  const width = 280 / points.length
+  const baseline = y(0n)
+  const columns = bars.value ? values.map((value, i) => ({
+    x: (i + 0.06) * width, y: Math.min(baseline, y(value)), width: width * 0.88, height: Math.max(1, Math.abs(baseline - y(value))),
+  })) : undefined
   const description = points.map(({ date, value }) => {
     const label = formatCell(date, { type: 'date' }, props.timeZone)
     return `${label} — ${formatDecimal(value)}`
   }).join('. ')
-  return { path: `M${coordinates.join('L')}`, description }
+  return { path: `M${coordinates.join('L')}`, columns, description }
 })
 const colors = computed(() => widgetPalette[colorMode.value === 'dark' ? 'dark' : 'light'][props.widget.style.background])
 const accent = computed(() => colors.value.accents[props.widget.style.accent])
@@ -92,96 +94,19 @@ const startsWithTitle = computed(() => {
   while ('children' in block && block.children[0]) block = block.children[0]
   return block.kind === 'title' || isChart.value
 })
-const sizes: Record<WidgetSize, string> = { small: 'Малый', medium: 'Средний', wide: 'Широкий', full: 'На всю ширину' }
-const menuItems = computed<DropdownMenuItem[][]>(() => {
-  const { widget, pending } = props
-  const base = { widgetId: widget.id, sectionId: widget.sectionId, expectedVersion: widget.version }
-  const toggleLabel = blocks.value?.chartToggleLabel
-  return [
-    ...(toggleLabel ? [[{ label: toggleLabel, onSelect: () => blocks.value?.toggleChart() }]] : []),
-    [
-      {
-        label: widget.pinned ? 'Открепить с Главной' : 'Закрепить на Главной',
-        icon: widget.pinned ? 'i-lucide-pin-off' : 'i-lucide-pin',
-        disabled: pending,
-        onSelect: () => emit('change', { ...base, op: 'pin', pinned: !widget.pinned }),
-      },
-      {
-        label: 'Размер', icon: 'i-lucide-maximize-2', disabled: pending,
-        children: widgetSizes.map(size => ({
-          label: sizes[size],
-          icon: size === widget.style.size ? 'i-lucide-check' : undefined,
-          onSelect: () => { if (size !== widget.style.size) emit('resize', size) },
-        })),
-      },
-      {
-        label: 'Переместить раньше', icon: 'i-lucide-arrow-up',
-        disabled: pending || !props.hasPrevious, onSelect: () => emit('move', -1),
-      },
-      {
-        label: 'Переместить позже', icon: 'i-lucide-arrow-down',
-        disabled: pending || !props.hasNext, onSelect: () => emit('move', 1),
-      },
-    ],
-    [{
-      label: 'Убрать виджет', icon: 'i-lucide-trash-2', color: 'error', disabled: pending,
-      onSelect: () => emit('change', { ...base, op: 'remove' }),
-    }],
-  ]
-})
+function openSettings(event: MouseEvent) {
+  if (props.pending || !(event.currentTarget instanceof HTMLElement)) return
+  const label = blocks.value?.chartToggleLabel
+  emit('settings', {
+    widget: props.widget, opener: event.currentTarget,
+    chart: label ? { label, toggle: () => blocks.value?.toggleChart() } : undefined,
+  })
+}
 
 function openSource(event: MouseEvent) {
   if (hasCalculation.value && event.currentTarget instanceof HTMLElement) emit('openCalculation', event.currentTarget)
   else if (source.value && canOpen.value) emit('open', source.value)
 }
-
-function cancelPress() {
-  if (!press) return
-  clearTimeout(press.timeout)
-  press = undefined
-}
-
-function openPressMenu() {
-  cancelPress()
-  suppressClick = true
-  menuOpen.value = true
-}
-
-function startPress(event: PointerEvent) {
-  if (props.readOnly) return
-  cancelPress()
-  if (!event.isPrimary) return
-  suppressClick = false
-  if (event.pointerType !== 'touch' || event.button !== 0 || menuOpen.value || !(event.target instanceof Element)
-    || event.target.closest('[data-testid="widget-menu"]')) return
-  press = {
-    id: event.pointerId, x: event.clientX, y: event.clientY,
-    timeout: setTimeout(openPressMenu, 500),
-  }
-}
-
-function movePress(event: PointerEvent) {
-  if (press?.id === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 8) cancelPress()
-}
-
-function endPress(event: PointerEvent) {
-  if (press?.id === event.pointerId) cancelPress()
-}
-
-function filterClick(event: MouseEvent) {
-  if (!suppressClick || !event.detail) return
-  suppressClick = false
-  event.preventDefault()
-  event.stopPropagation()
-}
-
-function filterContextMenu(event: MouseEvent) {
-  if (!press && !suppressClick && !(event instanceof PointerEvent && event.pointerType === 'touch')) return
-  event.preventDefault()
-  if (press) openPressMenu()
-}
-
-onBeforeUnmount(cancelPress)
 </script>
 
 <template>
@@ -190,9 +115,7 @@ onBeforeUnmount(cancelPress)
     :aria-label="widget.title"
     :data-background="widget.style.background" :data-pattern="widget.style.pattern" :data-editing="editing || undefined"
     :style="cssColors" class="widget-card relative isolate min-w-0 overflow-hidden rounded-[16px]"
-    :class="{ 'widget-single-number': singleNumber, 'widget-with-history': history }"
-    @pointerdown="startPress" @pointermove="movePress" @pointerup="endPress" @pointercancel="endPress"
-    @lostpointercapture="endPress" @click.capture="filterClick" @contextmenu="filterContextMenu"
+    :class="{ 'widget-single-number': singleNumber, 'widget-with-history': history, 'widget-sizing': sizing, 'widget-arrange': !readOnly }"
   >
     <div :data-testid="isChart ? 'chart' : undefined" class="relative flex h-full min-w-0 flex-col">
       <UButton
@@ -205,20 +128,33 @@ onBeforeUnmount(cancelPress)
         role="img" aria-label="История показателя" :aria-describedby="historyDescriptionId"
       >
         <desc :id="historyDescriptionId">{{ history.description }}</desc>
-        <path :d="`${history.path}V52H0Z`" fill="currentColor" opacity=".18" />
-        <path :d="history.path" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
+        <template v-if="history.columns">
+          <rect v-for="(bar, index) in history.columns" :key="index" v-bind="bar" rx="2" fill="currentColor" />
+        </template>
+        <circle v-else-if="widget.sparkline?.length === 1" cx="140" cy="26" r="3" fill="currentColor" />
+        <path v-else :d="history.path" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
       </svg>
       <div class="widget-content pointer-events-none relative flex min-w-0 flex-1 flex-col gap-2 p-4" :class="{ 'pt-10': !readOnly && !startsWithTitle }">
         <h3 v-if="isChart" class="min-w-0 text-base font-medium wrap-anywhere" :class="{ 'pe-8': !readOnly }">{{ widget.title }}</h3>
         <WidgetBlocks ref="blocks" :block="widget.root" :widget="widget" :catalog="catalog" :time-zone="timeZone" :accent="accent" />
       </div>
-      <UDropdownMenu v-if="!readOnly" v-model:open="menuOpen" :items="menuItems" :content="{ align: 'end', sideOffset: 4 }">
+      <template v-if="!readOnly">
         <UButton
-          type="button" color="neutral" variant="ghost" icon="i-lucide-ellipsis"
-          class="widget-menu absolute end-0.5 top-0.5 z-10 size-11 shrink-0 justify-center p-0"
+          type="button" color="neutral" variant="ghost" icon="i-lucide-ellipsis" aria-haspopup="dialog"
+          class="widget-control widget-menu absolute end-0.5 top-0.5 z-10 size-11 justify-center p-0"
           data-testid="widget-menu" :aria-label="isChart ? 'Меню графика' : 'Меню виджета'"
+          :aria-disabled="pending" @click="openSettings"
         />
-      </UDropdownMenu>
+        <button
+          type="button" aria-label="Изменить ширину карточки" aria-keyshortcuts="ArrowLeft ArrowRight"
+          class="widget-control widget-resize absolute end-0 bottom-0 z-10 size-11 rounded-lg"
+          data-testid="widget-resize" :aria-disabled="pending"
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M4 16 16 4M10 16l6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </template>
     </div>
   </article>
 </template>
@@ -230,25 +166,35 @@ onBeforeUnmount(cancelPress)
   color: var(--widget-text);
   -webkit-touch-callout: none;
 }
+.widget-arrange {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.widget-arrange[data-editing] {
+  touch-action: none;
+}
 .widget-card[data-background="surface"] {
   box-shadow: inset 0 0 0 1px var(--ui-border);
 }
 .widget-card:not([data-background="surface"], .widget-single-number) .widget-content { min-block-size: 154px; }
 .widget-card:not([data-background="surface"]) .widget-content > :deep([data-widget-block="group"]) { flex: 1; }
-.widget-single-number { align-self: start; }
-.widget-single-number .widget-content { min-block-size: 82px; padding-block-end: 14px; }
+.widget-single-number .widget-content { min-block-size: 128px; padding-inline: 14px; padding-block-end: 14px; }
 .widget-single-number .widget-content:not(.pt-10) { padding-block-start: 14px; }
-.widget-single-number .widget-content > :deep([data-layout="stack"][data-align="between"][data-gap="md"]) {
+.widget-single-number .widget-content > :deep([data-layout="stack"]) {
   justify-content: flex-start;
   gap: 4px;
 }
-.widget-single-number :deep([data-widget-block="title"]) { color: var(--widget-muted); font-size: 13px; font-weight: 400; }
-.widget-with-history .widget-content { min-block-size: 124px; padding-block-end: 48px; }
+.widget-single-number :deep([data-widget-block="title"]) { color: var(--widget-muted); font-size: 14px; }
+.widget-single-number :deep(.widget-value) { font-size: clamp(1.25rem, 16cqi, 1.75rem); }
+.widget-single-number :deep(.formatted-unit) { color: var(--widget-muted); font-size: 15px; font-weight: 400; letter-spacing: normal; }
+.widget-single-number :deep(.widget-comparison) { font-size: clamp(0.75rem, 7cqi, 0.8125rem); }
+.widget-with-history .widget-content { min-block-size: 140px; padding-block-end: 50px; }
+.widget-arrange .widget-history { width: calc(100% - 43px); }
 .widget-history {
   position: absolute;
-  inset: auto 0 0;
-  width: 100%;
-  height: 52px;
+  inset: auto 14px 8px;
+  width: calc(100% - 28px);
+  height: 42px;
   color: var(--widget-accent);
   pointer-events: none;
 }
@@ -271,27 +217,18 @@ onBeforeUnmount(cancelPress)
 .widget-card:has(.widget-menu) .widget-content :deep([data-widget-block="title"]:first-child) { padding-inline-end: 2rem; }
 .widget-content :deep(.widget-muted) { color: var(--widget-muted); }
 .widget-content :deep(.widget-accent) { color: var(--widget-accent); }
-.widget-cover, .widget-menu { color: var(--widget-text); background: transparent; }
-.widget-cover:focus-visible, .widget-menu:focus-visible { outline: 2px solid var(--widget-accent); outline-offset: -2px; }
-.widget-menu {
-  opacity: 0;
-  pointer-events: none;
-  touch-action: none;
-  cursor: grab;
-}
-.widget-card[data-editing] .widget-menu,
-.widget-card:has(.widget-cover:focus-visible) .widget-menu,
-.widget-menu:focus-visible,
-.widget-menu[aria-expanded="true"] {
-  opacity: 1;
-  pointer-events: inherit;
-}
+.widget-cover, .widget-control { color: var(--widget-text); background: transparent; }
+.widget-cover:focus-visible, .widget-control:focus-visible { outline: 2px solid var(--widget-accent); outline-offset: -2px; }
+.widget-control { opacity: 0; pointer-events: none; touch-action: none; }
+.widget-resize { cursor: ew-resize; }
+.widget-resize svg { position: absolute; inset: auto 7px 7px auto; }
+.widget-card[data-editing] .widget-control,
+.widget-card:has(:focus-visible) .widget-control,
+.widget-sizing .widget-control { opacity: 1; pointer-events: auto; }
 @media (hover: hover) and (pointer: fine) {
-  .widget-card:hover .widget-menu, .widget-card:focus-within .widget-menu { opacity: 1; pointer-events: inherit; }
+  .widget-arrange .widget-cover { cursor: grab; }
+  .widget-card:hover .widget-control { opacity: 1; pointer-events: auto; }
   .widget-cover:hover { box-shadow: inset 0 0 0 1px var(--widget-accent); }
 }
-.widget-menu:hover {
-  background: color-mix(in srgb, var(--widget-text) 9%, transparent);
-}
-.widget-menu:active { cursor: grabbing; }
+.widget-control:hover { background: color-mix(in srgb, var(--widget-text) 9%, transparent); }
 </style>

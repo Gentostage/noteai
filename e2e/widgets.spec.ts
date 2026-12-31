@@ -4,7 +4,7 @@ import type { Locator, Page } from '@playwright/test'
 import type { Pool } from 'pg'
 import { applyPlan, changeWidgets } from '../server/engine'
 import { closeChat, expect, openApp, openChat, openSection, test } from './server'
-import { openWidgetMenu } from './ui-assertions'
+import { holdWidget, openWidgetMenu } from './ui-assertions'
 import { gymCard, gymWidgetPhrase, gymWidgetReply } from './widget-scenario'
 
 const rubles = { amount: '9007199254740993.19', currency: 'RUB' }
@@ -190,17 +190,19 @@ test('Размер и порядок карточек сохраняются, з
 
   await test.step('Обычный обзор позволяет изменить размер удержанием или с клавиатуры', async () => {
     await expect(tab('Обзор')).toHaveAttribute('aria-selected', 'true')
+    const corner = primary.getByTestId('widget-resize')
     if (isMobile) {
-      await openWidgetMenu(page, primary, isMobile)
-      await item('Размер').tap()
-      await item('Малый').tap()
-    } else {
+      await holdWidget(page, primary)
+      await dragWidget(page, corner, primary, true)
+      await done.tap()
+    }
+    else {
       await primary.getByTestId('widget-open').focus()
       await page.keyboard.press('Tab')
       await expect(widgetMenu(primary)).toBeFocused()
-      await page.keyboard.press('Enter')
-      await item('Размер').press('ArrowRight')
-      await item('Малый').press('Enter')
+      await page.keyboard.press('Tab')
+      await expect(corner).toBeFocused()
+      await page.keyboard.press('ArrowLeft')
     }
     await expect(notice).toContainText(`Размер изменён · ${mainCard}`)
     await expect(primary).toHaveAttribute('data-widget-size', 'small')
@@ -212,11 +214,14 @@ test('Размер и порядок карточек сохраняются, з
     await activate(item('Настроить обзор'))
     await expect(tab('Обзор')).toHaveAttribute('aria-selected', 'true')
     await expect(done).toBeFocused()
-    await dragWidget(page, widgetMenu(foreign), primary, isMobile)
+    await dragWidget(page, foreign.getByTestId('widget-open'), primary, isMobile)
     await expect(titles).toHaveText([dollarCard, mainCard, personalList, personalTotals])
+    await expect(notice).toContainText(`Виджет перемещён · ${dollarCard}`)
     await widgetMenu(card(personalList)).press('Enter')
+    await page.getByRole('button', { name: 'Действия с карточкой' }).press('Enter')
     await item('Переместить раньше').press('Enter')
     await expect(titles).toHaveText(newOrder)
+    await expect(page.getByRole('dialog', { name: 'Карточка' })).toBeHidden()
     await activate(done)
     await expect(done).toBeHidden()
     await expect(sectionMenu).toBeFocused()
@@ -260,7 +265,7 @@ test('Размер и порядок карточек сохраняются, з
 
   await test.step('Удаление карточки сохраняется, исходная запись остаётся в таблице', async () => {
     await openSection(page, 'Финансы')
-    await widgetAction(foreign, 'Убрать виджет')
+    await widgetAction(foreign, 'Убрать')
     await expect(titles).toHaveText([personalList, mainCard, personalTotals])
     await tab('Операции').click()
     await expect(page.getByTestId('records').getByText('Обмен', { exact: true })).toBeVisible()

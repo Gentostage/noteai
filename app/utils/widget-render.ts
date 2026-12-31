@@ -2,7 +2,13 @@ import { formatCell } from '#shared/format'
 import type { Query } from '#shared/query'
 import { widgetCell, type WidgetBlock, type WidgetCell, type WidgetCommand, type WidgetSource, type WidgetView } from '#shared/widgets'
 
-export type ManualWidgetCommand = Extract<WidgetCommand, { op: 'pin' | 'resize' | 'move' | 'remove' }>
+export type WidgetSelection = {
+  widget: WidgetView
+  opener: HTMLElement
+  chart?: { label: string, toggle: () => void }
+}
+
+export type ManualWidgetCommand = Extract<WidgetCommand, { op: 'pin' | 'resize' | 'move' | 'remove' | 'configure' }>
 
 export function widgetValueParts(cell: WidgetCell | undefined, timeZone: string) {
   if (!cell) return ['—']

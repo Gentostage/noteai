@@ -124,7 +124,7 @@ export class ChatAccess {
   // проверит обычный путь с указанием конкретного аргумента команды.
   async preloadWidgetReferences(items: WidgetMeta[]) {
     const inputs = items.flatMap(item => Object.values(item.bindings)
-      .filter(binding => binding.kind === 'formula').flatMap(widgetInputs))
+      .filter(binding => binding.kind !== 'record').flatMap(widgetInputs))
     const records = new Map<string, Set<string>>()
     const choices = new Set<string>()
     for (const ref of widgetRecordReferences(inputs)) {

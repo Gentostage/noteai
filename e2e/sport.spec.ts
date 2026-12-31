@@ -5,7 +5,7 @@ import { db } from '../server/db'
 import { messages } from '../server/db/schema'
 import { reconnectPhrase, reconnectPrefix, reconnectReply } from '../tests/fixtures/sport'
 import { closeChat, expect, openApp, openChat, openSection, test } from './server'
-import { openWidgetMenu } from './ui-assertions'
+import { openWidgetSettings } from './ui-assertions'
 
 test('Тренировки через чат, восстановление связи и защита ручной правки', async ({ app, page, context, isMobile }) => {
   const composer = page.getByTestId('composer')
@@ -47,7 +47,11 @@ test('Тренировки через чат, восстановление св�
   }
 
   async function chartView(name: 'Показать таблицу' | 'Показать график') {
-    await openWidgetMenu(page, chart, isMobile)
+    const settings = await openWidgetSettings(page, chart, isMobile)
+    await expect(settings.getByRole('textbox', { name: 'Название' })).toBeVisible()
+    await expect(settings.getByRole('group', { name: 'Цвет' })).toHaveCount(0)
+    await expect(settings.getByRole('combobox')).toHaveCount(0)
+    await settings.getByRole('button', { name: 'Действия с карточкой' }).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
 

@@ -25,7 +25,7 @@ const endpoints = [
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
-  'POST /widgets', 'POST /goals/detail', 'POST /query', 'POST /record-parts', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
+  'POST /widgets', 'POST /widgets/preview', 'POST /goals/detail', 'POST /query', 'POST /record-parts', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
   'POST /planner/entries', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
 ]
 
@@ -193,6 +193,9 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         await reject('POST /goals/detail', { goalId: goal })
         await reject('POST /charts', { ...spec, chartId: chart, expectedVersion: 1, clientId: clientId() })
         await reject('DELETE /charts', { chartId: chart, expectedVersion: 1, clientId: clientId() })
+        const settings = { op: 'configure', sectionId: s, widgetId: chart, expectedVersion: 1, title: 'Пробный вид' }
+        await reject('POST /widgets/preview', settings)
+        await reject('POST /widgets', { commands: [settings], clientId: clientId() })
         await reject('POST /widgets', { commands: [{ op: 'remove', sectionId: s, widgetId: chart, expectedVersion: 1 }], clientId: clientId() })
         await reject('POST /undo', { groupId, clientId: clientId() })
         await reject('PATCH /chats', { chatId, archived: true })

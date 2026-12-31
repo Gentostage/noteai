@@ -20,7 +20,7 @@ type Part = { query: Query, key: string, current: Measure, recordId?: string, va
 type Card = { view: WidgetView, parts: Part[], plan?: WidgetFormulaPlan, cell: WidgetCell }
 type Request = { query: Query, access: ChatAccess, parts: Part[] }
 
-function measure(value: CellValue | undefined): Measure | undefined {
+export function measure(value: CellValue | undefined): Measure | undefined {
   if (typeof value === 'string' || typeof value === 'number') return { value: String(value) }
   if (value && typeof value === 'object' && 'amount' in value) return { value: value.amount, currency: value.currency }
 }

@@ -175,6 +175,9 @@ async function seed(pool: Pool) {
   await changeWidgets([
     { op: 'saveTemplate', widgetId: widget, expectedVersion: 1, name: 'Результат', sectionId: r.s },
     { op: 'pin', widgetId: widget, expectedVersion: 1, pinned: true, sectionId: r.s },
+    { op: 'create', sectionId: r.s, title: 'Дни', root: { id: 'value', kind: 'value', slot: 'amount', view: 'bar', comparison: true },
+      bindings: { amount: { kind: 'query', query: { collectionId: r.events, aggregates: [{ op: 'count', key: 'n' }],
+        filters: [{ field: { fieldId: r.instant }, op: 'inDateRange', value: { kind: 'thisMonth' } }] } } } },
   ], context(pool))
   await changeNote({ title: 'Подписи', sectionId: r.s, text: 'Не сокращать', enabled: true }, context(pool))
   const file = await saveFile(pool, localFiles(), randomUUID(), 'Схема.png', Readable.from([png()]), signal())
@@ -213,6 +216,9 @@ it('экспорт → чистая база → экспорт сохраняе
     const snapshot = await capture(pool)
     const overview = await readOverview({ ...clock(pool), sectionId: seedData.r.s })
     const list = await upcoming({ sectionId: seedData.r.s }, clock(pool))
+    expect(snapshot.data.widgets).toContainEqual(expect.objectContaining({
+      title: 'Дни', root: { id: 'value', kind: 'value', slot: 'amount', view: 'bar', comparison: true },
+    }))
     expect(snapshot.data.goalTargets).toHaveLength(2)
     expect(snapshot.data.entryLinks[0].targetId).toBeTruthy()
     expect(snapshot.data.reminders[0].snoozedUntil).toBeTruthy()

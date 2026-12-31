@@ -2,7 +2,7 @@ import { formatCell } from '../../shared/format'
 import { formulaFields } from '../../shared/formula'
 import type { QueryColumn, QueryResult } from '../../shared/model'
 import { querySchema, type Query } from '../../shared/query'
-import { widgetBlocks, type WidgetInput, type WidgetMeta, type WidgetSource, type WidgetView } from '../../shared/widgets'
+import { canCompareNumber, widgetBlocks, type WidgetInput, type WidgetMeta, type WidgetSource, type WidgetView } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { getCollection, listFields } from './catalog'
 import { EngineError, parse } from './errors'
@@ -15,6 +15,8 @@ import { checkWidgetBlocks } from './widget-data/blocks'
 import { calculateWidgetFormulas, compileWidgetFormula, type FormulaSlot, type WidgetFormulaPlan } from './widget-data/formula'
 import { fillCardHistory } from './widget-data/history'
 import { fillListLabels } from './widget-data/list-labels'
+import { fillNumberDetails, numberQuery } from './widget-data/number'
+import { numberPlan, type NumberPlan } from './widget-settings'
 import { recentListQuery } from './widget-data/recent'
 
 type Calendar = Parameters<typeof executeQuery>[2]
@@ -142,7 +144,8 @@ async function loadRecordSlots(tx: Tx, slots: RecordSlot[], calendar: Calendar, 
 }
 
 export async function preloadWidgetPage(tx: Tx, items: WidgetMeta[], calendar: Calendar) {
-  if (!calendar.page && items.some(item => Object.values(item.bindings).some(b => b.kind === 'formula'))) {
+  if (!calendar.page && items.some(item => Object.values(item.bindings).some(b => b.kind === 'formula')
+    || widgetBlocks(item.root).some(b => b.kind === 'value' && item.bindings[b.slot]?.kind === 'query'))) {
     // Как на Главной, загружаем метаданные для всех входов за один раз.
     const tables = await eventCatalog(tx, [...new Set(items.map(item => item.sectionId))])
     const all = [...tables.values()]
@@ -159,8 +162,11 @@ export async function resolveWidgetData(
     ...item, data: Object.create(null), sources: Object.create(null), errors: Object.create(null),
   }))
   const parsed = !!calendar.page
+  // Каталог живёт в пределах одного снимка данных. Часы обновления общие для всей страницы.
+  calendar = { ...calendar }
   await preloadWidgetPage(tx, items, calendar)
   const formulas: FormulaSlot[] = []
+  const numbers = new Map<WidgetView, NumberPlan>()
   const localAccess = new Map<string, ChatAccess>()
   for (const [sectionId, group] of Map.groupBy(items, item => item.sectionId)) {
     const local = access?.publishedIn(sectionId) ?? new ChatAccess(tx, '', sectionId)
@@ -181,6 +187,20 @@ export async function resolveWidgetData(
   for (const view of views) {
     const local = localAccess.get(view.sectionId)!
     const blocks = widgetBlocks(view.root)
+    const number = calendar.page && numberPlan(view, calendar.page.tables)
+    if (number) numbers.set(view, number)
+    if (!validate) view.settings = { color: !blocks.some(b => b.kind === 'chart'), ...(number && { number: number.number }) }
+    if (validate === true) {
+      for (const block of blocks) {
+        if (block.kind !== 'value') continue
+        if (block.comparison && (!number || !canCompareNumber(number.number))) {
+          throw new EngineError('VALIDATION', 'Для сравнения выберите одно число за период или последний день с данными.')
+        }
+        if (block.view && block.view !== 'number' && !number?.date) {
+          throw new EngineError('VALIDATION', 'Для линии или столбиков нужно одно число и однозначная дата.')
+        }
+      }
+    }
     const listSlots = new Set(blocks.filter(block => block.kind === 'list').map(block => block.slot))
     const datasetSlots = new Set(blocks
       .filter(block => block.kind === 'list' || block.kind === 'sparkline' || block.kind === 'chart')
@@ -206,8 +226,13 @@ export async function resolveWidgetData(
         try {
           // На Главной всё дерево уже разобрано widgetDefinitionSchema вместе с запросами.
           const saved = parsed ? input.query : parse(querySchema, input.query)
-          const query = !validate && !formula && listSlots.has(name)
-            ? await recentListQuery(tx, saved, calendar, local, eventDates) : saved
+          let query = saved
+          if (!formula && number && (name === number.value.slot || name === number.line?.slot)) {
+            query = numberQuery(number, saved, calendar, name === number.line?.slot)
+          }
+          else if (!validate && !formula && listSlots.has(name)) {
+            query = await recentListQuery(tx, saved, calendar, local, eventDates)
+          }
           const key = `${view.sectionId}/${JSON.stringify(query)}`
           const item = queries.get(key) ?? { query, access: local, slots: [] as QuerySlot[] }
           item.slots.push({ view, name, formula, key: input.key })
@@ -273,7 +298,11 @@ export async function resolveWidgetData(
   }
   if (!validate) {
     await fillListLabels(tx, views, calendar, localAccess)
-    await fillCardHistory(tx, views, calendar, localAccess, plans)
+    await fillCardHistory(tx, views.filter(view => !numbers.get(view)?.value.view), calendar, localAccess, plans)
+    await fillNumberDetails(tx, numbers, calendar, localAccess)
+    for (const [view, plan] of numbers) {
+      if (!plan.value.view && view.sparkline) plan.number.view = 'line'
+    }
   }
   await calculateWidgetFormulas(tx, plans)
   for (const view of views) {

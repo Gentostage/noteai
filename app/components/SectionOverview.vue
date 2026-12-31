@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { GoalView } from '#shared/goals'
 import type { Catalog } from '#shared/model'
-import type { WidgetSize, WidgetSource, WidgetView } from '#shared/widgets'
-import type { ManualWidgetCommand } from '~/utils/widget-render'
+import type { WidgetSource, WidgetView } from '#shared/widgets'
+import { RequestError } from '~/composables/useNoteApi'
+import type { ManualWidgetCommand, WidgetSelection } from '~/utils/widget-render'
 
 const props = defineProps<{
   items?: WidgetView[]
@@ -13,13 +14,14 @@ const props = defineProps<{
   sectionName: string
   hasCollections: boolean
   editing: boolean
-  save: (command: ManualWidgetCommand) => Promise<void>
+  save: (command: ManualWidgetCommand, clientId?: string) => Promise<void>
 }>()
 const emit = defineEmits<{
   open: [source: WidgetSource, widget: WidgetView]
   openCalculation: [widget: WidgetView, opener: HTMLElement]
   openGoal: [goal: GoalView, opener: HTMLElement]
   retry: []
+  startEditing: []
   suggest: [text: string]
 }>()
 const grid = useTemplateRef('grid')
@@ -27,92 +29,43 @@ const region = useTemplateRef('overview')
 const pending = ref(false)
 const actionError = ref('')
 const notice = ref('')
-const dragTarget = ref<string>()
-let pointer: { id: number, x: number, y: number, widgetId: string, button: HTMLElement, moved: boolean } | undefined
-let suppressClick = false
+const selection = shallowRef<WidgetSelection>()
+const { items: arranged, draggingId, sizingId, onResizeKeydown } = useWidgetArrange(
+  grid, props, pending, () => emit('startEditing'), change,
+)
 
 function menuButton(widgetId: string | undefined) {
   return grid.value?.querySelector<HTMLElement>(`[data-widget-id="${widgetId}"] [data-testid="widget-menu"]`)
 }
 
-async function change(command: ManualWidgetCommand) {
+async function change(command: ManualWidgetCommand, clientId?: string) {
   if (pending.value) return
-  const target = props.items?.find(widget => widget.id === command.widgetId)
-  if (!target) return
-  const index = props.items?.indexOf(target) ?? 0
+  const target = selection.value?.widget ?? props.items?.find(widget => widget.id === command.widgetId)
+  const index = props.items?.findIndex(widget => widget.id === command.widgetId) ?? 0
   pending.value = true
   actionError.value = ''
   notice.value = ''
   try {
-    await props.save(command)
+    await props.save(command, clientId)
     await nextTick()
-    const actions = { pin: 'Закрепление обновлено', resize: 'Размер изменён', move: 'Виджет перемещён', remove: 'Виджет убран' }
+    if (!target) return
+    const actions = { configure: 'Карточка сохранена', pin: 'Закрепление обновлено', resize: 'Размер изменён', move: 'Виджет перемещён', remove: 'Виджет убран' }
     notice.value = `${actions[command.op]} · ${target.title}`
-    if ((command.op === 'move' || command.op === 'remove') && document.activeElement === document.body && region.value?.offsetParent) {
+    if (command.op === 'remove' && selection.value) {
       const current = props.items?.[Math.min(index, (props.items?.length ?? 0) - 1)]
-      const focus = menuButton(command.op === 'move' ? target.id : current?.id) ?? region.value
-      focus.focus({ preventScroll: true })
+      const focus = menuButton(current?.id) ?? region.value
+      if (focus) selection.value.opener = focus
     }
   }
   catch (error) {
-    actionError.value = error instanceof Error ? error.message : 'Не удалось сохранить виджет.'
+    if (selection.value) throw error
+    actionError.value = error instanceof RequestError && error.code === 'CONFLICT'
+      ? 'Карточку уже изменили. Проверьте обновлённый обзор.'
+      : error instanceof RequestError ? error.message : 'Не удалось сохранить. Проверьте подключение.'
   }
   finally {
     pending.value = false
   }
-}
-
-function resize(widget: WidgetView, size: WidgetSize) {
-  return change({ op: 'resize', widgetId: widget.id, sectionId: widget.sectionId, expectedVersion: widget.version, size })
-}
-
-function move(widgetId: string, destination: number) {
-  const items = props.items ?? []
-  const current = items.findIndex(widget => widget.id === widgetId)
-  const target = items[current]
-  if (!target || destination === current || destination < 0 || destination >= items.length) return
-  const beforeId = items[destination + (current < destination ? 1 : 0)]?.id ?? null
-  return change({ op: 'move', widgetId, sectionId: target.sectionId, expectedVersion: target.version, beforeId })
-}
-
-function startPointer(event: PointerEvent) {
-  suppressClick = false
-  if (pointer || pending.value || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)
-    || (event.pointerType === 'touch' && !props.editing)) return
-  const button = event.target.closest<HTMLElement>('[data-testid="widget-menu"]')
-  const widgetId = button?.closest<HTMLElement>('[data-widget-id]')?.dataset.widgetId
-  if (!button || !widgetId || (props.items?.length ?? 0) < 2) return
-  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, widgetId, button, moved: false }
-  button.setPointerCapture(event.pointerId)
-}
-
-function movePointer(event: PointerEvent) {
-  const current = pointer
-  if (!current || event.pointerId !== current.id) return
-  if (!current.moved && Math.hypot(event.clientX - current.x, event.clientY - current.y) < 8) return
-  current.moved = true
-  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-widget-id]')
-  dragTarget.value = target && grid.value?.contains(target) ? target.dataset.widgetId : undefined
-}
-
-function endPointer(event: PointerEvent) {
-  const current = pointer
-  if (!current || event.pointerId !== current.id) return
-  pointer = undefined
-  const target = dragTarget.value
-  dragTarget.value = undefined
-  if (!current.moved) return
-  suppressClick = true
-  if (!target || event.type !== 'pointerup') return
-  const destination = props.items?.findIndex(widget => widget.id === target) ?? -1
-  void move(current.widgetId, destination)
-}
-
-function filterClick(event: MouseEvent) {
-  if (!suppressClick || !event.detail) return
-  suppressClick = false
-  event.preventDefault()
-  event.stopPropagation()
 }
 </script>
 
@@ -126,20 +79,16 @@ function filterClick(event: MouseEvent) {
     <p aria-live="polite" class="sr-only">{{ notice }}</p>
     <GoalRows v-if="goals?.length" :goals="goals" class="mb-3" @open="(goal, opener) => emit('openGoal', goal, opener)" />
     <div
-      v-if="items?.length" ref="grid" data-testid="widget-grid" class="widget-grid min-w-0"
-      @pointerdown="startPointer" @pointermove="movePointer" @pointerup="endPointer" @pointercancel="endPointer"
-      @lostpointercapture="endPointer" @click.capture="filterClick"
+      v-if="arranged.length" ref="grid" data-testid="widget-grid" class="widget-grid relative min-w-0"
+      @keydown="onResizeKeydown"
     >
       <WidgetCard
-        v-for="(widget, index) in items" :key="widget.id"
+        v-for="widget in arranged" :key="widget.id"
         :widget="widget" :catalog="catalog" :time-zone="timeZone" :pending="pending" :editing="editing"
-        :has-previous="index > 0" :has-next="index < items.length - 1"
-        :class="{ 'widget-drop-target': dragTarget === widget.id && pointer?.widgetId !== widget.id }"
+        :sizing="sizingId === widget.id" :class="{ 'opacity-30': draggingId === widget.id }"
         @open="source => emit('open', source, widget)"
         @open-calculation="opener => emit('openCalculation', widget, opener)"
-        @resize="size => resize(widget, size)"
-        @move="direction => move(widget.id, index + direction)"
-        @change="change"
+        @settings="selection = $event"
       />
     </div>
     <div v-else-if="items && !goals?.length" class="space-y-2 py-5 text-sm text-muted">
@@ -152,26 +101,27 @@ function filterClick(event: MouseEvent) {
       </UButton>
     </div>
     <p v-else-if="!error && !items" role="status" class="py-5 text-sm text-muted">Загружаем обзор…</p>
+    <LazyWidgetSettingsDialog
+      v-if="selection" :selection="selection" :items="items ?? []" :catalog="catalog" :time-zone="timeZone"
+      :save="change" @closed="selection = undefined"
+    />
   </section>
 </template>
 
 <style scoped>
 .section-overview { container-type: inline-size; }
 .widget-grid {
-  --widget-grid-gap: 0.75rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--widget-grid-gap);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
-.widget-grid > [data-widget-size] { flex: 1 1 var(--widget-card-basis, 100%); }
-.widget-drop-target { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
-@container (min-width: 312px) {
-  .widget-grid > [data-widget-size="small"] { --widget-card-basis: calc((100% - var(--widget-grid-gap)) / 2); }
-}
+.widget-grid > [data-widget-size] { grid-column: span 2; }
+.widget-grid > [data-widget-size="small"] { grid-column: span 1; }
 @container (min-width: 600px) {
-  .widget-grid > [data-widget-size="small"] { --widget-card-basis: calc((100% - 2 * var(--widget-grid-gap)) / 3); }
-  /* Соседние средняя и широкая карточки могут занять один ряд. */
-  .widget-grid > [data-widget-size="medium"] { --widget-card-basis: calc((100% - var(--widget-grid-gap)) * 0.42); }
-  .widget-grid > [data-widget-size="wide"] { --widget-card-basis: calc((100% - var(--widget-grid-gap)) * 0.58); }
+  .widget-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .widget-grid > [data-widget-size="small"] { grid-column: span 2; }
+  .widget-grid > [data-widget-size="medium"] { grid-column: span 3; }
+  .widget-grid > [data-widget-size="wide"] { grid-column: span 4; }
+  .widget-grid > [data-widget-size="full"] { grid-column: 1 / -1; }
 }
 </style>
