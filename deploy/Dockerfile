@@ -1,5 +1,7 @@
 # Сборка: docker build -f deploy/Dockerfile -t noteai .
-FROM node:24-slim AS build
+FROM mirror.gcr.io/library/node:24-slim AS base
+
+FROM base AS build
 WORKDIR /src
 # Права задаём сами: на сервере файлы могут быть доступны только владельцу.
 COPY --chmod=644 package.json package-lock.json ./
@@ -8,7 +10,7 @@ COPY --chmod=755 . .
 ENV NODE_OPTIONS=--max-old-space-size=2048
 RUN npm run build && npm run build:tools
 
-FROM node:24-slim AS app
+FROM base AS app
 WORKDIR /app
 COPY --from=build /src/.output .output
 COPY --from=build /src/drizzle drizzle

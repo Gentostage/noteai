@@ -20,7 +20,18 @@ CADDYFILE_HASH=$(sha256sum "$src/deploy/Caddyfile" | cut -c1-16); export CADDYFI
 dc() { NOTEAI_VERSION=$1 docker compose --env-file "$base/.env" -f "$src/deploy/compose.yaml" "${@:2}"; }
 restore() { [ -z "$previous" ] || { dc "$previous" up -d --wait app && echo "Возвращена $previous"; }; }
 
-docker build -q -f "$src/deploy/Dockerfile" -t "noteai:$version" "$src"
+# Один образ для обеих стадий. При сбое pull Docker сохраняет прежнюю метку на этом движке.
+dockerfile=$src/deploy/Dockerfile
+node_image=$(awk '$1 == "FROM" && $4 == "base" { print $2; exit }' "$dockerfile")
+if ! timeout 180 docker pull "$node_image"; then
+  if ! docker image inspect "$node_image" >/dev/null 2>&1; then
+    echo "Не удалось получить $node_image, локальной копии нет. Выкладка отменена, приложение не останавливали." >&2
+    exit 1
+  fi
+  echo "Зеркало недоступно. Собираю из локальной копии $node_image." >&2
+fi
+# Встроенный сборщик использует то же хранилище образов, что и pull.
+docker build --builder "$(docker context show)" --pull=false -q -f "$dockerfile" -t "noteai:$version" "$src"
 dc "$version" up -d --wait postgres
 # Начатые ответы модели завершаются, новых записей во время копии и миграций нет.
 [ -z "$previous" ] || dc "$previous" stop app
