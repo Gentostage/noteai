@@ -8,6 +8,7 @@ defineProps<{
   error?: string
   changedMessage?: string
   deletedMessage?: string
+  hideCreate?: boolean
 }>()
 const emit = defineEmits<{ resolve: [keepLocal: boolean] }>()
 </script>
@@ -31,9 +32,10 @@ const emit = defineEmits<{ resolve: [keepLocal: boolean] }>()
         </section>
       </template>
     </div>
+    <slot />
     <p v-if="error" class="text-error">{{ error }}</p>
     <div class="flex flex-wrap gap-2">
-      <UButton type="button" variant="soft" :aria-disabled="busy || undefined" @click="!busy && emit('resolve', true)">
+      <UButton v-if="remote || !hideCreate" type="button" variant="soft" :aria-disabled="busy || undefined" @click="!busy && emit('resolve', true)">
         {{ remote ? 'Сохранить мой вариант' : 'Создать из черновика' }}
       </UButton>
       <UButton type="button" variant="ghost" color="neutral" :aria-disabled="busy || undefined" @click="!busy && emit('resolve', false)">

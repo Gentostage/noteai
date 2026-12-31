@@ -19,15 +19,20 @@ export function describeChange(changes: Change[], { affectsChat = false, byMessa
     }
     switch (kind) {
       case 'entry':
+        // Переименование доски и перенос колонки меняют подпись всех обратных ссылок её карточек.
+        if (before && 'body' in before && 'body' in after && after.area === 'boards' && after.folder
+          && (before.parentId !== after.parentId || (!after.parentId && before.title !== after.title))) allEntries = true
         for (const snapshot of [before, after]) {
           if (!snapshot || !('body' in snapshot)) continue
           targets.add(snapshot.area)
+
           if (allEntries) continue
           entries.add(snapshot.id)
           if (snapshot.parentId) entries.add(snapshot.parentId)
           // Меняется и отрывок «Ссылаются сюда». При удалении ветки привязки
           // в журнал не дублируются, поэтому список затронутых ID неполон.
           if (!snapshot.links && snapshot.body.includes('[[')) allEntries = true
+          for (const target of snapshot.related ?? []) entries.add(target)
           for (const link of snapshot.links ?? []) {
             entries.add(link.targetId)
             if (entries.size > maxIds) break

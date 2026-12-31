@@ -71,7 +71,7 @@ export function replaceArchive(settings: ExportSettings, input: Prepared | strin
         await writeBackup(tx, settings, generation, signal)
         await checkRestoreQuota(pool, archive.attachmentBytes)
         await emptyContent(tx)
-        await restoreMetadata(tx, archive.info.schemaVersion)
+        await restoreMetadata(tx, archive)
         await restoreTables(tx, signal)
         await validateDocuments(tx, archive, signal)
         await validateCatalog(tx, archive.info.timeZone, new Date(archive.info.exportedAt))

@@ -4,10 +4,12 @@ import { useDocumentDrafts, type DocumentDraft } from './useDocumentDrafts'
 
 export type EntryFields = Pick<EntryItem, 'title' | 'body' | 'startDate' | 'endDate' | 'startAt' | 'endAt' | 'done' | 'checkedLines' | 'reminder'>
   & { links?: EntryBinding[] }
-type EntryContext = Pick<EntryItem, 'area' | 'parentId' | 'labelSectionId' | 'expiresAt'>
+type BoardAddress = { board?: { id: string, cardId: string } }
+type DraftEntry = EntryItem & BoardAddress & { links?: EntryBinding[] }
+type EntryContext = Pick<EntryItem, 'area' | 'parentId' | 'labelSectionId' | 'expiresAt'> & BoardAddress
 type EntryChange = EntryFields & Extract<EntryCommand, { op: 'create' | 'update' }>
 type Pending = { clientId: string, commands: [EntryChange, ...EntryExtension['command'][]] }
-export type EntryDraft = DocumentDraft<EntryFields, EntryItem, Pending, EntryContext>
+export type EntryDraft = DocumentDraft<EntryFields, DraftEntry, Pending, EntryContext>
 
 const empty: EntryFields = {
   title: '', body: '', startDate: null, endDate: null, startAt: null, endAt: null, done: null, checkedLines: null, reminder: null,
@@ -18,8 +20,23 @@ function fields({ title, body, startDate, endDate, startAt, endAt, done, checked
     reminder: reminder ?? null, ...(links?.length && { links }) }
 }
 
-function context({ area, parentId, labelSectionId, expiresAt }: EntryContext) {
-  return { area, parentId, labelSectionId, expiresAt }
+function context({ area, parentId, labelSectionId, expiresAt, board }: EntryContext) {
+  return { area, parentId, labelSectionId, expiresAt, board }
+}
+
+// У двух одинаковых [[названий]] могут быть разные цели. Для безопасного
+// переноса правки на новую версию карточки сохраняем и исходные привязки.
+export function draftEntry({ entry, path, links }: EntryDetail): DraftEntry {
+  if (entry.area !== 'boards' || !path[0]) return entry
+  return {
+    ...entry, board: { id: path[0].id, cardId: entry.id },
+    links: links.flatMap(({ at, targetId }) => targetId ? [{ at, targetId }] : []),
+  }
+}
+
+function sameLinks(left: EntryBinding[] = [], right: EntryBinding[] = []) {
+  return left.length === right.length && left.every(({ at, targetId }, index) =>
+    at === right[index]?.at && targetId === right[index]?.targetId)
 }
 
 function sameChecks(left: number[] | null, right: number[] | null) {
@@ -33,8 +50,7 @@ export function entryDirty({ values, base, pending, conflict }: EntryDraft) {
     || values.startAt !== base.startAt || values.endAt !== base.endAt || values.done !== base.done
     || (values.reminder ?? null) !== (base.reminder ?? null)
     || !sameChecks(values.checkedLines, base.checkedLines)
-    || (values.links ?? []).length !== (base.links ?? []).length
-    || !!values.links?.some((link, index) => link.at !== base.links?.[index]?.at || link.targetId !== base.links?.[index]?.targetId)
+    || !sameLinks(values.links, base.links)
 }
 
 export function entryValidation({ title, body, startDate, endDate, startAt, endAt }: EntryFields) {
@@ -60,14 +76,17 @@ export function useEntryDrafts() {
       : { op: 'create', area: draft.area, parentId: draft.parentId, ...(!draft.parentId && { labelSectionId: draft.labelSectionId }), ...values }
     return { clientId: newUuid(), commands: [command] }
   }
-  const store = useDocumentDrafts<EntryFields, EntryItem, Pending, EntryContext>({
+  const store = useDocumentDrafts<EntryFields, DraftEntry, Pending, EntryContext>({
     storagePrefix: 'noteai:entry-draft:',
     empty,
     fields,
     context,
     dirty: entryDirty,
-    validate: entryValidation,
-    read: async id => (await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }))).entry,
+    validate: (values, draft) => draft.area === 'boards' && !values.title.trim() ? 'Укажите название карточки.' : entryValidation(values),
+    // Перенос или новая связь увеличивают версию, но не меняют редактируемые поля.
+    canRebase: (draft, remote) => draft.area === 'boards' && remote.area === 'boards'
+      && draft.base.title === remote.title && draft.base.body === remote.body && sameLinks(draft.base.links, remote.links),
+    read: async id => draftEntry(await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }))),
     prepare,
     async write(pending, editId) {
       const body = pending.commands.length === 1 ? { ...pending, editId } : pending
@@ -80,7 +99,7 @@ export function useEntryDrafts() {
     writtenFields: pending => fields(pending.commands[0]),
   })
 
-  function begin(parentId: string | null, entry?: EntryItem, initial?: Partial<EntryFields>, area: EntryArea = 'planner') {
+  function begin(parentId: string | null, entry?: DraftEntry, initial?: Partial<EntryFields>, area: EntryArea = 'planner') {
     return store.begin(entry ? context(entry) : { area, parentId, labelSectionId: null, expiresAt: null }, entry, initial)
   }
 
@@ -96,7 +115,7 @@ export function useEntryDrafts() {
     const { reminder, startDate, startAt } = { ...draft.values, ...patch }
     if (reminder) {
       const suitable = reminder === 'off' || ((startDate || startAt) && reminderOptions(!!startAt).includes(reminder))
-      if (draft.area === 'notes' || !suitable) patch = { ...patch, reminder: null }
+      if (draft.area !== 'planner' || !suitable) patch = { ...patch, reminder: null }
     }
     store.update(draft, patch)
   }

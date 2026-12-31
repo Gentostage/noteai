@@ -4,7 +4,7 @@ import { insideSchema, planSchema } from '../../shared/commands'
 import { aggregateSchema, decimalSchema, fieldTypeSchema } from '../../shared/fields'
 import { maxFileSize } from '../../shared/files'
 import { goalPeriodSchema } from '../../shared/goal-period'
-import { entryAreas } from '../../shared/planner'
+import { entryAreas, maxEntryRelations } from '../../shared/planner'
 import { reminderSchema } from '../../shared/reminders'
 import { ruleTextSchema } from '../../shared/rules'
 import { widgetSizes } from '../../shared/widgets'
@@ -31,6 +31,7 @@ const timestamps = { createdAt: instant, updatedAt: instant }
 const sectionId = id.nullable()
 const text = z.string()
 const area = z.enum(entryAreas)
+const related = id.array().max(maxEntryRelations).refine(ids => new Set(ids).size === ids.length)
 
 export const header = z.strictObject({
   formatVersion: z.union([z.literal(1), z.literal(2)]), exportedAt: instant,
@@ -55,7 +56,7 @@ const chatTargets = z.strictObject({
 // Схемы описывают публичный формат. Вложенные формулы, запросы и роли проверяет
 // движок, когда уже доступны все объекты, в том числе ссылки вперёд.
 export const rows = {
-  sidebarGroups: z.strictObject({ id: z.enum(['tables', 'notes']), name: name.max(80), version }),
+  sidebarGroups: z.strictObject({ id: z.enum(['tables', 'boards', 'notes']), name: name.max(80), version }),
   sections: z.strictObject({ ...named, builtin: area.nullable(), hiddenOnHome: flag, path }),
   collections: z.strictObject({
     ...named, sectionId: id, titleFieldId: id.nullable(), excludeFromTotalsFieldId: id.nullable(), event: object.nullable(), path,
@@ -83,12 +84,14 @@ export const rows = {
   memory: z.strictObject({ id, sectionId, title: text.max(100), text: text.max(200000), enabled: flag, createdBy, position, version })
     .refine(r => r.enabled ? ruleTextSchema.safeParse(r.text).success : [...r.text].length <= 100000),
   entries: z.strictObject({
-    id, area, folder: flag, pinned: flag.optional(), editedAt: instant.optional(),
+    id, area, folder: flag, pinned: flag.optional(), editedAt: instant.optional(), related: related.optional(),
     parentId: id.nullable(), position, title: text, body: text, labelSectionId: sectionId,
     done: flag.nullable(), doneAt: instant.nullable(), startDate: date, endDate: date, startAt: instant.nullable(),
     endAt: instant.nullable(), reminder: reminderSchema.nullish(), reminderSetAt: instant.nullish(), reminderVersion: version.optional(),
     expiresAt: instant.nullable(), checkedLines: z.int32().nonnegative().array().nullable(), version, createdBy, ...timestamps, path,
-  }).refine(entry => !entry.pinned || (entry.area === 'notes' && !entry.folder)),
+  }).refine(entry => !entry.pinned || (entry.area === 'notes' && !entry.folder))
+    .refine(entry => entry.area !== 'boards' || (!!entry.title.trim() && (entry.folder || entry.related !== undefined)))
+    .refine(entry => !entry.related?.length || (entry.area === 'boards' && !entry.folder)),
   reminders: z.strictObject({ entryId: id, handledAt: reminderInstant, snoozedUntil: reminderInstant.nullable() }),
   entryLinks: z.strictObject({ sourceId: id, at: z.int32().nonnegative(), targetId: id.nullable() }),
   files: attachment,

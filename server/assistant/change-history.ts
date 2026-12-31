@@ -42,6 +42,7 @@ function dependencies(parentId: string | null, snapshot: Snapshot, ids: Set<stri
   if ('expiresAt' in snapshot) {
     if (snapshot.parentId) ids.add(snapshot.parentId)
     if (snapshot.labelSectionId) ids.add(snapshot.labelSectionId)
+    for (const id of snapshot.related ?? []) ids.add(id)
   }
 }
 

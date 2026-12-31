@@ -9,7 +9,7 @@ export function useWorkspaceData(
 ) {
   const api = useNoteApi()
   const { sectionId, memory, entry: plannerPage } = pages
-  const { catalog, isHome, isPlanner, isNotebook, section, tabId, selectTab, collection } = active
+  const { catalog, isHome, isPlanner, isNotebook, isBoards, section, tabId, selectTab, collection } = active
   const home = shallowRef<HomeSnapshot>()
   const overviewCache = shallowRef(new Map<string, Overview>())
   const overviewError = ref(false)
@@ -33,7 +33,7 @@ export function useWorkspaceData(
     overviewStale = false
     const id = sectionId.value
     overviewRequest?.abort()
-    if (isPlanner.value || isNotebook.value) return
+    if (isPlanner.value || isNotebook.value || isBoards.value) return
     const controller = new AbortController()
     overviewRequest = controller
     overviewError.value = false

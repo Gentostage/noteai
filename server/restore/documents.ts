@@ -10,10 +10,15 @@ import type { Prepared } from './preview'
 export async function validateDocuments(tx: Tx, archive: Prepared, signal: AbortSignal) {
   await checkEntryTree(tx, 'archive', archive.info.timeZone)
   const bad = await tx.execute(sql`select 1 where
-    exists (select from app.entry_links l join app.entries e on e.id = l.target_id where e.folder)
+    exists (select from app.entry_links l join app.entries e on e.id = l.target_id where e.folder or e.area = 'boards')
     or exists (select from app.entry_reminders r join app.entries e on e.id = r.entry_id where e.area <> 'planner')
     or exists (select from app.entries e join app.sections s on e.label_section_id = s.id where s.builtin is not null)`)
   if (bad.rows.length) invalid('Проверьте назначение ссылок, меток и напоминаний в записях.')
+  // Архив не содержит удалённых документов. Их ID в списке могут остаться.
+  const related = await tx.execute(sql`select 1 where exists (
+    select from app.entries card join app.entries target on target.id = any(card.related)
+    where card.area = 'boards' and (target.folder or target.area = 'boards'))`)
+  if (related.rows.length) invalid('Карточку можно связать только с заметкой или делом.')
   const links = sql`select body, array(select l.at from app.entry_links l where l.source_id = e.id order by l.at) as positions
     from app.entries e where body like '%[[%' or exists (select from app.entry_links l where l.source_id = e.id)`
   for await (const batch of pages<{ body: string, positions: number[] }>(tx, signal, links, 16)) {

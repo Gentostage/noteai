@@ -111,6 +111,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
       case 'POST /api/photo-plans': return conversation.decidePhoto(request)
       case 'POST /api/proposals/confirm': return conversation.confirm(request)
 
+      case 'GET /api/boards': return planner.boards(event)
       case 'GET /api/planner/calendar': return planner.calendar(event)
       case 'GET /api/planner/entries': return planner.entries(event)
       case 'POST /api/planner/entries': return planner.edit(request)

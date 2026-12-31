@@ -39,7 +39,7 @@ export async function getSection(tx: Tx, id: string, archived = false) {
 
 function checkCustomSection(section: Pick<typeof sections.$inferSelect, 'id' | 'builtin'>) {
   if (section.builtin) {
-    const name = section.builtin === 'planner' ? 'Ежедневника' : 'Заметок'
+    const name = { planner: 'Ежедневника', notes: 'Заметок', boards: 'Досок' }[section.builtin]
     throw new EngineError('VALIDATION', `Структура «${name}» задана приложением.`, { sectionId: section.id })
   }
 }
@@ -293,6 +293,7 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
     .where(and(eq(sections.archived, false), visible ? eq(sections.id, visible) : undefined)).orderBy(sections.position, sections.id)
   const planner = activeSections.find(section => section.builtin === 'planner')
   const notes = activeSections.find(section => section.builtin === 'notes')
+  const boards = activeSections.find(section => section.builtin === 'boards')
   const customSections = activeSections.filter(section => !section.builtin)
   const activeCollections = await tx.select().from(collections)
     .where(and(eq(collections.archived, false), inArray(collections.sectionId, customSections.map(s => s.id))))
@@ -322,7 +323,8 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
       inArray(relations.targetCollectionId, [...collectionIds])))
     .orderBy(relations.position)
   return {
-    schemaVersion, sections: customSections, ...(planner && { planner }), ...(notes && { notes }), collections: activeCollections,
+    schemaVersion, sections: customSections, ...(planner && { planner }), ...(notes && { notes }), ...(boards && { boards }),
+    collections: activeCollections,
     fields: activeFields, options: activeOptions, relations: activeRelations,
   }
 }

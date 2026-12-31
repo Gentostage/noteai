@@ -10,6 +10,7 @@ export type MemoryPage = {
 }
 type Page = {
   sectionId: string | null
+  board?: { id: string, cardId?: string }
   entry?: { key: string, back: string, target: EntryTarget, versions?: 'list' | number }
   memory?: MemoryPage
   users?: boolean
@@ -29,12 +30,14 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   const savedNote = saved?.entry?.target.area === 'notes' && saved.entry.target.id && !saved.entry.versions && !saved.overlay
     ? saved.entry : undefined
   const page = shallowRef<Page>({
-    sectionId: savedNote || notebookAddress() ? saved?.sectionId ?? null : null,
+    sectionId: savedNote || saved?.board || notebookAddress() ? saved?.sectionId ?? null : null,
+    board: saved?.board,
     entry: savedNote,
   })
   let notebookId: string | undefined
   const overlay = ref<Overlay>()
   const sectionId = computed(() => page.value.sectionId)
+  const board = computed(() => page.value.board)
   const memory = computed(() => page.value.memory)
   const entry = computed(() => page.value.entry)
   const users = computed(() => page.value.users === true)
@@ -45,11 +48,12 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
 
   function canLeave(next: Page) {
     if (recordGuard.value && !recordGuard.value()) return false
-    return next.entry?.key === entry.value?.key || !leaveGuard.value || leaveGuard.value()
+    const sameEditor = next.entry?.key === entry.value?.key && next.board?.cardId === board.value?.cardId
+    return sameEditor || !leaveGuard.value || leaveGuard.value()
   }
 
-  function save(replace = true) {
-    const address: Address = { ...page.value, tab: tab.value, plannerTab: plannerTab.value, day: day.value, overlay: overlay.value }
+  function save(replace = true, current = page.value) {
+    const address: Address = { ...current, tab: tab.value, plannerTab: plannerTab.value, day: day.value, overlay: overlay.value }
     const state = { ...window.history.state, [historyKey]: address }
     const url = new URL(window.location.href)
     if (notebookId && sectionId.value === notebookId && !memory.value && !entry.value) url.searchParams.set('page', 'notes')
@@ -71,6 +75,15 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
     page.value = next
     overlay.value = undefined
     save(replace)
+  }
+
+  function moveCard(boardId: string, cardId: string) {
+    if (!board.value?.cardId) return
+    // При переносе из другого окна оставляем тот же редактор. Сначала «Назад»
+    // закроет карточку на новой доске, ещё один шаг вернёт исходную.
+    const moved = board.value.id !== boardId
+    if (moved) save(true, { sectionId: sectionId.value, board: { id: boardId } })
+    go({ sectionId: sectionId.value, board: { id: boardId, cardId } }, !moved)
   }
 
   function showOverlay(next: Overlay) {
@@ -108,7 +121,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
     if (next.entry && child?.parentId && next.entry.target.id === child.parentId) {
       next.entry.target.focusChildId = child.id
     }
-    page.value = { sectionId: next.sectionId, entry: next.entry, memory: next.memory, users: next.users }
+    page.value = { sectionId: next.sectionId, entry: next.entry, board: next.board, memory: next.memory, users: next.users }
     overlay.value = next.overlay
     tab.value = next.tab
     plannerTab.value = next.plannerTab
@@ -121,7 +134,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   })
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
-  return { sectionId, memory, entry, users, overlay, go, showOverlay, showVersions, closeVersions, identify, registerNotebook,
+  return { sectionId, memory, entry, board, users, overlay, go, moveCard, showOverlay, showVersions, closeVersions, identify, registerNotebook,
     back: () => window.history.back() }
 }
 
@@ -133,25 +146,14 @@ export function useEntryNavigation(
   const { entry: plannerPage } = pages
   const quickTarget = useAccountState<string | undefined>('open-quick-note')
 
-  // Дерево и Главная загружаются параллельно. Сохраняем последний выбор
-  // до появления ID встроенного раздела, если человек ещё на той же странице.
-  let openAfterCatalog: (() => void) | undefined
   watch(catalog, (model) => {
     if (model?.notes) pages.registerNotebook(model.notes.id)
-    openAfterCatalog?.()
-    openAfterCatalog = undefined
   }, { once: true })
 
   function openEntry(target: EntryTarget, origin?: string, replace?: boolean) {
-    if (!catalog.value) {
-      const from = window.history.state
-      openAfterCatalog = () => {
-        if (window.history.state === from) openEntry(target, origin, replace)
-      }
-      return
-    }
+    if (active.waitForCatalog(() => openEntry(target, origin, replace))) return
     const area = target.area ?? (isNotebook.value ? 'notes' : 'planner')
-    const id = catalog.value[area]?.id
+    const id = catalog.value?.[area]?.id
     if (!id) return
     const back = origin || (isHome.value ? 'Главная' : isNotebook.value ? 'Заметки'
       : isPlanner.value ? plannerTab.value === 'calendar' ? 'Календарь' : 'Дела' : active.section.value?.name ?? 'Ежедневник')

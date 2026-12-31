@@ -21,6 +21,7 @@ import { authorizeUndoTarget } from './undo'
 
 export { listNotes, listRules, readNote } from './rules'
 export { findEntries, readEntry, readNotebookPage, readNotebookTree } from './entry-read'
+export { readBoard, readBoards } from './boards'
 export { readNotebookVersion, readNotebookVersions } from './entry-versions'
 export { findEntryLinks, savedEntryLinks } from './entry-links'
 export { clearExpiredEntries } from './entry-life'

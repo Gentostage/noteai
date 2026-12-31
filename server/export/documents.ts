@@ -1,8 +1,10 @@
 import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { Tx } from '../db'
 import { entries, entryLinks } from '../db/schema'
+import { readRelatedEntries } from '../engine/entry-links'
 import { activeEntry, archiveUntil } from '../engine/entry-read'
-import { plannerMarkdown, quickMarkdown } from './markdown'
+import { boardCardMarkdown, plannerMarkdown, quickMarkdown } from './markdown'
+import { documentDirectories } from './paths'
 import { array, pages, selectColumns, type Staging } from './staging'
 
 async function documentPaths(tx: Tx, stage: Staging) {
@@ -13,7 +15,7 @@ async function documentPaths(tx: Tx, stage: Staging) {
   const paths = new Map<string, string>()
   function visit(parentId: string | null, directory?: string) {
     for (const entry of children.get(parentId) ?? []) {
-      const parent = directory ?? (entry.area === 'notes' ? 'Заметки' : 'Ежедневник')
+      const parent = directory ?? documentDirectories[entry.area]
       if (entry.folder) {
         const path = stage.directory(stage.paths.allocate(parent, entry.title))
         paths.set(entry.id, path + '/')
@@ -35,7 +37,7 @@ async function documentPaths(tx: Tx, stage: Staging) {
 }
 
 export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZone: string) {
-  const quickPath = stage.paths.allocate('Ежедневник', 'Быстрые заметки', '.md')
+  const quickPath = stage.paths.allocate(documentDirectories.planner, 'Быстрые заметки', '.md')
   const paths = await documentPaths(tx, stage)
   const at = now.toISOString()
   const keep = and(eq(entries.archived, false), isNull(entries.clearedAt),
@@ -43,17 +45,23 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
   const columns = selectColumns(entries, [
     'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
     'startDate', 'endDate', 'startAt', 'endAt', 'reminder', 'reminderSetAt', 'reminderVersion',
-    'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'editedAt',
+    'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'editedAt', 'related',
   ])
   async function* documents() {
     const query = sql`${columns} where ${keep} order by ${entries.position}, ${entries.id}`
     for await (const batch of pages<typeof entries.$inferSelect>(tx, stage.signal, query, 16)) {
+      const targetIds = [...new Set(batch.flatMap(entry => entry.related))]
+      const targets = await readRelatedEntries(tx, targetIds, at)
+      const titles = new Map(targets.map(({ id, title }) => [id, title]))
       const rows = []
       for (const entry of batch) {
         const quick = entry.expiresAt !== null
         const path = quick ? (new Date(entry.expiresAt!) > now ? quickPath : null) : paths.get(entry.id)!
         if (path && !quick && !entry.folder) {
-          await stage.write(path, entry.area === 'notes' ? entry.body : plannerMarkdown(entry, timeZone))
+          const contents = entry.area === 'boards' ? boardCardMarkdown(entry.body,
+            entry.related.map(id => titles.get(id)).filter(title => title !== undefined))
+            : entry.area === 'planner' ? plannerMarkdown(entry, timeZone) : entry.body
+          await stage.write(path, contents)
         }
         rows.push({ ...entry, editedAt: entry.editedAt ?? entry.updatedAt, path })
       }

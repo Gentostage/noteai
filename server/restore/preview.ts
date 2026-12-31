@@ -83,7 +83,7 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
           case 'fields': if (row.type === 'link' || row.computed) counts.links++; break
           case 'entries':
             if (row.area === 'planner') counts.tasks++
-            else if (!row.folder) counts.notes++
+            else if (row.area === 'notes' && !row.folder) counts.notes++
             oldFields ||= !('reminderVersion' in row && 'reminder' in row && 'reminderSetAt' in row)
             break
           case 'messages': oldFields ||= !('needsNewChat' in row); break
@@ -101,13 +101,13 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     const info = parsed.data
     if (files.size) invalid('В архиве есть вложения без описания в noteai.json.')
     for (const name of Object.keys(rows)) {
-      if (!found.has(name) && !(info.formatVersion === 1 && oldOptional.has(name))) invalid()
+      if (!found.has(name) && name !== 'sidebarGroups' && !(info.formatVersion === 1 && oldOptional.has(name))) invalid()
     }
     if (oldFields && info.formatVersion !== 1) invalid()
     queryCalendar(info.timeZone, new Date(info.exportedAt))
     signal.throwIfAborted()
     const preview: RestorePreview = { id: randomUUID(), exportedAt: info.exportedAt, counts }
-    return { root, manifest, info, preview, attachments, attachmentBytes, store, dispose }
+    return { root, manifest, info, preview, hasSidebarGroups: found.has('sidebarGroups'), attachments, attachmentBytes, store, dispose }
   }
   catch (error) {
     await dispose()

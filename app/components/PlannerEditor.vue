@@ -2,14 +2,12 @@
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { SectionMeta } from '#shared/model'
 import type { DataChange } from '#shared/live'
-import { entryTokens } from '#shared/entry-links'
 import {
   entryLines, type EntryArea, type EntryCommand, type EntryDetail, type EntryExtension,
-  type EntryLink, type EntryPeriod, type EntrySuggestion, type EntrySuggestions,
+  type EntryPeriod,
 } from '#shared/planner'
 import { effectiveReminder, reminderLabels, reminderOptions } from '#shared/reminders'
-import type { FollowLink } from '~/utils/editor-links'
-import { entryDirty, entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
+import { entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
 import { calendarPeriod, calendarTime } from '~/utils/plannerCalendar'
 
@@ -29,6 +27,7 @@ const emit = defineEmits<{
   list: [area: EntryArea]
   back: []
   changed: []
+  board: [boardId: string, cardId: string]
   quick: [id: string]
   memory: []
   archive: []
@@ -51,9 +50,6 @@ const modeAction = computed(() => viewingNote.value ? 'Редактироват�
 watch([draft, notebook], ([item, isNote]) => {
   viewingNote.value = isNote && !!item?.id && !!item.values.body.trim()
 })
-const links = shallowRef<EntryLink[]>([])
-const choices = shallowRef<{ token: FollowLink, items: EntrySuggestion[] }>()
-const opening = ref(false)
 const editor = useTemplateRef('editor')
 const backButton = useTemplateRef('backButton')
 const dateButton = useTemplateRef('dateButton')
@@ -71,12 +67,12 @@ const extension = computed(() => problem.value?.details?.extension)
 const accepted: EntryExtension['command'][] = []
 let proposedDate: EntryPeriod | undefined
 let proposedMove: EntryCommand | undefined
-const { send, pending } = useEntryAction(() => emit('changed'))
-const dirty = computed(() => !!draft.value && entryDirty(draft.value))
-const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
+const action = useEntryAction(() => emit('changed'))
+const { send, pending } = action
 const uploading = ref(false)
-const manageable = computed(() => !!draft.value?.id && !draft.value.busy && !pending.value && !dirty.value && !uploading.value)
-const values = computed(() => draft.value?.values)
+const { links, choices, opening, follow, bindTarget, prepareNavigation, manageable, dirty, values } =
+  useEntryLinks(props.store, draft, detail, uploading, failed, action, openRelated)
+const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
 const richText = computed(() => !values.value?.checkedLines)
 const attachable = computed(() => draft.value && !draft.value.expiresAt && !draft.value.conflict && richText.value && !pending.value)
 const showStatus = computed(() => dirty.value || validation.value || draft.value?.error || draft.value?.busy)
@@ -145,14 +141,6 @@ function closeMenu(event: Event) {
   if (document.activeElement?.closest('#entry-find')) event.preventDefault()
 }
 
-async function prepareNavigation(source: EntryDraft) {
-  if (source.busy) await new Promise<void>((resolve) => {
-    const stop = watch(() => source.busy, busy => { if (!busy) { stop(); resolve() } })
-  })
-  if (source !== draft.value || uploading.value || pending.value) return false
-  return !await props.store.flush(source) && source === draft.value && manageable.value
-}
-
 async function openVersions() {
   const source = draft.value
   if (!source?.id || opening.value) return
@@ -186,37 +174,6 @@ function enterText(event: KeyboardEvent) {
 
 function openRelated(id: string, area: EntryArea) {
   if (id !== draft.value?.id) emit('open', { id, area }, name.value)
-}
-
-async function bindTarget(token: FollowLink, target?: EntrySuggestion) {
-  const source = draft.value
-  if (!source?.id || !source.version || !manageable.value) return
-  choices.value = undefined
-  const commands: EntryCommand[] = []
-  if (!target) commands.push({ op: 'create', area: 'notes', title: token.title, ref: 'newNote' })
-  commands.push({ op: 'update', id: source.id, expectedVersion: source.version,
-    links: [{ at: token.at, targetId: target?.id ?? '$newNote' }] })
-  const saved = await send(commands)
-  if (saved && source === draft.value) openRelated(target?.id ?? saved.refs.newNote!, target?.area ?? 'notes')
-}
-
-async function follow(token: FollowLink) {
-  if (token.targetId && token.area) return openRelated(token.targetId, token.area)
-  const source = draft.value
-  if (!source || pending.value || opening.value) return
-  opening.value = true
-  try {
-    if (!await prepareNavigation(source)) return
-    // Удалённая цель сохраняет свой ID для отмены. Тёзку без выбора не подставляем.
-    if (token.targetId) return await bindTarget(token)
-    const result = await api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query: token.title }))
-    if (source !== draft.value) return
-    const items = result.items.filter(item => item.title.toLowerCase() === token.title.toLowerCase())
-    if (items.length > 1) choices.value = { token, items }
-    else await bindTarget(token, items[0])
-  }
-  catch { failed.value = 'Не удалось открыть ссылку. Проверьте подключение.' }
-  finally { opening.value = false }
 }
 
 function addChild() {
@@ -322,24 +279,6 @@ onBeforeUnmount(() => {
 watch(() => draft.value?.id, (id) => {
   if (id && draft.value && !props.target.id) emit('identify', id, draft.value.key)
 })
-watch(() => draft.value?.version, async (version, _, cleanup) => {
-  const current = values.value
-  const id = draft.value?.id
-  if (!version || !id || !current || dirty.value || version === detail.value?.entry.version
-    || !current.body.includes('[[') || current.body === detail.value?.entry.body) return
-  // Новые ссылки, вставленные как текст без выбора в подсказке, разрешает сервер.
-  const bound = new Set(current.links?.map(link => link.at))
-  if (!entryTokens(current.body).some(token => !bound.has(token.at))) return
-  const controller = new AbortController()
-  cleanup(() => controller.abort())
-  const query = new URLSearchParams({ sourceId: id, version: String(version) })
-  try {
-    const result = await api<{ links: EntryLink[] | null }>('/planner/links?' + query, { signal: controller.signal })
-    if (result.links && !dirty.value && draft.value?.version === version) links.value = result.links
-  }
-  catch { /* При открытии ссылки доступен обычный поиск цели. */ }
-}, { flush: 'post' })
-
 const invalidated = ref(false)
 watch(() => props.updates, (updates) => {
   const current = draft.value?.id ?? props.target.id
@@ -654,9 +593,12 @@ const menu = computed<DropdownMenuItem[][]>(() => {
               <UButton
                 v-for="source in detail.backlinks" :key="source.id" :data-open-entry="source.id"
                 variant="link" class="flex min-h-11 w-full flex-col items-start gap-0.5 px-0 text-start"
-                @click="openRelated(source.id, source.area)"
+                @click="source.boardId ? emit('board', source.boardId, source.id) : openRelated(source.id, source.area)"
               >
-                <span class="max-w-full truncate">{{ source.title || 'Без названия' }}</span>
+                <span class="flex w-full items-baseline gap-2">
+                  <span class="truncate">{{ source.title || 'Без названия' }}</span>
+                  <span v-if="source.boardTitle" class="ms-auto max-w-[42%] shrink-0 truncate text-[13px] font-normal text-muted">{{ source.boardTitle }}</span>
+                </span>
                 <span v-if="source.excerpt" class="w-full truncate text-[13px] font-normal text-muted">{{ source.excerpt }}</span>
               </UButton>
             </section>
@@ -665,14 +607,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
       </div>
     </div>
     <div id="entry-toolbar" class="shrink-0" />
-    <UModal v-if="choices" open title="Куда ведёт ссылка?" @update:open="!$event && (choices = undefined)">
-      <template #body>
-        <UButton
-          v-for="choice in choices.items" :key="choice.id" variant="ghost" color="neutral" class="min-h-11 w-full text-start"
-          @click="bindTarget(choices.token, choice)"
-        >{{ [choice.area === 'notes' ? 'Заметки' : 'Ежедневник', ...choice.path, choice.title].join(' / ') }}</UButton>
-      </template>
-    </UModal>
+    <EntryLinkChoices v-model="choices" @select="bindTarget" />
     <PlannerDates
       v-if="modal === 'date' && values" :time-zone="timeZone" :period="values" :choose-time="chooseTime"
       :busy="draft?.busy" :problem="problem?.message" :extension="extension?.label"

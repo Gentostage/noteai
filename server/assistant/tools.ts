@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { commandSchema, planSchema } from '../../shared/commands'
-import { entryCommandsSchema, findEntriesSchema } from '../../shared/planner'
+import { entryAreas, entryCommandsSchema, findEntriesSchema, type EntryArea } from '../../shared/planner'
 import { querySchema } from '../../shared/query'
 import { reminderSchema } from '../../shared/reminders'
 import { upcomingSchema } from '../../shared/upcoming'
@@ -29,7 +29,7 @@ import { planReply, writeReply } from './write-reply'
 
 type ToolContext = ChangeContext & {
   now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule,
-  photos?: ChatPhotos, builtin?: 'notes' | 'planner',
+  photos?: ChatPhotos, builtin?: EntryArea,
 }
 const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
   'createGoal', 'setGoalTarget', 'removeGoal', 'setInside'] as const
@@ -37,11 +37,12 @@ const compactValues = z.looseObject({}).optional()
 const cursor = z.int().nonnegative().optional()
 
 export function compactCatalog(catalog: Awaited<ReturnType<typeof describeCatalog>>) {
-  const { schemaVersion, sections, collections, planner, notes } = catalog
+  const { schemaVersion, sections, collections, planner, notes, boards } = catalog
   return {
     schemaVersion,
     ...(planner && { planner: { id: planner.id, name: planner.name } }),
     ...(notes && { notes: { id: notes.id, name: notes.name } }),
+    ...(boards && { boards: { id: boards.id, name: boards.name } }),
     sections: sections.map(({ id, name, hiddenOnHome }) => ({ id, name, hiddenOnHome: hiddenOnHome ?? false })),
     collections: collections.map(({ id, sectionId, name, event }) => ({ id, sectionId, name, ...(event ? { event } : {}) })),
   }
@@ -113,29 +114,36 @@ function tool<T>(name: string, description: string, schema: z.ZodType<T>, write:
   }
 }
 
-const tools = [
-  tool('findEntries', 'Поиск. folder:true — папки, false — записи. list:titles — заголовки для ссылок.',
+const entrySearchModel = z.strictObject({
+  area: z.enum(['planner', 'notes']).optional(), folder: z.boolean().optional(),
+  query: z.string().optional(), from: z.string().optional(), to: z.string().optional(),
+  state: z.enum(['open', 'done', 'note']).optional(), labelSectionId: z.string().nullable().optional(),
+  parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive', 'titles']).optional(), offset: cursor,
+})
+
+function entrySearchTool(modelSchema: z.ZodType) {
+  return tool('findEntries', 'Поиск. folder:true — папки, false — записи. list:titles — заголовки для ссылок.',
     z.union([findEntriesSchema, z.strictObject({ list: z.literal('titles'), query: z.string().optional(), offset: cursor })]),
     false, (args, ctx) => args.list === 'titles' ? findEntryLinks({ query: args.query, offset: args.offset }, ctx)
       : findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
-    z.strictObject({
-      area: z.enum(['planner', 'notes']).optional(), folder: z.boolean().optional(),
-      query: z.string().optional(), from: z.string().optional(), to: z.string().optional(),
-      state: z.enum(['open', 'done', 'note']).optional(), labelSectionId: z.string().nullable().optional(),
-      parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive', 'titles']).optional(), offset: cursor,
-    })),
+    modelSchema)
+}
+
+const tools = [
+  entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional() })),
   tool('readEntry', 'Запись, путь, дети. Продолжение по nextOffset и nextChildOffset.',
     z.strictObject({ id: z.uuid(), offset: cursor, childOffset: cursor }), false, async ({ id, offset = 0, childOffset = 0 }, ctx) => {
-      const { entry, path, children } = await readEntry(id, ctx)
+      const { entry, path, children, related } = await readEntry(id, ctx)
       const body = Array.from(entry.body)
       return {
         entry: { ...entry, body: body.slice(offset, offset + 8000).join('') }, path,
         children: children.slice(childOffset, childOffset + 20),
+        ...(related && { related }),
         ...(body.length > offset + 8000 && { nextOffset: offset + 8000 }),
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'create: area, ref?, title, body?, parentId?, labelSectionId?, quick?, folder?. Иначе id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId?. mark: done. pin: pinned (заметки). keep без срока, restore из архива. reminder (create/update planner): off выключить, null обычный. startAt: start в начале, 5m/15m/30m/1h/1d до (обычно 15m). Без времени: обычно morning в 9:00 первого дня, eve накануне в 18:00.',
+  tool('changeEntries', 'create: area, ref, title, body, parentId, labelSectionId, quick, folder. Правка: id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId. mark: done. pin: pinned. keep без срока, restore из архива. reminder (planner): off выключить, null обычный. С временем start или 5m/15m/30m/1h/1d до (обычно 15m). Без времени morning в 9:00, eve накануне в 18:00.',
     z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
       if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
       if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
@@ -246,16 +254,19 @@ const tools = [
 ]
 
 export const specs: ToolSpec[] = tools.map(t => t.spec)
+const entrySearchSpec = entrySearchTool(entrySearchModel).spec
+const withoutBoardSearch = specs.map(tool => tool.name === 'findEntries' ? entrySearchSpec : tool)
 const plannerNames = new Set([
   'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
 ])
-const plannerSpecs = specs.filter(tool => plannerNames.has(tool.name))
+const plannerSpecs = withoutBoardSearch.filter(tool => plannerNames.has(tool.name))
 export const areaSpecs: Record<ChatArea, ToolSpec[]> = {
   home: specs,
   // Предложения пересылки бывают только на Главной.
-  section: specs.filter(tool => tool.name !== 'confirmProposal'),
+  section: withoutBoardSearch.filter(tool => tool.name !== 'confirmProposal'),
   planner: plannerSpecs,
   notes: plannerSpecs.filter(tool => tool.name !== 'periodSummary'),
+  boards: specs.filter(tool => plannerNames.has(tool.name) && tool.name !== 'periodSummary'),
 }
 
 const viewPhotosSchema = z.strictObject({ messageId: z.uuid().toLowerCase().optional() })

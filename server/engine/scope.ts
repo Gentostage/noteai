@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import type { ChatScope } from '../../shared/chat'
 import type { EntryArea } from '../../shared/planner'
 import type { Command, ComputedField, InsideField } from '../../shared/commands'
@@ -86,11 +86,12 @@ export class ChatAccess {
 
   entryFilter() {
     if (this.entryArea) return eq(entries.area, this.entryArea)
-    if (this.entrySection) return eq(entries.labelSectionId, this.entrySection)
+    if (this.entrySection) return and(ne(entries.area, 'boards'), eq(entries.labelSectionId, this.entrySection))
   }
 
   requireArea(area: EntryArea) {
     if (this.entryArea && this.entryArea !== area) scopeViolation()
+    if (this.entrySection && area === 'boards') scopeViolation()
   }
 
   entryLabel(label: string | null) {

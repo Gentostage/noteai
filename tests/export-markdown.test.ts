@@ -17,6 +17,7 @@ function entry(patch: Partial<Entry> = {}): Entry {
     position: 1,
     title: '',
     body: '',
+    related: [],
     labelSectionId: null,
     done: null,
     doneAt: null,

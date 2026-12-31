@@ -17,6 +17,7 @@ const props = defineProps<{
   memory?: boolean
   planner?: boolean
   notebook?: boolean
+  boards?: boolean
   notesPage?: boolean
   sectionName?: string
   sections: SectionMeta[]
@@ -58,9 +59,10 @@ const lastReply = computed(() => props.state?.items.findLast(item => item.role =
 const sectionNames = computed(() => new Map(props.sections.map(section => [section.id, section.name])))
 const replyNotice = ref('')
 const title = computed(() => props.state?.details?.title ?? (props.planner ? 'Чат ежедневника'
-  : props.notebook ? 'Чат заметок'
+  : props.notebook ? 'Чат заметок' : props.boards ? 'Чат досок'
   : props.home ? 'Чат Главной' : props.sectionName ? 'Чат · ' + props.sectionName : 'Чат'))
 const placeholder = computed(() => props.memory ? 'Что запомнить?' : props.planner ? 'Запишите в ежедневник…'
+  : props.boards ? 'Что сделать на доске?'
   : props.notesPage ? 'Спросите или запишите…' : props.notebook ? 'Что сделать с заметкой?'
   : props.sectionName ? `Запишите в «${props.sectionName}»…` : 'Спросите или настройте…')
 const compact = computed(() => props.collapsed)

@@ -7,7 +7,7 @@ import { sidebarGroups } from '../db/schema'
 import { EngineError, parse } from './errors'
 
 const rename = z.strictObject({
-  id: z.enum(['tables', 'notes']), name: z.string().trim().min(1).max(80),
+  id: z.enum(['tables', 'boards', 'notes']), name: z.string().trim().min(1).max(80),
   expectedVersion: z.int().positive(), clientId: messageSchema.shape.clientId,
 })
 

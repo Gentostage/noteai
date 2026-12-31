@@ -11,6 +11,7 @@ import {
 } from '../db/schema'
 import { filesFor } from '../files/storage'
 import { exportDocuments } from './documents'
+import { documentDirectories } from './paths'
 import { array, pages, selectColumns, Staging } from './staging'
 import { exportTables } from './tables'
 import { zip } from './zip'
@@ -103,7 +104,7 @@ export async function prepareExport(settings: ExportSettings, signal: AbortSigna
   const dispose = () => rm(root, { recursive: true, force: true })
   try {
     const stage = new Staging(root, signal)
-    for (const name of ['Заметки', 'Ежедневник', 'Таблицы', 'Файлы']) stage.directory(name)
+    for (const name of [...Object.values(documentDirectories), 'Таблицы', 'Файлы']) stage.directory(name)
     // Обычный withTransaction берёт блокировку каталога, несовместимую с записью.
     // Здесь все SELECT видят один и тот же снимок, не удерживая строку каталога.
     const prepare = async (tx: Tx) => {

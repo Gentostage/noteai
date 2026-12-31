@@ -1,12 +1,12 @@
 import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
-import type { EntryArea, EntryCommand, NotebookRestoreCommand } from '../../shared/planner'
+import { maxEntryRelations, type EntryArea, type EntryCommand, type NotebookRestoreCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
-import { checkArea, checkAttachments, entryValues, invalidEntry, keptNote } from './entry-content'
+import { boardParentMessage, checkArea, checkAttachments, entryValues, invalidEntry, keptNote, validBoardParent } from './entry-content'
 import { quickExpiry } from './entry-life'
 import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
-import { linkTitle, syncEntryLinks } from './entry-links'
+import { entryLinkTargets, linkTitle, syncEntryLinks } from './entry-links'
 import { entryPeriod, reminderFor, rescheduled, shiftedPeriod, type EntryShift } from './entry-time'
 import { checkEntryTree } from './entry-tree'
 import { activeEntry, archiveUntil } from './entry-read'
@@ -72,6 +72,20 @@ async function labelFor(tx: Tx, requested: string | null | undefined, parent: Ro
   if (parent && requested !== undefined && requested !== label) invalidEntry('Подзаписи наследуют метку родителя. Измените метку корня или перенесите запись.')
   if (label && label !== fallback && (await getSection(tx, label)).builtin) invalidEntry('Выберите метку пользовательского раздела.')
   return label
+}
+
+async function changeRelations(tx: Tx, before: string[], relate: string[], unrelate: string[], at: string) {
+  const removed = new Set(unrelate)
+  const added = [...new Set(relate)]
+  if (added.some(id => before.includes(id))) invalidEntry('Эта запись уже связана с карточкой.')
+  if (unrelate.some(id => !before.includes(id))) invalidEntry('У карточки нет такой связи.')
+  const next = [...new Set([...before.filter(id => !removed.has(id)), ...added])]
+  if (next.length > maxEntryRelations) invalidEntry(`К карточке можно привязать до ${maxEntryRelations} записей.`)
+  if (added.length) {
+    const targets = await tx.select({ id: entries.id }).from(entries).where(and(inArray(entries.id, added), entryLinkTargets(at)))
+    if (targets.length !== added.length) invalidEntry('Для связи выберите активную заметку или дело.')
+  }
+  return next
 }
 
 function journalRow(parentId: string, before: Row | null, after: Row, technical = false): Change {
@@ -169,10 +183,21 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       || (cmd.op === 'create' && (cmd.quick || cmd.checkedLines)))) {
       invalidEntry('Фото можно прикрепить к обычной заметке или делу. Для новой записи укажите quick:false без checkedLines.')
     }
-    const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area ?? (folder ? 'notes' : parent?.area ?? access?.entryArea ?? 'planner')
+    const inheritedArea = parent?.area ?? access?.entryArea
+    const area = ('area' in cmd ? cmd.area : undefined) ?? before?.area
+      ?? (folder && inheritedArea !== 'boards' ? 'notes' : inheritedArea ?? 'planner')
     access?.requireArea(area)
+    if (before && area !== before.area && (area === 'boards' || before.area === 'boards')) {
+      invalidEntry('Перенос между досками и другими разделами недоступен.')
+    }
     if (parent && parent.area !== area) invalidEntry('Подзаписи должны быть в одном разделе с родителем. Перенесите ветку в нужный раздел.')
     if (parent?.area === 'notes' && !parent.folder) invalidEntry('В «Заметках» можно положить запись только в папку. Выберите папку или корень.')
+    if (area === 'boards') {
+      if (!validBoardParent(folder, parent)) invalidEntry(boardParentMessage)
+      if (cmd.op === 'move' && folder && Boolean(before!.parentId) !== Boolean(parent)) {
+        invalidEntry('При переносе доска остаётся в корне, а колонка внутри доски.')
+      }
+    }
     const section = builtin.find(row => row.area === area)?.id
     if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
     if ('restoreVersion' in cmd) {
@@ -190,19 +215,27 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       }
       if (!(cmd.title ?? before?.title)) invalidEntry('Укажите название папки.')
     }
+    if (cmd.op === 'delete' && cmd.expectedCardCount !== undefined && (area !== 'boards' || !folder)) {
+      invalidEntry('Число карточек проверяется только при удалении доски или колонки.')
+    }
     if (parent?.expiresAt) invalidEntry('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)
+    let related: string[] | undefined
+    if ((cmd.op === 'create' || cmd.op === 'update') && (cmd.relate || cmd.unrelate)) {
+      if (area !== 'boards' || folder) invalidEntry('Связь с заметкой или делом доступна только в карточке доски.')
+      related = await changeRelations(tx, before?.related ?? [], cmd.relate?.map(resolve) ?? [], cmd.unrelate?.map(resolve) ?? [], at)
+    }
     let links = 'links' in cmd ? cmd.links?.map(link => ({ ...link, targetId: resolve(link.targetId) })) : undefined
     if (cmd.op === 'create') {
       if (cmd.ref && refs.has(cmd.ref)) invalidEntry('Имя локальной ссылки уже занято.')
-      if (cmd.quick && area === 'notes') invalidEntry('Быстрые записи со сроком хранения доступны только в ежедневнике.')
+      if (cmd.quick && area !== 'planner') invalidEntry('Быстрые записи со сроком хранения доступны только в ежедневнике.')
       const data = { folder, ...entryValues(cmd, null), ...entryPeriod(cmd, null, timeZone).period }
       if (access) checkAttachments('', data.body, clock.photoNames)
-      checkArea(area, data)
+      checkArea(area, { ...data, labelSectionId: label })
       const [after] = await tx.insert(entries).values({
         ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
-        editedAt: at,
+        related, editedAt: at,
         reminder: reminderFor(cmd, data, area),
         reminderSetAt: data.startAt || data.startDate ? at : null,
         expiresAt: cmd.quick && !parentId ? quickExpiry(data, now, timeZone) : null, doneAt: data.done ? at : null,
@@ -230,7 +263,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
         invalidEntry('В «Заметках» порядок определяется названием. Укажите только папку или корень.')
       }
       patch = { area, parentId, labelSectionId: label }
-      if (area === 'planner') {
+      if (area !== 'notes') {
         const moved = await reposition(tx, section, area, before, parentId, cmd.beforeId ? resolve(cmd.beforeId) : null, now, access)
         extra.push(...moved.changes)
         patch.position = moved.position
@@ -241,8 +274,8 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       if ([cmd.body, cmd.append, cmd.replace, cmd.linkTo].filter(value => value !== undefined).length > 1) {
         invalidEntry('Для текста выберите одно действие: append, replace, linkTo или body.')
       }
-      if (access && area === 'notes' && cmd.body !== undefined) {
-        invalidEntry('Сохраните остальной текст заметки. Для дополнения используйте append, для замены фрагмента — replace:{from,to}.')
+      if (access && (area === 'notes' || area === 'boards') && cmd.body !== undefined) {
+        invalidEntry('Сохраните остальной текст. Для дополнения используйте append, для замены фрагмента — replace:{from,to}.')
       }
       let data = cmd
       if (cmd.linkTo) {
@@ -254,7 +287,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       }
       const timing = entryPeriod(cmd, before, timeZone)
       shift = timing.shift
-      patch = { ...entryValues(data, before), ...timing.period, labelSectionId: label,
+      patch = { ...entryValues(data, before), ...timing.period, labelSectionId: label, ...(related && { related }),
         reminder: reminderFor(cmd, timing.period, area, before) }
       if (access && patch.body !== undefined) checkAttachments(before.body, patch.body, clock.photoNames)
     }
@@ -275,6 +308,11 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
         ...(before.area !== area && { area }),
       }
       extra.push(...await changeBranch(tx, section, ids, cascade, clock, access, shift))
+      // Версия родителя не меняется при добавлении и переносе карточек.
+      if (cmd.op === 'delete' && cmd.expectedCardCount !== undefined
+        && extra.filter(({ after }) => 'folder' in after && !after.folder).length !== cmd.expectedCardCount) {
+        throw new EngineError('CONFLICT', 'Число карточек изменилось. Проверьте содержимое перед удалением.')
+      }
     }
     const after = await save(tx, before, patch, now)
     if (cmd.op === 'update' || before.body !== after.body) await syncEntryLinks(tx, before, after, at, links, access)

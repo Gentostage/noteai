@@ -51,13 +51,24 @@ it('сохраняет закрепление, время правки и под
 }))
 
 // Выгружены кодом d0e410e и 2f5375c на пустых базах с одной заметкой и диалогом.
-it('восстанавливает заметки и чат без новых полей из обоих прежних форматов', () => withTemporaryDatabase(async (pool) => {
+it('восстанавливает заметки и чат из обоих прежних форматов и добавляет встроенные доски', () => withTemporaryDatabase(async (pool) => {
   for (const version of ['0023', '0025']) {
     const old = JSON.parse(await readFile(`tests/fixtures/export-${version}.json`, 'utf8'))
-    await replace(pool, await pack(old))
-    const restored = await capture(pool)
-    expect(restored.data.entries[0]).toMatchObject({ ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt })
-    expect(restored.data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], []])
+    const { sidebarGroups: _sidebarGroups, ...withoutSidebar } = old
+    for (const legacy of [old, withoutSidebar]) {
+      await replace(pool, await pack(legacy))
+      const restored = await capture(pool)
+      expect(restored.data.entries[0]).toMatchObject({
+        ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt, related: [],
+      })
+      expect(restored.data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], []])
+      expect(restored.data.sections).toEqual(expect.arrayContaining([
+        ...old.sections, expect.objectContaining({ builtin: 'boards', name: 'Доски', hiddenOnHome: true, path: 'Доски/' }),
+      ]))
+      expect(restored.data.sidebarGroups).toEqual(expect.arrayContaining([
+        ...old.sidebarGroups, { id: 'boards', name: 'Доски', version: 1 },
+      ]))
+    }
   }
 }))
 

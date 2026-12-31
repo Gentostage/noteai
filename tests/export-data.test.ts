@@ -42,7 +42,7 @@ async function capture(pool: Pool) {
 it('на пустой базе выдаёт читаемый архив и учитывает каждую системную таблицу', () => withTemporaryDatabase(async (pool) => {
   const { files, data } = await capture(pool)
   expect([...files.keys()].sort()).toEqual([
-    'Заметки/', 'Ежедневник/', 'Таблицы/', 'Файлы/', 'Ежедневник/Быстрые заметки.md', 'noteai.json',
+    'Заметки/', 'Ежедневник/', 'Доски/', 'Таблицы/', 'Файлы/', 'Ежедневник/Быстрые заметки.md', 'noteai.json',
   ].sort())
   expect(data).toMatchObject({
     formatVersion: 2, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [],
@@ -52,6 +52,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
   expect(data.sections).toEqual(expect.arrayContaining([
     expect.objectContaining({ builtin: 'notes', path: 'Заметки/' }),
     expect.objectContaining({ builtin: 'planner', path: 'Ежедневник/' }),
+    expect.objectContaining({ builtin: 'boards', path: 'Доски/' }),
   ]))
   const included = {
     catalog_state: 'schemaVersion', sidebar_groups: 'sidebarGroups', sections: 'sections', collections: 'collections',

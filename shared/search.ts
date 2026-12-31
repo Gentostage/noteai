@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const searchGroup = z.enum(['notes', 'planner', 'records'])
+const searchGroup = z.enum(['notes', 'planner', 'cards', 'records'])
 
 export const searchSchema = z.strictObject({
   query: z.string().trim().min(1).max(300),
@@ -15,10 +15,12 @@ export type SearchInput = z.input<typeof searchSchema>
 type SearchItem = { id: string, title: string, excerpt?: string }
 export type SearchNote = SearchItem & { parentId: string | null }
 export type SearchTask = SearchItem & { date: string | null, done: boolean }
+export type SearchCard = SearchItem & { boardId: string, boardTitle: string }
 export type SearchRecord = SearchItem & { sectionId: string, collectionId: string, collectionName: string }
 export type SearchPage<T> = { items: T[], more: boolean }
 export type SearchResult = {
   notes?: SearchPage<SearchNote>
   planner?: SearchPage<SearchTask>
+  cards?: SearchPage<SearchCard>
   records?: SearchPage<SearchRecord>
 }

@@ -241,7 +241,8 @@ const tryForward = tryWrite + 'настрой или запиши её дост�
 
 function entryIds(changes: Entry[]) {
   return changes.flatMap(({ kind, after, undone }) =>
-    kind === 'entry' && 'expiresAt' in after && !after.folder && !after.archived && !undone ? [after.id] : [])
+    kind === 'entry' && 'expiresAt' in after && !after.archived && !undone
+      && (!after.folder || (after.area === 'boards' && !after.parentId)) ? [after.id] : [])
 }
 
 async function decideReply(

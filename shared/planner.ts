@@ -2,9 +2,10 @@ import { z } from 'zod'
 import type { FileInfo } from './files'
 import { reminderSchema, type Reminder } from './reminders'
 
-export const entryAreas = ['planner', 'notes'] as const
+export const entryAreas = ['planner', 'notes', 'boards'] as const
 export type EntryArea = typeof entryAreas[number]
 const area = z.enum(entryAreas).optional()
+export const maxEntryRelations = 100
 
 export type EntryPeriod = {
   startDate: string | null
@@ -42,9 +43,10 @@ export type EntryItem = EntryPreview & {
 }
 export type EntryBinding = { at: number, targetId: string }
 export type EntryLink = { at: number, targetId: string | null, title: string | null, area: EntryArea | null }
-export type EntrySuggestion = { id: string, title: string, path: string[], area: EntryArea }
+export type EntrySuggestion = { id: string, title: string, path: string[], area: EntryArea, task?: boolean }
 export type EntrySuggestions = { items: EntrySuggestion[], more: boolean }
-export type EntryBacklink = { id: string, title: string, area: EntryArea, excerpt: string }
+export type EntryRelation = { id: string, title: string, area: EntryArea }
+export type EntryBacklink = EntryRelation & { excerpt: string, boardId?: string, boardTitle?: string }
 export type EntryDetail = {
   entry: EntryItem
   files: FileInfo[]
@@ -52,6 +54,7 @@ export type EntryDetail = {
   children: EntryPreview[]
   links: EntryLink[]
   backlinks: EntryBacklink[]
+  related?: EntryRelation[]
 }
 export type EntryPage = { items: EntryPreview[], more: boolean }
 export type NotebookTree = { items: Pick<EntryPreview, 'id' | 'title' | 'folder' | 'parentId' | 'version' | 'pinned'>[] }
@@ -87,6 +90,8 @@ const time = z.union([
 ])
 const content = {
   links: z.array(z.strictObject({ at: z.int().nonnegative(), targetId: entryId })).max(20000).optional(),
+  relate: z.array(entryId).max(maxEntryRelations).optional(),
+  unrelate: z.array(entryId).max(maxEntryRelations).optional(),
   title: z.string().trim().max(300).optional(),
   body: z.string().refine(value => Array.from(value).length <= 100000, {
     message: 'Текст записи должен содержать не более 100 000 символов.',
@@ -119,7 +124,7 @@ const entryCommandSchema = z.discriminatedUnion('op', [
   }),
   z.strictObject({ op: z.literal('mark'), ...target, done: z.boolean() }),
   z.strictObject({ op: z.literal('pin'), id: entryId, expectedVersion: z.int().positive(), pinned: z.boolean() }),
-  z.strictObject({ op: z.literal('delete'), ...target }),
+  z.strictObject({ op: z.literal('delete'), ...target, expectedCardCount: z.int().nonnegative().optional() }),
   z.strictObject({ op: z.literal('keep'), ...target, area }),
   z.strictObject({ op: z.literal('archiveQuick'), ...target }),
   z.strictObject({ op: z.literal('restore'), ...target }),

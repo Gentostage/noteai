@@ -9,7 +9,7 @@ import type { EntryArea } from './planner'
 type Entity = { id: string, version: number, position: number, archived: boolean }
 type NamedEntity = Entity & { name: string }
 export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean, builtin?: EntryArea | null }
-export type SidebarGroup = { id: 'tables' | 'notes', name: string, version: number }
+export type SidebarGroup = { id: 'tables' | 'boards' | 'notes', name: string, version: number }
 export type CollectionMeta = NamedEntity & { sectionId: string, titleFieldId: string | null, excludeFromTotalsFieldId?: string | null, event?: EventSpec | null }
 export type FieldMeta = NamedEntity & {
   collectionId: string
@@ -28,6 +28,7 @@ export type Catalog = {
   sections: SectionMeta[]
   planner?: SectionMeta
   notes?: SectionMeta
+  boards?: SectionMeta
   collections: CollectionMeta[]
   fields: FieldMeta[]
   options: OptionMeta[]

@@ -1,6 +1,7 @@
+import type { SidebarGroup as Group } from '#shared/model'
 import { entryTitle, type NotebookTree } from '#shared/planner'
 
-export type SidebarGroup = 'tables' | 'notes'
+export type SidebarGroup = Group['id']
 export type SidebarEntry = NotebookTree['items'][number]
 export type SidebarTreeRow = {
   entry: SidebarEntry
@@ -18,7 +19,7 @@ function titleOf(entry: SidebarEntry) {
 export function useSidebarTree(items: () => SidebarEntry[], temporary: () => SidebarEntry | undefined) {
   const storage = useAccountStorage()
   const settingsKey = storage.key('sidebar-expansion')
-  const groups = reactive<Record<SidebarGroup, boolean>>({ tables: true, notes: true })
+  const groups = reactive<Record<SidebarGroup, boolean>>({ tables: true, boards: true, notes: true })
   const expanded = ref(new Set<string>())
   const byId = computed(() => new Map(items().map(entry => [entry.id, entry])))
   const folders = computed(() => items().filter(entry => entry.folder))
@@ -88,8 +89,9 @@ export function useSidebarTree(items: () => SidebarEntry[], temporary: () => Sid
   onMounted(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(settingsKey) ?? (storage.legacy ? localStorage.getItem('noteai:sidebar-expansion') : null) ?? '{}')
-      if (typeof saved?.tables === 'boolean') groups.tables = saved.tables
-      if (typeof saved?.notes === 'boolean') groups.notes = saved.notes
+      for (const group of Object.keys(groups) as SidebarGroup[]) {
+        if (typeof saved?.[group] === 'boolean') groups[group] = saved[group]
+      }
       if (Array.isArray(saved?.folders)) expanded.value = new Set(saved.folders.filter((id: unknown) => typeof id === 'string'))
     }
     catch {
@@ -97,8 +99,8 @@ export function useSidebarTree(items: () => SidebarEntry[], temporary: () => Sid
     }
   })
 
-  watch([() => groups.tables, () => groups.notes, () => [...expanded.value]], ([tables, notes, folders]) => {
-    try { localStorage.setItem(settingsKey, JSON.stringify({ tables, notes, folders })) }
+  watch([() => ({ ...groups }), () => [...expanded.value]], ([groupState, folders]) => {
+    try { localStorage.setItem(settingsKey, JSON.stringify({ ...groupState, folders })) }
     catch {
       // Раскрытие остаётся доступным в текущем окне.
     }

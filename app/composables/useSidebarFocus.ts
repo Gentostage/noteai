@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { useSidebarTree } from './useSidebarTree'
 
-type SidebarSelection = { profile: boolean, entryId?: string, selected: string | null, notes?: { id: string } }
+type SidebarSelection = { profile: boolean, entryId?: string, activeBoardId?: string, selected: string | null, notes?: { id: string } }
 
 export function useSidebarFocus(
   sidebar: Readonly<Ref<HTMLElement | null>>,
@@ -26,11 +26,13 @@ export function useSidebarFocus(
     if (focus(input, true)) return
     const key = activeRow()
     if (focus(key && rowButton(key) || undefined, true)) return
-    focus(rowButton(selection.selected === selection.notes?.id ? 'notes' : 'home'), true)
+    const group = selection.activeBoardId ? 'boards' : selection.selected === selection.notes?.id ? 'notes' : 'home'
+    focus(rowButton(group), true)
   }
 
   function activeRow() {
     if (selection.profile) return 'profile'
+    if (selection.activeBoardId) return selection.activeBoardId
     if (selection.entryId && tree.byId.value.has(selection.entryId)) return selection.entryId
     return selection.selected ?? 'home'
   }

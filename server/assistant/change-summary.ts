@@ -2,13 +2,16 @@ import type { EntryArea } from '../../shared/planner'
 import type { Entry } from './change-history'
 
 type Kind = Entry['kind']
-type DisplayKind = Kind | 'note' | 'folder' | 'entryToNotes' | 'entryToPlanner'
+type DisplayKind = Kind | 'note' | 'folder' | 'entryToNotes' | 'entryToPlanner' | ReturnType<typeof boardEntryKind>
 type Action = 'add' | 'edit' | 'delete' | 'archive' | 'restore' | 'mark' | 'unmark' | 'move' | 'keep'
 const forms: Record<DisplayKind, [string, string, string, 'm' | 'f' | 'n']> = {
   record: ['запись', 'записи', 'записей', 'f'],
   entry: ['запись в ежедневнике', 'записи в ежедневнике', 'записей в ежедневнике', 'f'],
   note: ['заметка', 'заметки', 'заметок', 'f'],
   folder: ['папка', 'папки', 'папок', 'f'],
+  board: ['доска', 'доски', 'досок', 'f'],
+  column: ['колонка', 'колонки', 'колонок', 'f'],
+  card: ['карточка', 'карточки', 'карточек', 'f'],
   entryToNotes: ['запись из ежедневника в заметки', 'записи из ежедневника в заметки', 'записей из ежедневника в заметки', 'f'],
   entryToPlanner: ['запись из заметок в ежедневник', 'записи из заметок в ежедневник', 'записей из заметок в ежедневник', 'f'],
   section: ['раздел', 'раздела', 'разделов', 'm'],
@@ -45,6 +48,10 @@ export function entryArea({ area }: { area?: EntryArea }): EntryArea {
   return area ?? 'planner'
 }
 
+export function boardEntryKind({ folder, parentId }: { folder: boolean, parentId: string | null }) {
+  return folder ? (parentId ? 'column' : 'board') : 'card'
+}
+
 export function changeAction({ kind, before, after }: Entry): Action {
   if (!before) return 'add'
   if ('expiresAt' in before && 'expiresAt' in after) {
@@ -72,6 +79,7 @@ export function changeAction({ kind, before, after }: Entry): Action {
 function displayKind({ kind, before, after }: Entry, action: Action): DisplayKind {
   if (kind !== 'entry' || !('expiresAt' in after)) return kind
   const area = entryArea(after)
+  if (area === 'boards') return boardEntryKind(after)
   if (action === 'move' && before && 'expiresAt' in before && entryArea(before) !== area) {
     return area === 'notes' ? 'entryToNotes' : 'entryToPlanner'
   }

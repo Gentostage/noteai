@@ -305,7 +305,7 @@ it('миграция с 0021 не поднимает старые сигналы
       ('Срок пока в будущем', now() + interval '2 hours'),
       ('Срок уже прошёл, начало ещё впереди', now() + interval '5 minutes')`)
     const {
-      reminder: _setting, reminderSetAt: _setAt, reminderVersion: _rev, pinned: _pinned, editedAt: _editedAt, ...legacy
+      reminder: _setting, reminderSetAt: _setAt, reminderVersion: _rev, pinned: _pinned, editedAt: _editedAt, related: _related, ...legacy
     } = getTableColumns(entries)
     const [old] = await database.select(legacy).from(entries).where(eq(entries.title, 'Ранее 2'))
     const [planner] = await database.select().from(sections).where(eq(sections.builtin, 'planner'))

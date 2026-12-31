@@ -6,7 +6,7 @@ import { entryLines } from '../../shared/planner'
 import { effectiveReminder, reminderLabels } from '../../shared/reminders'
 import type { EdgeSnapshot, Field, PlannerEntry, RecordSnapshot, Snapshot } from '../db/schema'
 import type { History } from './change-history'
-import { entryArea, type changeAction } from './change-summary'
+import { boardEntryKind, entryArea, type changeAction } from './change-summary'
 
 type Action = ReturnType<typeof changeAction>
 
@@ -32,18 +32,20 @@ function noteTransition(from: string, to: string) {
   return transition(noteExcerpt(from, at), noteExcerpt(to, at))
 }
 
-const entrySectionNames = { planner: 'Ежедневник', notes: 'Заметки' }
+const entrySectionNames = { planner: 'Ежедневник', notes: 'Заметки', boards: 'Доски' }
+const boardNouns = { board: ['доску', 'доски'], column: ['колонку', 'колонки'], card: ['карточку', 'карточки'] } as const
 
 export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | null, action: Action,
   history: History, timeZone: string): ChangeDetail[] {
   const area = entryArea(after)
   const note = area === 'notes'
   const folder = after.folder
+  const boardKind = area === 'boards' ? boardEntryKind(after) : undefined
   const cleared = Boolean(after.clearedAt || before?.clearedAt)
   const title = cleared ? '' : after.title || before?.title
   const name = title ? ` «${noteExcerpt(title)}»` : ''
-  const caption = (folder ? 'папку' : note ? 'заметку' : 'запись в ежедневнике') + name
-  const noun = folder ? 'папки' : note ? 'заметки' : 'записи в ежедневнике'
+  const caption = (boardKind ? boardNouns[boardKind][0] : folder ? 'папку' : note ? 'заметку' : 'запись в ежедневнике') + name
+  const noun = boardKind ? boardNouns[boardKind][1] : folder ? 'папки' : note ? 'заметки' : 'записи в ежедневнике'
   const subject = noun + name
   const label = action === 'keep' ? `Оставил ${caption} без срока хранения` : `${verbs[action]} ${caption}`
   if (cleared) return [{ label, value: 'Текст быстрой заметки очищен' }]
@@ -56,6 +58,10 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
     if (!id) return note ? 'В корне заметок' : 'В корне ежедневника'
     const parentName = history.name(id)
     if (parentName && !detailed) return parentName
+    if (boardKind) {
+      const location = boardKind === 'column' ? 'На доске' : 'В колонке'
+      return parentName ? `${location} «${parentName}»` : location
+    }
     const snapshot = history.lookup(id)?.after
     // У папок из миграции может ещё не быть снимка в журнале.
     const parentFolder = snapshot && 'expiresAt' in snapshot ? snapshot.folder : note && 'folder' in after
@@ -69,6 +75,19 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
   const end = date(after.endDate, after.endAt)
   const reminder = (item: PlannerEntry) => item.startDate || item.startAt || item.reminder
     ? reminderLabels[effectiveReminder(item.reminder, !!item.startAt)] : '—'
+  const relations: ChangeDetail[] = []
+  if (boardKind === 'card') {
+    const previous = new Set(before?.related ?? [])
+    const current = new Set(after.related ?? [])
+    const relatedTitles = (ids: Iterable<string>, other: Set<string>) => [...ids].filter(id => !other.has(id)).map(id => {
+      const target = history.lookup(id)?.after
+      return target && 'expiresAt' in target && target.title ? `«${noteExcerpt(target.title)}»` : 'Запись'
+    }).join(', ')
+    const added = relatedTitles(current, previous)
+    const removed = relatedTitles(previous, current)
+    if (added) relations.push({ label: `Связал ${caption}`, value: added })
+    if (removed) relations.push({ label: `Убрал связи ${subject}`, value: removed })
+  }
   if (!before || action === 'delete' || action === 'restore' || action === 'archive') {
     const value = [
       after.body && noteExcerpt(after.body), after.done !== null && status(after.done),
@@ -77,7 +96,7 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
       start !== '—' && `Начало ${start}`, end !== '—' && `Конец ${end}`,
       after.reminder && `Напоминание — ${reminder(after)}`,
     ].filter(Boolean).join(' · ')
-    return [{ label, value: value || undefined }]
+    return [{ label, value: value || undefined }, ...relations]
   }
 
   const details: ChangeDetail[] = []
@@ -85,7 +104,7 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
     details.push({ label: `Название ${noun}`, value: noteTransition(before.title || '—', after.title || '—') })
   }
   if (before.body !== after.body) {
-    details.push({ label: `Текст ${subject}`, value: noteTransition(before.body || '—', after.body || '—') })
+    details.push({ label: `${boardKind ? 'Описание' : 'Текст'} ${subject}`, value: noteTransition(before.body || '—', after.body || '—') })
   }
   if (Boolean(before.pinned) !== Boolean(after.pinned)) {
     details.push({ label: `${after.pinned ? 'Закрепил' : 'Открепил'} ${caption}` })
@@ -122,6 +141,7 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
     details.push({ label: `Напоминание ${subject}`, value: transition(reminder(before), reminder(after)) })
   }
   if (action === 'keep') details.push({ label })
+  details.push(...relations)
   return details.length ? details : [{ label }]
 }
 

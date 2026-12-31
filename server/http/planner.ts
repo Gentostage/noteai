@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { messageSchema } from '../../shared/commands'
 import { findEntriesSchema, manualEntryCommandsSchema } from '../../shared/planner'
 import {
-  changeEntries, findEntries, findEntryLinks, plannerCalendar, readEntry, readNotebookPage, readNotebookTree, readReminders,
+  changeEntries, findEntries, findEntryLinks, plannerCalendar, readBoard, readBoards, readEntry, readNotebookPage, readNotebookTree, readReminders,
   readNotebookVersion, readNotebookVersions, respondToReminders, savedEntryLinks,
 } from '../engine'
 import { parse } from '../engine/errors'
@@ -13,6 +13,7 @@ import { readJson } from './body'
 const editEntries = z.strictObject({
   clientId: messageSchema.shape.clientId, editId: z.uuid().optional(),
 })
+const boardsQuery = z.strictObject({ id: z.uuid().optional() })
 const notesQuery = z.strictObject({ limit: z.coerce.number().int().min(1).lt(2147483647).default(30) })
 const versionNumber = z.coerce.number().int().positive().max(2147483647)
 const versionId = z.uuid().toLowerCase()
@@ -73,6 +74,10 @@ export function plannerRoutes({ pool, timeZone, checkQuota }: ApiContext) {
 
   return {
     entries, links, edit, respond, version, versions,
+    boards: (event: H3Event) => {
+      const { id } = parse(boardsQuery, getQuery(event))
+      return id ? readBoard(id, { pool }) : readBoards({ pool })
+    },
     calendar: (event: H3Event) => plannerCalendar(getQuery(event), { pool, timeZone }),
     reminders: () => readReminders({ pool, timeZone }),
     tree: () => readNotebookTree({ pool }),

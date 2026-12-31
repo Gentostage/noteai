@@ -11,7 +11,7 @@ import { isHomeWidgetChange } from '../engine/scope'
 import { isOverviewMaterialization } from '../engine/widgets'
 import { describeEntry } from './change-details'
 import { changeHistory, type Entry } from './change-history'
-import { changeLabel } from './change-summary'
+import { boardEntryKind, changeLabel } from './change-summary'
 import { isDestination, replacedParts } from './proposals'
 import { localDay, spending, usageByMessage } from './spending'
 import type { PeriodSummary } from '../engine/period-summary'
@@ -152,11 +152,16 @@ export async function summarizeStep(pool: Pool, messageId: string, step: ChatSte
       return { ok, label: items.some(entry => entry.folder) ? 'Проверил заметки и папки' : 'Проверил заметки' }
     }
     if (items?.length && items.every(entry => entry.area === 'planner')) return { ok, label: 'Проверил ежедневник' }
+    if (items?.length && items.every(entry => entry.area === 'boards')) return { ok, label: 'Проверил доски' }
   }
   if (name === 'readEntry') {
     const entry = (result as EntryDetail | undefined)?.entry
     if (entry?.area === 'notes') return { ok, label: entry.folder ? 'Открыл папку' : 'Прочитал заметку' }
     if (entry?.area === 'planner') return { ok, label: 'Прочитал запись в ежедневнике' }
+    if (entry?.area === 'boards') {
+      const boardLabels = { board: 'Открыл доску', column: 'Открыл колонку', card: 'Прочитал карточку' }
+      return { ok, label: boardLabels[boardEntryKind(entry)] }
+    }
   }
   const report = name === 'periodSummary' ? periodReport(result as PeriodSummary, timeZone) : undefined
   return { ok, label: labels[name] ?? 'Готово', ...(report?.length && { report }) }
@@ -202,10 +207,12 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
           when j.kind = 'widget' then 'Настройка обзора'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
           when j.kind = 'entry' and j.after->>'area' = 'notes' then coalesce(nullif(j.after->>'title', ''), 'Заметка')
+          when j.kind = 'entry' and j.after->>'area' = 'boards' then j.after->>'title'
           when j.kind = 'entry' then coalesce(nullif(j.after->>'title', ''), 'Запись в ежедневнике')
           else coalesce(nullif(j.after->>'title', ''), 'Запись в памяти') end,
         g.created_at, coalesce(s.name, case
           when j.kind = 'entry' and j.after->>'area' = 'notes' then 'Заметки'
+          when j.kind = 'entry' and j.after->>'area' = 'boards' then 'Доски'
           when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
         g.position::bigint * 2 + 1, true
       from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal', 'record', 'widget')

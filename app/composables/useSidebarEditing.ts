@@ -1,5 +1,7 @@
+import type { BoardSummary } from '#shared/boards'
 import type { Command } from '#shared/commands'
 import type { SectionMeta } from '#shared/model'
+import type { EntryCommand } from '#shared/planner'
 import { RequestError } from './useNoteApi'
 import type { useSidebarFocus } from './useSidebarFocus'
 import type { SidebarEntry, SidebarGroup, useSidebarTree } from './useSidebarTree'
@@ -7,13 +9,16 @@ import type { useWorkspacePanel } from './useWorkspacePanel'
 
 type GroupTarget = { type: 'group', key: SidebarGroup }
 export type SectionTarget = { type: 'section', section: SectionMeta, schemaVersion?: number }
+export type BoardTarget = { type: 'board', board: BoardSummary }
 type EntryTarget = { type: 'entry', entry: SidebarEntry }
 type CreateTarget = { type: 'create', entry: SidebarEntry }
-export type MenuTarget = EntryTarget | SectionTarget | GroupTarget
-type EditTarget = MenuTarget | CreateTarget
+type CreateBoardTarget = { type: 'createBoard' }
+export type MenuTarget = EntryTarget | SectionTarget | BoardTarget | GroupTarget
+type EditTarget = MenuTarget | CreateTarget | CreateBoardTarget
 
 type SidebarEditingProps = {
   sections: SectionMeta[]
+  boards: BoardSummary[]
   groupNames: Record<SidebarGroup, string>
   saveGroup: (key: SidebarGroup, name: string) => Promise<void>
   beforeChange: ReturnType<typeof useWorkspacePanel>['beforeChange']
@@ -21,9 +26,19 @@ type SidebarEditingProps = {
 type SidebarEditingEmit =
   & ((event: 'entriesChanged') => void)
   & ((event: 'sectionsChanged') => void)
+  & ((event: 'boardsChanged') => void)
   & ((event: 'openNote', id: string) => void)
+  & ((event: 'openBoard', id: string) => void)
 
 const newEntryKey = 'new-entry'
+const newBoardKey = 'new-board'
+const initialColumns = ['Идеи', 'В работе', 'Готово']
+
+function editingGroup(target: Exclude<EditTarget, GroupTarget>): SidebarGroup {
+  if (target.type === 'section') return 'tables'
+  if (target.type === 'board' || target.type === 'createBoard') return 'boards'
+  return 'notes'
+}
 
 export function useSidebarEditing(
   props: SidebarEditingProps,
@@ -36,6 +51,7 @@ export function useSidebarEditing(
   const api = useNoteApi()
   const toast = useToast()
   const entryAction = useEntryAction(() => emit('entriesChanged'))
+  const boardAction = useEntryAction(() => emit('boardsChanged'))
   const edit = shallowRef<EditTarget>()
   const name = ref('')
   const busy = ref(false)
@@ -61,16 +77,26 @@ export function useSidebarEditing(
     }
     return props.sections
   })
+  const visibleBoards = computed(() => {
+    const target = edit.value
+    if (target?.type === 'board' && !props.boards.some(board => board.id === target.board.id)) {
+      return [...props.boards, target.board]
+    }
+    return props.boards
+  })
 
   function targetId(target: EditTarget) {
     if (target.type === 'group') return target.key
     if (target.type === 'section') return target.section.id
+    if (target.type === 'board') return target.board.id
+    if (target.type === 'createBoard') return newBoardKey
     return target.entry.id
   }
 
   function targetTitle(target: MenuTarget) {
     if (target.type === 'group') return props.groupNames[target.key]
     if (target.type === 'section') return target.section.name
+    if (target.type === 'board') return target.board.title || 'Без названия'
     return tree.titleOf(target.entry)
   }
 
@@ -108,8 +134,10 @@ export function useSidebarEditing(
       name.value = target.entry.title
     }
     else {
-      if (target.type === 'section') groups.tables = true
-      name.value = targetTitle(target)
+      if (target.type !== 'group') groups[editingGroup(target)] = true
+      if (target.type === 'createBoard') name.value = ''
+      else if (target.type === 'board') name.value = target.board.title
+      else name.value = targetTitle(target)
     }
     editOriginal = name.value
     edit.value = target
@@ -124,9 +152,13 @@ export function useSidebarEditing(
     }, opener)
   }
 
+  function startCreateBoard(opener?: HTMLElement) {
+    beginEdit({ type: 'createBoard' }, opener)
+  }
+
   function toggleGroup(group: SidebarGroup) {
     const target = edit.value
-    if (target && groups[group] && (group === 'notes' ? target.type === 'entry' || target.type === 'create' : target.type === 'section')) {
+    if (target && target.type !== 'group' && groups[group] && editingGroup(target) === group) {
       if (busy.value) return
       stopEdit(group, false)
     }
@@ -171,6 +203,21 @@ export function useSidebarEditing(
         await props.saveGroup(target.key, title)
       }
       else if (target.type === 'section') await changeSection(target, title)
+      else if (target.type === 'board') {
+        const { id, version } = target.board
+        if (!await boardAction.send({ op: 'update', id, expectedVersion: version, title })) return
+      }
+      else if (target.type === 'createBoard') {
+        const columns: EntryCommand[] = initialColumns.map(columnTitle => ({
+          op: 'create', area: 'boards', parentId: '$board', folder: true, title: columnTitle,
+        }))
+        const result = await boardAction.send([{ op: 'create', area: 'boards', ref: 'board', folder: true, title }, ...columns])
+        const id = result?.refs.board
+        if (!id) return
+        stopEdit('boards')
+        emit('openBoard', id)
+        return
+      }
       else if (target.type === 'entry') {
         const { id, version } = target.entry
         if (!await props.beforeChange(id)) return
@@ -202,6 +249,7 @@ export function useSidebarEditing(
   function cancelName() {
     const target = edit.value
     if (!target || busy.value) return
+    if (target.type === 'createBoard') return stopEdit('boards')
     stopEdit(target.type === 'create' ? target.entry.parentId ?? 'notes' : targetId(target))
   }
 
@@ -233,8 +281,8 @@ export function useSidebarEditing(
   }
 
   return {
-    edit, name, busy, editId, startingTitle, temporaryEntry, visibleSections,
-    targetId, targetTitle, followTreeChange, beginEdit, startCreate, toggleGroup, saveName, cancelName,
-    entryAction, changeSection, notifyError, moveEntry, pinEntry,
+    edit, name, busy, editId, startingTitle, temporaryEntry, visibleSections, visibleBoards,
+    targetId, targetTitle, followTreeChange, beginEdit, startCreate, startCreateBoard, toggleGroup, saveName, cancelName,
+    entryAction, boardAction, changeSection, notifyError, moveEntry, pinEntry,
   }
 }

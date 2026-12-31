@@ -6,6 +6,7 @@ import { prepareQuery } from '../engine/query'
 import { queryCalendar } from '../engine/query/filters'
 import { recordProjection } from '../engine/records'
 import { csvTable } from './csv'
+import { documentDirectories } from './paths'
 import { array, chunks, pages, type Staging } from './staging'
 
 export async function* calculatedPages(tx: Tx, signal: AbortSignal, id: string, columns: Field[], now: Date, timeZone: string) {
@@ -95,9 +96,8 @@ export async function* exportTables(tx: Tx, stage: Staging, now: Date, timeZone:
     await stage.write(path, csv(tx, stage.signal, item.id, active, now, timeZone))
   }
 
-  const builtins = { notes: 'Заметки/', planner: 'Ежедневник/' }
   yield ',"sections":' + JSON.stringify(groups.map(group => ({
-    ...group, path: group.builtin ? builtins[group.builtin] : directories.has(group.id) ? directories.get(group.id) + '/' : null,
+    ...group, path: group.builtin ? documentDirectories[group.builtin] + '/' : directories.has(group.id) ? directories.get(group.id) + '/' : null,
   })))
   yield ',"collections":' + JSON.stringify(tables.map(item => ({ ...item, path: paths.get(item.id) ?? null })))
   yield ',"fields":' + JSON.stringify(columns)

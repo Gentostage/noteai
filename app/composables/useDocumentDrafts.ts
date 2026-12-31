@@ -23,7 +23,8 @@ type DraftOptions<Fields, Item, Pending, Context> = {
   fields: (value: Fields | Item) => Fields
   context: (item: Item) => Context
   dirty: (draft: DocumentDraft<Fields, Item, Pending, Context>) => boolean
-  validate: (values: Fields) => string
+  validate: (values: Fields, context: Context) => string
+  canRebase?: (draft: DocumentDraft<Fields, Item, Pending, Context>, remote: Item) => boolean
   read: (id: string) => Promise<Item>
   prepare: (draft: DocumentDraft<Fields, Item, Pending, Context>) => Pending
   write: (pending: Pending, editId: string) => Promise<DocumentVersion & { groupId: string }>
@@ -124,16 +125,26 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
     persist(draft)
   }
 
+  function changedWhileEditing(draft: Draft, remote: Item | null) {
+    if (remote && !draft.conflict && options.canRebase?.(draft, remote)) {
+      Object.assign(draft, options.context(remote))
+      draft.version = remote.version
+      draft.editId = newUuid()
+      draft.groupId = undefined
+      draft.error = ''
+      schedule(draft)
+    }
+    else draft.conflict = { remote }
+    persist(draft)
+  }
+
   function reconcile(draft: Draft, remote: Item | null) {
     if (draft.busy || draft.pending || draft.version === undefined || (remote && remote.version < draft.version)) return
     if (remote?.version === draft.version) {
       Object.assign(draft, options.context(remote))
       return
     }
-    if (!remote || options.dirty(draft)) {
-      draft.conflict = { remote }
-      persist(draft)
-    }
+    if (!remote || options.dirty(draft)) changedWhileEditing(draft, remote)
     else adopt(draft, remote)
   }
 
@@ -148,7 +159,7 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
     cancelTimer(draft)
     if (draft.busy || draft.conflict || (!online.value && !prepared) || !options.dirty(draft)) return
     if (!draft.pending) {
-      if (options.validate(draft.values)) return
+      if (options.validate(draft.values, draft)) return
       draft.pending = prepared ?? options.prepare(draft)
       persist(draft)
     }
@@ -177,8 +188,8 @@ export function useDocumentDrafts<Fields extends object, Item extends DocumentVe
             const remote = await get(draft.id)
             if (draft.editId !== editId) return
             if (!remote || remote.version !== draft.version) {
-              draft.conflict = { remote }
               draft.error = ''
+              changedWhileEditing(draft, remote)
             }
           }
           catch { if (draft.editId === editId) draft.pending = pending }

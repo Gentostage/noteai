@@ -1,6 +1,7 @@
 import type { RuleSuggestion } from './rules'
 import type { DataChange } from './live'
 import type { FileInfo } from './files'
+import type { EntryArea } from './planner'
 
 export const replyKinds = ['saved', 'answer', 'clarification'] as const
 export type PeriodReport = { heading: string, rows: { label: string, value: string }[] }[]
@@ -14,7 +15,7 @@ export type StoredChatTarget = { kind: 'entry' | 'section' | 'collection', id: s
 export type ChatTarget = StoredChatTarget & {
   originalLabel?: string
   sectionId?: string
-  area?: 'notes' | 'planner'
+  area?: EntryArea
   unavailable?: boolean
 }
 export type ProposalPart = {

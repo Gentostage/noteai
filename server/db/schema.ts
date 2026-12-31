@@ -13,7 +13,7 @@ import type { CellValue, ChartMeta } from '../../shared/model'
 import { widgetSizes, type WidgetBinding, type WidgetBlock, type WidgetStyle } from '../../shared/widgets'
 import { replyKinds, type ChatTransition, type PhotoPlan, type StoredChatTarget } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
-import { entryAreas, type EntryBinding } from '../../shared/planner'
+import { entryAreas, maxEntryRelations, type EntryBinding } from '../../shared/planner'
 import type { Reminder } from '../../shared/reminders'
 import type { ModelPricing } from '../assistant/pricing'
 
@@ -36,7 +36,7 @@ export const restorations = app.table('restorations', {
 })
 
 export const sidebarGroups = app.table('sidebar_groups', {
-  id: text({ enum: ['tables', 'notes'] }).primaryKey(),
+  id: text({ enum: ['tables', 'boards', 'notes'] }).primaryKey(),
   name: text().notNull(),
   version: integer().notNull().default(1),
   clientId: text('client_id'),
@@ -87,6 +87,7 @@ export const entries = app.table('entries', {
   position: integer().generatedByDefaultAsIdentity(),
   title: text().notNull().default(''),
   body: text().notNull().default(''),
+  related: uuid().array().notNull().default(sql`'{}'::uuid[]`),
   labelSectionId: uuid('label_section_id').references(() => sections.id),
   done: boolean(),
   doneAt: instant('done_at'),
@@ -118,14 +119,22 @@ export const entries = app.table('entries', {
     or (${t.startAt} is not null and ${t.reminder} in ('start', '5m', '15m', '30m', '1h', '1d'))))`),
   check('entry_length', sql`char_length(${t.body}) <= 100000 and char_length(${t.title}) <= 300`),
   check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
-  check('entry_folder', sql`not ${t.folder} or (${t.area} = 'notes' and btrim(${t.title}) <> '' and ${t.body} = '')`),
+  check('entry_folder', sql`not ${t.folder} or (${t.area} in ('notes', 'boards') and btrim(${t.title}) <> '' and ${t.body} = '')`),
   check('entry_pinned', sql`not ${t.pinned} or (${t.area} = 'notes' and not ${t.folder} and not ${t.archived})`),
-  check('entry_area', sql`${t.area} = 'planner' or (${t.area} = 'notes'
+  check('entry_area', sql`${t.area} = 'planner' or (${t.area} in ('notes', 'boards')
     and ${t.startDate} is null and ${t.startAt} is null and ${t.endDate} is null and ${t.endAt} is null
     and ${t.done} is null and ${t.doneAt} is null and ${t.checkedLines} is null
     and ${t.expiresAt} is null and ${t.clearedAt} is null)`),
+  check('entry_board', sql`${t.area} <> 'boards' or (${t.title} ~ '[^[:space:]]'
+    and ${t.labelSectionId} is null and ${t.reminderSetAt} is null and (${t.folder} or ${t.parentId} is not null))`),
+  check('entry_related', sql`case
+    when cardinality(${t.related}) = 0 then true
+    when ${t.area} = 'boards' and not ${t.folder} and array_ndims(${t.related}) = 1 and array_lower(${t.related}, 1) = 1
+      then cardinality(${t.related}) <= ${sql.raw(String(maxEntryRelations))} and array_position(${t.related}, null) is null
+    else false end`),
   index('entry_area_order').on(t.area, t.position, t.id).where(sql`not ${t.archived}`),
   index('entry_children').on(t.parentId, t.position).where(sql`not ${t.archived}`),
+  index('entry_board_related').using('gin', t.related).where(sql`${t.area} = 'boards' and not ${t.archived} and not ${t.folder}`),
   index('entry_notebook_recent').on(t.pinned, sql`coalesce(${t.editedAt}, ${t.updatedAt}) desc`, t.id)
     .where(sql`${t.area} = 'notes' and not ${t.folder} and not ${t.archived}`),
   index('entry_dates').on(t.startDate).where(sql`not ${t.archived} and ${t.startDate} is not null`),
@@ -445,10 +454,11 @@ export type Rule = typeof rules.$inferSelect
 type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
-// В сохранённых снимках журнала до 0026 этих двух полей нет.
-export type PlannerEntry = Omit<typeof entries.$inferSelect, 'pinned' | 'editedAt'> & {
+// Прежние снимки журнала сохраняют форму записи на момент изменения.
+export type PlannerEntry = Omit<typeof entries.$inferSelect, 'pinned' | 'editedAt' | 'related'> & {
   pinned?: boolean
   editedAt?: string | null
+  related?: string[]
   links?: EntryBinding[]
 }
 export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }

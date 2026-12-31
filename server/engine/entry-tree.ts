@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import type { EntryExtension, EntryPeriod } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, type Change } from '../db/schema'
+import { boardParentMessage, validBoardParent } from './entry-content'
 import { localDay } from './entry-time'
 import { EngineError } from './errors'
 
@@ -126,6 +127,9 @@ export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', time
   const byId = new Map(rows.map(row => [row.id, row]))
   const invalid = new Map<Node, Node[]>()
   for (const row of rows) {
+    if (row.area === 'boards' && !validBoardParent(row.folder, byId.get(row.parentId ?? '') ?? null)) {
+      throw new EngineError('DEPENDENCY', boardParentMessage)
+    }
     let check = !!(row.startDate || row.startAt)
     let affected = relocated.has(row.id) || resized.has(row.id)
     let id = row.parentId

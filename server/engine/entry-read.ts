@@ -11,7 +11,7 @@ import { db, withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
 import { resolveFiles } from '../files'
 import { EngineError, parse } from './errors'
-import { entryRelations } from './entry-links'
+import { entryRelations, readRelatedEntries } from './entry-links'
 import { chatAccess, scopeViolation } from './scope'
 
 type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
@@ -111,9 +111,9 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
   const at = now.toISOString()
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
-    if (filter.area) access?.requireArea(filter.area)
-    if (filter.folder) access?.requireArea('notes')
-    const area = filter.area ?? (filter.folder ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
+    const area = filter.area ?? (filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
+    if (area) access?.requireArea(area)
+    if (filter.folder && area !== 'boards') access?.requireArea('notes')
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
     const text = sql`${entries.title} || ' ' || ${entries.body}`
@@ -144,16 +144,17 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
     const totals = countedEntries(tx, at)
-    const [entry] = await tx.select({
+    const [row] = await tx.select({
       ...entryPreviewColumns, ...entryCounts(totals),
-      checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt),
+      checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt), related: entries.related,
     }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id)).where(and(
       eq(entries.id, entryId), access?.entryFilter(), or(available(at, timeZone, false), available(at, timeZone, true)),
     ))
-    if (!entry) {
+    if (!row) {
       if (access?.sectionId) scopeViolation()
       throw new EngineError('NOT_FOUND', 'Запись не найдена или удалена.')
     }
+    const { related: relatedIds, ...entry } = row
     const path: EntryDetail['path'] = []
     if (entry.parentId) {
       const { rows } = await tx.execute<{ id: string, title: string, label: string | null }>(sql`
@@ -171,10 +172,12 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
     }
     const children: EntryPreview[] = entry.childCount ? await entryPreviews(tx, at)
       .where(and(eq(entries.parentId, entryId), access?.entryFilter(), activeEntry(entries, at)))
-      .orderBy(...entry.folder ? notebookOrder : [entries.position, entries.id]) : []
-    const related = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
+      .orderBy(...entry.area === 'notes' ? notebookOrder : [entries.position, entries.id]) : []
+    const relations = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
+    const related = entry.area === 'boards' && !entry.folder ? await readRelatedEntries(tx, relatedIds, at) : undefined
     const files = scope || entry.folder || entry.expiresAt || entry.checkedLines
       ? [] : await resolveFiles(tx, entryFileTokens(entry.body).map(token => token.name))
-    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, files, ...related }
+    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, files, ...relations,
+      ...(related && { related }) }
   }, 'read')
 }

@@ -12,6 +12,7 @@ it('пустая база и повторный запуск миграций с
     const database = db(pool)
     const builtins = await database.select().from(sections).orderBy(sections.builtin)
     expect(builtins).toMatchObject([
+      { name: 'Доски', builtin: 'boards', archived: false },
       { name: 'Заметки', builtin: 'notes', archived: false },
       { name: 'Ежедневник', builtin: 'planner', archived: false },
     ])
@@ -48,11 +49,12 @@ it('сохраняет одноимённый раздел и историю, п
     for (const migration of files.slice(14)) await pool.query(migration.sql.join('\n'))
     const database = db(pool)
     const all = await database.select().from(sections)
-    expect(all).toHaveLength(3)
+    expect(all).toHaveLength(4)
     expect(all).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: sectionId, name: 'Ежедневник', builtin: null, archived: false, version: 7 }),
       expect.objectContaining({ name: 'Ежедневник', builtin: 'planner', archived: false }),
       expect.objectContaining({ name: 'Заметки', builtin: 'notes', archived: false }),
+      expect.objectContaining({ name: 'Доски', builtin: 'boards', archived: false }),
     ]))
     expect((await pool.query('select section_id, name from app.collections')).rows)
       .toEqual([{ section_id: sectionId, name: 'Проекты' }])

@@ -1,9 +1,9 @@
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import { entryLinkExcerpt, entryTokens, type EntryToken } from '../../shared/entry-links'
-import type { EntryBacklink, EntryBinding, EntryLink, EntrySuggestion, EntrySuggestions } from '../../shared/planner'
+import type { EntryBacklink, EntryBinding, EntryLink, EntryRelation, EntrySuggestion, EntrySuggestions } from '../../shared/planner'
 import { withTransaction, type Tx } from '../db'
 import { entries, entryLinks, type PlannerEntry } from '../db/schema'
 import { EngineError, parse } from './errors'
@@ -21,12 +21,14 @@ function visibleEntries(now: string, access?: ChatAccess) {
     access?.entrySection ? eq(entries.labelSectionId, access.entrySection) : undefined)
 }
 
-function targets(now: string, access?: ChatAccess) {
-  return and(visibleEntries(now, access), eq(entries.folder, false))
+const linkableEntry = and(eq(entries.folder, false), ne(entries.area, 'boards'))
+
+export function entryLinkTargets(now: string, access?: ChatAccess) {
+  return and(visibleEntries(now, access), linkableEntry)
 }
 
 export async function linkTitle(tx: Tx, id: string, now: string, access?: ChatAccess) {
-  const [target] = await tx.select({ title: entries.title }).from(entries).where(and(eq(entries.id, id), targets(now, access)))
+  const [target] = await tx.select({ title: entries.title }).from(entries).where(and(eq(entries.id, id), entryLinkTargets(now, access)))
   if (!target) {
     if (access?.sectionId) scopeViolation()
     throw new EngineError('NOT_FOUND', 'Цель ссылки не найдена.')
@@ -46,8 +48,8 @@ export async function findEntryLinks(input: unknown, { pool, scope, now = new Da
     const visible = visibleEntries(now.toISOString(), access)
     const { rows } = await tx.execute<EntrySuggestion>(sql`
       with recursive hits as (
-        select id, title, area, parent_id, position, lower(title) = lower(${query}) as exact
-        from ${entries} where ${visible} and not folder and title <> '' and strpos(lower(title), lower(${query})) > 0
+        select id, title, area, parent_id, position, done is not null as task, lower(title) = lower(${query}) as exact
+        from ${entries} where ${visible} and ${linkableEntry} and title <> '' and strpos(lower(title), lower(${query})) > 0
         order by exact desc, position, id limit 21 offset ${offset}
       ), branch as (
         select id, parent_id, array[]::text[] as path from hits
@@ -56,9 +58,11 @@ export async function findEntryLinks(input: unknown, { pool, scope, now = new Da
         from branch b join (select id, parent_id, title from ${entries} where ${visible}) e on e.id = b.parent_id
         where cardinality(b.path) < 5
       )
-      select h.id, h.title, h.area, b.path from hits h join branch b on h.id = b.id
+      select h.id, h.title, h.area, h.task, b.path from hits h join branch b on h.id = b.id
       where b.parent_id is null order by h.exact desc, h.position, h.id`)
-    return { items: rows.slice(0, 20), more: rows.length > 20 }
+    // У записи ежедневника галочки может не быть. Признак дела нужен только при выборе связи в интерфейсе.
+    const items = rows.slice(0, 20).map(({ task, ...row }) => !scope && task ? { ...row, task } : row)
+    return { items, more: rows.length > 20 }
   }, 'read')
 }
 
@@ -146,7 +150,7 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   const unique = new Map<string, string | null>()
   const titles = new Map<string, string>()
   if (names.size || ids.size) {
-    const eligible = restoring ? eq(entries.folder, false) : targets(at, access)
+    const eligible = restoring ? linkableEntry : entryLinkTargets(at, access)
     const matches = await tx.select({ id: entries.id, title: entries.title }).from(entries).where(and(eligible,
       or(sql`lower(${entries.title}) = any(${sql.param([...names])}::text[])`, sql`${entries.id} = any(${sql.param([...ids])}::uuid[])`)))
     for (const { title, id } of matches) {
@@ -170,10 +174,10 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   await replaceIndex(tx, after.id, rows)
 }
 
-function linkTargets(tx: Tx, id: string, at: string): Promise<EntryLink[]> {
+function readEntryLinks(tx: Tx, id: string, at: string): Promise<EntryLink[]> {
   return tx.select({
     at: entryLinks.at, targetId: entryLinks.targetId, area: entries.area, title: entries.title,
-  }).from(entryLinks).leftJoin(entries, and(eq(entryLinks.targetId, entries.id), targets(at)))
+  }).from(entryLinks).leftJoin(entries, and(eq(entryLinks.targetId, entries.id), entryLinkTargets(at)))
     .where(and(eq(entryLinks.sourceId, id), gt(entryLinks.at, -1))).orderBy(entryLinks.at)
 }
 
@@ -183,20 +187,39 @@ export function savedEntryLinks(pool: Pool, sourceId: string, version: number) {
   return withTransaction(pool, async (tx) => {
     const now = new Date().toISOString()
     const [source] = await tx.select({ id: entries.id }).from(entries)
-      .where(and(eq(entries.id, sourceId), eq(entries.version, version), targets(now)))
-    return { links: source ? await linkTargets(tx, source.id, now) : null }
+      .where(and(eq(entries.id, sourceId), eq(entries.version, version), visibleEntries(now), eq(entries.folder, false)))
+    return { links: source ? await readEntryLinks(tx, source.id, now) : null }
   }, 'read')
 }
 
+export async function readRelatedEntries(tx: Tx, ids: string[], at: string): Promise<EntryRelation[]> {
+  if (!ids.length) return []
+  const rows = await tx.select({ id: entries.id, title: entries.title, area: entries.area }).from(entries)
+    .where(and(inArray(entries.id, ids), entryLinkTargets(at)))
+  const byId = new Map(rows.map(row => [row.id, row]))
+  return ids.flatMap(id => byId.get(id) ?? [])
+}
+
 export async function entryRelations(tx: Tx, id: string, at: string) {
-  const links = await linkTargets(tx, id, at)
-  const sources = await tx.select({
-    id: entries.id, title: entries.title, area: entries.area, body: entries.body,
-    positions: sql<number[]>`array_agg(${entryLinks.at} order by ${entryLinks.at})`,
-  }).from(entryLinks).innerJoin(entries, eq(entryLinks.sourceId, entries.id))
-    .where(and(eq(entryLinks.targetId, id), targets(at))).groupBy(entries.id).orderBy(entries.id)
-  const backlinks: EntryBacklink[] = sources.map(({ body, positions, ...source }) => ({
-    ...source, excerpt: entryLinkExcerpt(body, positions),
+  const links = await readEntryLinks(tx, id, at)
+  const { rows } = await tx.execute<EntryRelation & { body: string, positions: number[], boardId: string | null, boardTitle: string | null }>(sql`
+    with textual as (
+      select source_id as id, array_agg("at" order by "at") as positions from ${entryLinks}
+      where target_id = ${id} group by source_id
+    ), structured as (
+      select id from ${entries} where area = 'boards' and not archived and not folder and related @> array[${id}::uuid]
+    )
+    select ${entries.id}, ${entries.title}, ${entries.area}, ${entries.body}, coalesce(t.positions, '{}'::int[]) as positions,
+      b.id as "boardId", b.title as "boardTitle"
+    from textual t full join structured s on t.id = s.id
+    join ${entries} on ${entries.id} = coalesce(t.id, s.id)
+    left join ${entries} c on ${entries.area} = 'boards' and c.id = ${entries.parentId}
+    left join ${entries} b on b.id = c.parent_id
+    where ${visibleEntries(at)} and not ${entries.folder}
+    order by ${entries.id}`)
+  const backlinks: EntryBacklink[] = rows.map(({ body, positions, boardId, boardTitle, ...source }) => ({
+    ...source, excerpt: positions.length ? entryLinkExcerpt(body, positions) : '',
+    ...(boardId && boardTitle !== null ? { boardId, boardTitle } : undefined),
   }))
   return { links, backlinks }
 }

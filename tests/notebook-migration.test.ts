@@ -75,7 +75,7 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
 
     const {
       area, folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion,
-      pinned: _pinned, editedAt: _editedAt, ...legacyColumns
+      pinned: _pinned, editedAt: _editedAt, related: _related, ...legacyColumns
     } = getTableColumns(entries)
     const { targets: _targets, ...legacyMessages } = getTableColumns(messages)
     const originalRows = await database.select(legacyColumns).from(entries).orderBy(entries.position)
@@ -112,11 +112,12 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
 
     const sectionRows = await database.select().from(sections)
     const notebook = sectionRows.find(section => section.builtin === 'notes')
-    expect(sectionRows).toHaveLength(3)
+    expect(sectionRows).toHaveLength(4)
     expect(sectionRows).toEqual(expect.arrayContaining([
       planner,
       sameName,
       expect.objectContaining({ name: 'Заметки', builtin: 'notes', archived: false }),
+      expect.objectContaining({ name: 'Доски', builtin: 'boards', archived: false }),
     ]))
     expect(await readRelatedData()).toEqual(originalData)
     const movedIds = new Set<string>([noteRootId, noteChildId, noteLeafId])

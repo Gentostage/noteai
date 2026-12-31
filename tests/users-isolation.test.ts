@@ -15,7 +15,7 @@ import { client, createGuest, testSession, withHttp, type Client } from './users
 const publicRoutes = ['GET /health', 'POST /auth/login', 'POST /auth/invite', 'POST /auth/invite/preview']
 const readers = [
   'GET /auth/session', 'GET /account', 'GET /push', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
-  'GET /overview', 'GET /planner/calendar', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
+  'GET /overview', 'GET /boards', 'GET /planner/calendar', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
   'GET /planner/notes', 'GET /planner/links', 'GET /chats', 'GET /messages', 'GET /notes', 'GET /restore',
 ]
 const admins = ['GET /users', 'POST /users', 'POST /users/invite', 'PATCH /users']
@@ -66,9 +66,12 @@ async function examples(b: Client, pool: Pool) {
   const { refs: { chart } } = await ok(b, 'POST /charts', { clientId: clientId(), ...spec })
   const memory = await ok(b, 'POST /notes', { clientId: clientId(), note: { sectionId: null, title: scope, text: scope, enabled: true } })
   const file = await ok(b, 'POST /files', png(), apiFile('проба.png'))
-  const { entries: [entry, due] } = await changeEntries([
-    { op: 'create', title: scope, area: 'notes', body: '![[' + file.name + ']]' },
+  const { entries: [entry, due], refs: { board, card } } = await changeEntries([
+    { op: 'create', title: scope, area: 'notes', ref: 'note', body: '![[' + file.name + ']]' },
     { op: 'create', title: scope, startAt: '2021-08-01T10:00Z' },
+    { op: 'create', area: 'boards', folder: true, title: scope, ref: 'board' },
+    { op: 'create', parentId: '$board', folder: true, title: 'Проба', ref: 'column' },
+    { op: 'create', parentId: '$column', title: scope, ref: 'card', relate: ['$note'] },
   ], { pool, timeZone: 'Europe/Moscow', source: 'Тест', clientId: clientId(), now: new Date('2021-08-01T09:00Z') })
   const reminder = (await ok(b, 'GET /planner/reminders')).items[0]
   expect(reminder.id).toBe(due!.id)
@@ -85,7 +88,7 @@ async function examples(b: Client, pool: Pool) {
     commands: [{ op: 'createRecord', collectionId: c, values: { [f]: scope } }], details: [], fingerprint: digest(scope),
   }).returning()
   await database.insert(ruleSuggestions).values({ messageId: reply!.id, title: scope, text: scope })
-  return { s, c, f, r, goal, query, chart, spec, memory, file, entry: entry!, chatId, replyId: reply!.id,
+  return { s, c, f, r, goal, query, chart, spec, memory, file, entry: entry!, board, card, chatId, replyId: reply!.id,
     photoId: photo!.id, reminder, groupId: plan.groupId }
 }
 
@@ -145,7 +148,7 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         for (const path of admins) expect((await a(path)).status, path).toBe(403)
         const clean = (data: unknown) => {
           const json = JSON.stringify(data)
-          for (const value of [scope, s, r, file.id, entry.id, replyId, photoId, download.id, memory.id]) {
+          for (const value of [scope, s, r, file.id, entry.id, other.board, other.card, replyId, photoId, download.id, memory.id]) {
             expect(json).not.toContain(value)
           }
         }
@@ -155,10 +158,11 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         }
         const search = { query: scope }
         const empty = { items: [], more: false }
-        expect(await ok(a, 'POST /search', search)).toEqual({ notes: empty, planner: empty, records: empty })
+        expect(await ok(a, 'POST /search', search)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty })
         expect(await ok(b, 'POST /search', search)).toMatchObject({
           notes: { items: [{ id: entry.id, title: scope }], more: false },
           planner: { items: [{ title: scope }], more: false },
+          cards: { items: [{ id: other.card, boardId: other.board, boardTitle: scope }], more: false },
           records: { items: [{ id: r, title: scope, collectionId: c }], more: false },
         })
         expect((await a('POST /search', { ...search, accountId: userB.id })).status).toBe(400)
@@ -174,6 +178,10 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         expect(await ok(a, 'POST /files/resolve', { names: [file.name] })).toEqual([])
         expect((await b('GET /files/' + file.id)).status).toBe(200)
         await reject('GET /notes?id=' + memory.id)
+        await reject('GET /boards?id=' + other.board)
+        expect(await ok(b, 'GET /boards?id=' + other.board)).toMatchObject({
+          columns: [{ cards: [{ id: other.card, related: [{ id: entry.id, title: scope }] }] }],
+        })
         await reject('GET /planner/entries?id=' + entry.id)
         await reject('GET /planner/versions?id=' + entry.id)
         await reject('GET /planner/version?id=' + entry.id + '&version=1')

@@ -1,3 +1,4 @@
+import type { BoardList, BoardSummary } from '#shared/boards'
 import type { SidebarGroup } from '#shared/model'
 import type { NotebookTree } from '#shared/planner'
 import { entryDirty } from './useEntryDrafts'
@@ -8,7 +9,7 @@ type ChatGroup = Group | 'other'
 const clampWidth = (width: number) => Math.min(480, Math.max(200, width))
 
 function readLayout(key: string, legacy: boolean) {
-  const layout = { width: 270, hidden: false, chats: { tables: true, notes: false, other: false } }
+  const layout = { width: 270, hidden: false, chats: { tables: true, boards: false, notes: false, other: false } }
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? (legacy ? localStorage.getItem('noteai:layout') : null) ?? '{}')
     if (Number.isFinite(saved.width)) layout.width = clampWidth(saved.width)
@@ -28,13 +29,16 @@ export function useWorkspacePanel(store: ReturnType<typeof useEntryDrafts>) {
   const layoutKey = storage.key('layout')
   const layout = reactive(readLayout(layoutKey, storage.legacy))
   const tree = shallowRef<NotebookTree['items']>([])
+  const boards = shallowRef<BoardSummary[]>([])
   const settings = shallowRef<SidebarGroup[]>([])
   const groupNames = computed(() => ({
     tables: settings.value.find(item => item.id === 'tables')?.name ?? 'Таблицы',
+    boards: settings.value.find(item => item.id === 'boards')?.name ?? 'Доски',
     notes: settings.value.find(item => item.id === 'notes')?.name ?? 'Заметки',
   }))
-  const drafts = computed(() => store.drafts.value.filter(d => d.area === 'notes'))
+  const drafts = computed(() => store.drafts.value.filter(d => d.area === 'notes' || d.area === 'boards'))
   let treeRequest = 0
+  let boardsRequest = 0
   let settingsRequest = 0
 
   function saveLayout() {
@@ -68,6 +72,18 @@ export function useWorkspacePanel(store: ReturnType<typeof useEntryDrafts>) {
     catch {
       if (token === treeRequest) toast.add({ color: 'error', title: 'Не удалось обновить дерево заметок',
         actions: [{ label: 'Повторить', onClick: loadTree }] })
+    }
+  }
+
+  async function loadBoards() {
+    const token = ++boardsRequest
+    try {
+      const result = await api<BoardList>('/boards')
+      if (token === boardsRequest) boards.value = result.items
+    }
+    catch {
+      if (token === boardsRequest) toast.add({ color: 'error', title: 'Не удалось обновить список досок',
+        actions: [{ label: 'Повторить', onClick: loadBoards }] })
     }
   }
 
@@ -135,5 +151,5 @@ export function useWorkspacePanel(store: ReturnType<typeof useEntryDrafts>) {
     return version ?? true
   }
 
-  return { layout, tree, groupNames, drafts, loadTree, loadGroups, saveGroup, resize, adjustWidth, beforeChange, contains }
+  return { layout, tree, boards, groupNames, drafts, loadTree, loadBoards, loadGroups, saveGroup, resize, adjustWidth, beforeChange, contains }
 }

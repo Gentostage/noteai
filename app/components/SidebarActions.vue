@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { boardCardCount, type BoardSummary } from '#shared/boards'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import type { MenuTarget, SectionTarget, useSidebarEditing } from '~/composables/useSidebarEditing'
+import type { MenuTarget, useSidebarEditing } from '~/composables/useSidebarEditing'
 import type { useSidebarFocus } from '~/composables/useSidebarFocus'
 import type { useSidebarTree } from '~/composables/useSidebarTree'
 
@@ -9,6 +10,7 @@ const props = defineProps<{
   editing: ReturnType<typeof useSidebarEditing>
   sidebarFocus: ReturnType<typeof useSidebarFocus>
   notesId?: string
+  boards: BoardSummary[]
   selected: string | null
   beforeChange: (id: string) => Promise<boolean>
   idPrefix: string
@@ -18,13 +20,14 @@ const emit = defineEmits<{
   configure: [sectionId: string]
   select: [id: string | null]
   deleted: [id: string]
+  boardDeleted: [id: string]
 }>()
-type Confirmation = Extract<MenuTarget, { type: 'entry' }> | SectionTarget
+type Confirmation = Exclude<MenuTarget, { type: 'group' }>
 type Action = 'rename' | 'archive' | 'delete' | 'move' | 'pin' | 'new-note' | 'new-folder' | 'memory' | 'configure'
 type MenuItem = { action: Action, label: string, disabled?: boolean, danger?: boolean }
 
 const { tree, editing, sidebarFocus } = props
-const { busy, beginEdit, targetId, targetTitle, startCreate, changeSection, entryAction, notifyError, pinEntry } = editing
+const { busy, beginEdit, targetId, targetTitle, startCreate, changeSection, entryAction, boardAction, notifyError, pinEntry } = editing
 const { rowButton, restoreFocus } = sidebarFocus
 const picker = useTemplateRef('picker')
 const menu = shallowRef<{ target: MenuTarget, dialog?: HTMLElement, style: Record<string, string> }>()
@@ -84,11 +87,13 @@ const menuItems = computed<MenuItem[]>(() => {
     rename,
     { action: 'archive', label: 'Убрать', danger: true },
   ]
+  const remove: MenuItem = { action: 'delete', label: 'Удалить', danger: true }
+  if (target.type === 'board') return [rename, remove]
   const entryItems: MenuItem[] = target.entry.folder ? [
     { action: 'new-note', label: 'Новая заметка' },
     { action: 'new-folder', label: 'Новая папка', disabled: tree.path(target.entry.id).length >= 5 },
   ] : [{ action: 'pin', label: target.entry.pinned ? 'Открепить' : 'Закрепить' }]
-  return [...entryItems, rename, { action: 'move', label: 'Переместить' }, { action: 'delete', label: 'Удалить', danger: true }]
+  return [...entryItems, rename, { action: 'move', label: 'Переместить' }, remove]
 })
 
 function chooseAction(action: Action) {
@@ -134,7 +139,20 @@ const confirmationText = computed(() => {
   if (!target) return ''
   const title = targetTitle(target)
   if (target.type === 'section') return `Убрать раздел «${title}»?`
+  if (target.type === 'board') return `Удалить доску «${title}»?`
   return `Удалить «${title}»${target.entry.folder ? ' вместе с содержимым' : ''}?`
+})
+
+function boardCount(current: BoardSummary) {
+  return props.boards.find(board => board.id === current.id)?.cardCount ?? current.cardCount
+}
+
+const confirmationDescription = computed(() => {
+  const target = confirmation.value
+  if (target?.type === 'section') return 'Вернуть его будет нельзя.'
+  if (target?.type !== 'board') return
+  const count = boardCount(target.board)
+  return count ? `На доске ${boardCardCount(count)}.` : undefined
 })
 
 function closeDialogFocus(event: Event) {
@@ -155,6 +173,14 @@ async function confirmAction() {
       await changeSection(target)
       if (props.selected === target.section.id) emit('select', null)
       dialogFallback.value = 'tables'
+    }
+    else if (target.type === 'board') {
+      const { id, version } = target.board
+      const index = props.boards.findIndex(board => board.id === id)
+      const next = index < 0 ? undefined : props.boards[index + 1] ?? props.boards[index - 1]
+      if (!await boardAction.send({ op: 'delete', id, expectedVersion: version, expectedCardCount: boardCount(target.board) })) return
+      dialogFallback.value = next?.id ?? 'boards'
+      emit('boardDeleted', id)
     }
     else {
       const { id, version, parentId } = target.entry
@@ -200,9 +226,9 @@ defineExpose({ showMenu, menuTarget })
 
   <UModal
     :open="!!confirmation" :title="confirmationText" :close="false" :dismissible="!busy"
-    :description="confirmation?.type === 'section' ? 'Вернуть его будет нельзя.' : undefined"
+    :description="confirmationDescription"
     :content="{ onCloseAutoFocus: closeDialogFocus }"
-    :ui="{ title: confirmation?.type === 'section' ? 'wrap-anywhere' : undefined, content: 'max-w-sm' }"
+    :ui="{ title: confirmation?.type !== 'entry' ? 'wrap-anywhere' : undefined, content: 'max-w-sm' }"
     @update:open="!$event && !busy && (confirmation = undefined)"
   >
     <template #body>

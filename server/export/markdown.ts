@@ -90,3 +90,12 @@ export function quickMarkdown(entry: Entry): string {
     : entry.body
   return title ? '## ' + title + (body ? '\n\n' + body : '') : body
 }
+
+export function boardCardMarkdown(body: string, relatedTitles: string[]): string {
+  if (!relatedTitles.length) return body
+  const items = relatedTitles.map((title) => {
+    const line = title.replace(/[\r\n]+/gu, ' ').trim() || 'Без названия'
+    return '- ' + line.replace(/[\\`*_[\]<>#.!~&()+-]/gu, '\\$&')
+  })
+  return (body ? body + '\n\n' : '') + '## Связано\n\n' + items.join('\n') + '\n'
+}

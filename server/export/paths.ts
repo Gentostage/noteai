@@ -1,5 +1,10 @@
 import { posix } from 'node:path'
 import { fileKey, maxFileName } from '../../shared/files'
+import type { EntryArea } from '../../shared/planner'
+
+export const documentDirectories: Record<EntryArea, string> = {
+  notes: 'Заметки', planner: 'Ежедневник', boards: 'Доски',
+}
 
 const maxPathLength = 240
 const maxNameBytes = 255

@@ -35,7 +35,8 @@ async function lookupTargets(tx: Tx, scope: ChatScope, refs: Reference[], now: D
   if (entryIds.length) {
     const owner = alias(sections, 'entry_section')
     const visible = access.entryFilter() ?? sql`true`
-    const active = sql<boolean>`not ${entries.folder} and not ${owner.archived} and (${activeEntry(entries, now.toISOString())})`
+    const navigable = sql`not ${entries.folder} or (${entries.area} = 'boards' and ${entries.parentId} is null)`
+    const active = sql<boolean>`(${navigable}) and not ${owner.archived} and (${activeEntry(entries, now.toISOString())})`
     const rows = await tx.select({
       id: entries.id, area: entries.area, sectionId: owner.id, title: entries.title, active,
       visible: sql<boolean>`coalesce(${visible}, false)`,

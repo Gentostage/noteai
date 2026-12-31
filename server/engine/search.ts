@@ -77,6 +77,10 @@ async function searchEntries(tx: Tx, area: EntryArea, filter: Filter, timeZone: 
     ${entries.endDate}, (${entries.endAt} at time zone ${timeZone})::date)`
   const rows = await tx.select({
     id: entries.id, parentId: entries.parentId, title: entries.title,
+    ...(area === 'boards' && {
+      board: sql<{ boardId: string, boardTitle: string }>`(select json_build_object('boardId', b.id, 'boardTitle', b.title)
+        from app.entries c join app.entries b on b.id = c.parent_id where c.id = app.entries.parent_id)`,
+    }),
     preview: sql<string>`case when ${entries.title} = '' then left(${entries.body}, 520) else '' end`,
     snippet: sql<string | null>`case when ${titleMatch} > 0 then null
       when ${bodyMatch} > 0 then ${excerpt(entries.body, bodyMatch, query)}
@@ -224,6 +228,10 @@ export async function search(input: unknown, { pool, timeZone, now = new Date() 
     if (!group || group === 'planner') {
       const rows = await searchEntries(tx, 'planner', filter, timeZone, now)
       result.planner = page(rows.map(({ parentId: _parentId, ...task }) => task), limit)
+    }
+    if (!group || group === 'cards') {
+      const rows = await searchEntries(tx, 'boards', filter, timeZone, now)
+      result.cards = page(rows.map(({ id, title, excerpt, board }) => ({ id, title, excerpt, ...board! })), limit)
     }
     if (!group || group === 'records') result.records = await searchRecords(tx, filter, timeZone)
     return result

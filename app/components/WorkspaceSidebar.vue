@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import type { BoardSummary } from '#shared/boards'
 import type { SectionMeta } from '#shared/model'
 import { entryTitle, type NotebookTree } from '#shared/planner'
 import type { EntryDraft } from '~/composables/useEntryDrafts'
-import { useSidebarEditing, type MenuTarget, type SectionTarget } from '~/composables/useSidebarEditing'
+import { useSidebarEditing, type BoardTarget, type MenuTarget, type SectionTarget } from '~/composables/useSidebarEditing'
 import { useSidebarTree, type SidebarEntry, type SidebarGroup } from '~/composables/useSidebarTree'
 import type { useWorkspacePanel } from '~/composables/useWorkspacePanel'
 
@@ -11,6 +12,8 @@ const props = defineProps<{
   schemaVersion?: number
   planner?: SectionMeta
   notes?: SectionMeta
+  boards: BoardSummary[]
+  activeBoardId?: string
   selected: string | null
   notesPage: boolean
   entryId?: string
@@ -28,15 +31,20 @@ const emit = defineEmits<{
   profile: []
   createSection: []
   openNote: [id: string]
+  openBoard: [id: string]
   openDraft: [draft: EntryDraft]
   memory: [sectionId: string]
   configure: [sectionId: string]
   entriesChanged: []
   sectionsChanged: []
+  boardsChanged: []
   deleted: [id: string]
+  boardDeleted: [id: string]
 }>()
 
-const groupKeys: SidebarGroup[] = ['tables', 'notes']
+type PageTarget = SectionTarget | BoardTarget
+
+const groupKeys: SidebarGroup[] = ['tables', 'boards', 'notes']
 const sidebar = useTemplateRef<HTMLElement>('sidebar')
 const scroll = useTemplateRef('scroll')
 const id = useId()
@@ -47,18 +55,26 @@ const editing = useSidebarEditing(props, tree, sidebarFocus, emit)
 const drag = useSidebarDrag(tree, editing)
 const { groups } = tree
 const { focusCurrent, rowButton, rovingId } = sidebarFocus
-const { editId, name, busy, visibleSections, toggleGroup, startCreate, saveName, cancelName } = editing
+const { edit, editId, name, busy, visibleSections, visibleBoards, toggleGroup, startCreate, startCreateBoard, saveName, cancelName, targetId, targetTitle } = editing
 const { dropTarget, dragOver, dragLeave, dropEntry } = drag
 const menuTarget = computed(() => actions.value?.menuTarget)
-const drafts = computed(() => props.drafts.filter(draft => draft.area === 'notes'))
+const pages = computed<{ tables: SectionTarget[], boards: BoardTarget[] }>(() => ({
+  tables: visibleSections.value.map(section => ({ type: 'section', section: { ...section }, schemaVersion: props.schemaVersion })),
+  boards: visibleBoards.value.map(board => ({ type: 'board', board })),
+}))
 
-function followSelection(scrollToNote = true) {
-  if (props.entryId) {
+function followSelection(scrollToEntry = true) {
+  if (props.activeBoardId) {
+    groups.boards = true
+    const boardId = props.activeBoardId
+    if (scrollToEntry) void nextTick(() => rowButton(boardId)?.scrollIntoView({ block: 'nearest' }))
+  }
+  else if (props.entryId) {
     const entry = tree.byId.value.get(props.entryId)
     if (!entry) return
     tree.expandTo(entry.parentId)
     rovingId.value = entry.id
-    if (scrollToNote) void nextTick(() => rowButton(entry.id)?.scrollIntoView({ block: 'nearest' }))
+    if (scrollToEntry) void nextTick(() => rowButton(entry.id)?.scrollIntoView({ block: 'nearest' }))
   }
   else if (props.sections.some(section => section.id === props.selected)) {
     groups.tables = true
@@ -66,7 +82,10 @@ function followSelection(scrollToNote = true) {
 }
 
 onMounted(() => followSelection())
-watch([() => props.entryId, () => props.selected], () => followSelection())
+watch([() => props.entryId, () => props.selected, () => props.activeBoardId], () => followSelection())
+watch(() => props.boards.some(board => board.id === props.activeBoardId), (visible) => {
+  if (visible) followSelection()
+})
 watch(() => props.entryId ? tree.byId.value.get(props.entryId)?.parentId : undefined, (parent, previous) => {
   if (parent !== undefined && parent !== previous) followSelection(previous === undefined)
 })
@@ -88,8 +107,15 @@ function showMenu(event: MouseEvent | KeyboardEvent, target: MenuTarget) {
   actions.value?.showMenu(event, target)
 }
 
-function sectionTarget(section: SectionMeta): SectionTarget {
-  return { type: 'section', section: { ...section }, schemaVersion: props.schemaVersion }
+function currentPage(page: PageTarget) {
+  if (props.profile) return false
+  if (page.type === 'board') return props.activeBoardId === page.board.id
+  return !props.activeBoardId && !props.entryId && props.selected === page.section.id
+}
+
+function openPage(page: PageTarget) {
+  if (page.type === 'board') emit('openBoard', page.board.id)
+  else emit('select', page.section.id)
 }
 </script>
 
@@ -106,8 +132,8 @@ function sectionTarget(section: SectionMeta): SectionTarget {
     </div>
 
     <div ref="scroll" class="sidebar-scroll">
-      <div class="sidebar-row" :class="{ 'is-current': !profile && selected === null && !entryId }">
-        <button type="button" class="sidebar-link" data-sidebar-focus="home" :aria-current="!profile && selected === null && !entryId ? 'page' : undefined" @click="emit('select', null)">
+      <div class="sidebar-row" :class="{ 'is-current': !profile && selected === null && !entryId && !activeBoardId }">
+        <button type="button" class="sidebar-link" data-sidebar-focus="home" :aria-current="!profile && selected === null && !entryId && !activeBoardId ? 'page' : undefined" @click="emit('select', null)">
           <span class="sidebar-name-text">Главная</span>
         </button>
       </div>
@@ -167,6 +193,10 @@ function sectionTarget(section: SectionMeta): SectionTarget {
             v-if="group === 'tables'" type="button" class="sidebar-icon sidebar-group-action"
             aria-label="Создать раздел" title="Создать раздел" @click="emit('createSection')"
           ><UIcon name="i-lucide-plus" aria-hidden="true" /></button>
+          <button
+            v-else-if="group === 'boards'" type="button" class="sidebar-icon sidebar-group-action"
+            aria-label="Новая доска" title="Новая доска" @click="startCreateBoard($event.currentTarget as HTMLElement)"
+          ><UIcon name="i-lucide-plus" aria-hidden="true" /></button>
           <template v-else>
             <button type="button" class="sidebar-icon sidebar-group-action" aria-label="Новая заметка" title="Новая заметка" @click="startCreate(false, null, $event.currentTarget as HTMLElement)">
               <UIcon name="i-lucide-square-pen" aria-hidden="true" />
@@ -177,30 +207,32 @@ function sectionTarget(section: SectionMeta): SectionTarget {
           </template>
         </div>
 
-        <div v-if="group === 'tables'" v-show="groups.tables" :id="id + '-tables'">
+        <div v-if="group !== 'notes'" v-show="groups[group]" :id="id + '-' + group">
           <div
-            v-for="section in visibleSections" :key="section.id" class="sidebar-row"
-            :class="{ 'is-current': !profile && !entryId && selected === section.id }"
-            @contextmenu="showMenu($event, sectionTarget(section))"
+            v-for="page in pages[group]" :key="targetId(page)" class="sidebar-row"
+            :class="{ 'is-current': currentPage(page) }" @contextmenu="showMenu($event, page)"
           >
-            <template v-if="editId === section.id">
+            <template v-if="editId === targetId(page)">
               <span class="sidebar-indent" />
-              <ShellSidebarName v-model="name" :busy="busy" :limit="200" @save="saveName" @cancel="cancelName" />
+              <ShellSidebarName v-model="name" :busy="busy" :limit="page.type === 'board' ? 300 : 200" @save="saveName" @cancel="cancelName" />
             </template>
             <template v-else>
               <button
-                type="button" class="sidebar-link" :data-sidebar-focus="section.id"
-                :aria-current="!profile && !entryId && selected === section.id ? 'page' : undefined"
-                @click="emit('select', section.id)" @keydown="showMenu($event, sectionTarget(section))"
+                type="button" class="sidebar-link" :data-sidebar-focus="targetId(page)"
+                :aria-current="currentPage(page) ? 'page' : undefined" @click="openPage(page)" @keydown="showMenu($event, page)"
               >
-                <span class="sidebar-name-text" :title="section.name">{{ section.name }}</span>
+                <span class="sidebar-name-text" :title="targetTitle(page)">{{ targetTitle(page) }}</span>
               </button>
               <button
-                type="button" class="sidebar-menu-button" :aria-label="'Меню раздела ' + section.name" aria-haspopup="menu" title="Меню"
-                :aria-expanded="menuTarget?.type === 'section' && menuTarget.section.id === section.id"
-                @click="showMenu($event, sectionTarget(section))"
+                type="button" class="sidebar-menu-button" :aria-label="(page.type === 'board' ? 'Меню доски ' : 'Меню раздела ') + targetTitle(page)"
+                aria-haspopup="menu" title="Меню" :aria-expanded="menuTarget?.type === page.type && targetId(menuTarget) === targetId(page)"
+                @click="showMenu($event, page)"
               ><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
             </template>
+          </div>
+          <div v-if="group === 'boards' && edit?.type === 'createBoard'" class="sidebar-row">
+            <span class="sidebar-indent" />
+            <ShellSidebarName v-model="name" :busy="busy" :limit="300" placeholder="Новая доска" @save="saveName" @cancel="cancelName" />
           </div>
         </div>
 
@@ -212,7 +244,9 @@ function sectionTarget(section: SectionMeta): SectionTarget {
             @menu="showMenu"
             @open-note="emit('openNote', $event)"
           />
-          <div v-for="draft in drafts" :key="draft.key" class="sidebar-row">
+        </div>
+        <div v-if="group !== 'tables'" v-show="groups[group]">
+          <div v-for="draft in drafts.filter(item => item.area === group)" :key="draft.key" class="sidebar-row">
             <button type="button" class="sidebar-link" @click="emit('openDraft', draft)">
               <span class="sidebar-name-text">{{ entryTitle({ title: draft.values.title.trim(), preview: draft.values.body }) }}</span>
               <span class="sidebar-draft">Черновик</span>
@@ -232,9 +266,9 @@ function sectionTarget(section: SectionMeta): SectionTarget {
 
     <SidebarActions
       ref="actions" :tree="tree" :editing="editing" :sidebar-focus="sidebarFocus"
-      :notes-id="notes?.id" :selected="selected" :before-change="beforeChange" :id-prefix="id"
+      :notes-id="notes?.id" :selected="selected" :before-change="beforeChange" :id-prefix="id" :boards="boards"
       @memory="emit('memory', $event)" @configure="emit('configure', $event)"
-      @select="emit('select', $event)" @deleted="emit('deleted', $event)"
+      @select="emit('select', $event)" @deleted="emit('deleted', $event)" @board-deleted="emit('boardDeleted', $event)"
     />
   </nav>
 </template>

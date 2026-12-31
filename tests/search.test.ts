@@ -15,11 +15,30 @@ const empty = { items: [], more: false }
 
 it('проверяет запрос и возвращает пустые группы для пустой базы', () => withTemporaryDatabase(async (pool) => {
   const ctx = context(pool)
-  expect(await search({ query: 'Картина' }, ctx)).toEqual({ notes: empty, planner: empty, records: empty })
+  expect(await search({ query: 'Картина' }, ctx)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty })
   expect(await search({ query: 'Картина', group: 'records' }, ctx)).toEqual({ records: empty })
   await expect(search({ query: '   ' }, ctx)).rejects.toMatchObject({ code: 'VALIDATION' })
   await expect(search({ query: 'ю'.repeat(301) }, ctx)).rejects.toMatchObject({ code: 'VALIDATION' })
   await expect(search({ query: 'картина', limit: 101 }, ctx)).rejects.toMatchObject({ code: 'VALIDATION' })
+}))
+
+it('находит карточку по названию и описанию с именем доски, пропускает колонки и удалённые карточки', () => withTemporaryDatabase(async (pool) => {
+  const { refs } = await changeEntries([
+    { op: 'create', area: 'boards', title: 'Чертёж', ref: 'board', folder: true },
+    { op: 'create', parentId: '$board', title: 'Старый чертёж', ref: 'column', folder: true },
+    { op: 'create', parentId: '$column', title: 'Чертёж', ref: 'card' },
+    { op: 'create', parentId: '$column', title: 'Лист', body: 'Проверить чертёж в папке', ref: 'sheet' },
+    { op: 'create', parentId: '$column', title: 'Другой чертёж', ref: 'removed' },
+    { op: 'delete', id: '$removed' },
+  ], context(pool))
+  const options = { query: 'чертеж', group: 'cards', limit: 1 }
+  const location = { boardTitle: 'Чертёж', boardId: refs.board }
+  expect(await search(options, context(pool))).toEqual({
+    cards: { items: [{ id: refs.card, title: 'Чертёж', ...location }], more: true },
+  })
+  expect(await search({ ...options, offset: 1 }, context(pool))).toEqual({
+    cards: { items: [{ id: refs.sheet, title: 'Лист', excerpt: 'Проверить чертёж в папке', ...location }], more: false },
+  })
 }))
 
 it('ищет по подстроке и формам слов в заметках и делах, возвращает нужный фрагмент и местную дату', () => withTemporaryDatabase(async (pool) => {

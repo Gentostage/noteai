@@ -123,7 +123,7 @@ export function entryPeriod(cmd: Content, before: EntryPeriod | null, timeZone: 
 export function reminderFor(cmd: Content, period: EntryPeriod, area: EntryArea, before?: PlannerEntry) {
   const setting = cmd.reminder === undefined ? before?.reminder : cmd.reminder
   if (!setting) return null
-  if (area === 'notes') invalid('Напоминание можно установить только у записи ежедневника.')
+  if (area !== 'planner') invalid('Напоминание можно установить только у записи ежедневника.')
   if (setting === 'off') return setting
   if ((period.startAt || period.startDate) && reminderOptions(!!period.startAt).includes(setting)) return setting
   if (cmd.reminder === undefined) return null

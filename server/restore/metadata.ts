@@ -73,6 +73,7 @@ const overrides: Partial<Record<keyof typeof destinations, Record<string, SQL | 
     reminderVersion: sql`coalesce(item->'reminderVersion', '1'::jsonb)`,
     pinned: sql`coalesce(item->'pinned', 'false'::jsonb)`,
     editedAt: sql`coalesce(item->'editedAt', item->'updatedAt')`,
+    related: sql`coalesce(item->'related', '[]'::jsonb)`,
   },
   reminders: { reminderVersion: sql`(select reminder_version from app.entries where id = (item->>'entryId')::uuid)` },
   messages: {
@@ -116,16 +117,28 @@ async function insertRows(tx: Tx, key: keyof typeof destinations) {
   }
 }
 
-export async function restoreMetadata(tx: Tx, version: number) {
+export async function restoreMetadata(tx: Tx, archive: Prepared) {
   for (const key of Object.keys(destinations) as (keyof typeof destinations)[]) await insertRows(tx, key)
-  await tx.execute(sql`update app.catalog_state set version = ${version}`)
+  await tx.execute(sql`update app.catalog_state set version = ${archive.info.schemaVersion}`)
   await tx.execute(sql`update app.collections c set
     title_field_id = (s.item->>'titleFieldId')::uuid,
     exclude_from_totals_field_id = (s.item->>'excludeFromTotalsFieldId')::uuid
     from restore_rows s where s.kind = 'collections' and c.id = (s.item->>'id')::uuid`)
+  // В прежнем архиве отсутствуют оба объекта. В новом ожидаем их парой,
+  // чтобы при повреждении не подменить ID раздела чата или название группы.
+  const { rows: [boards] } = await tx.execute<{ section: boolean, sidebar: boolean }>(sql`select
+    exists (select from app.sections where builtin = 'boards') as section,
+    exists (select from app.sidebar_groups where id = 'boards') as sidebar`)
+  if (!boards!.section && !boards!.sidebar) {
+    await tx.execute(sql`insert into app.sections (name, builtin, position, hidden_on_home) values ('Доски', 'boards', -2, true)`)
+    await tx.execute(sql`insert into app.sidebar_groups (id, name) values ('boards', 'Доски')`)
+    if (!archive.hasSidebarGroups) {
+      await tx.execute(sql`insert into app.sidebar_groups (id, name) values ('tables', 'Таблицы'), ('notes', 'Заметки')`)
+    }
+  }
   const { rows } = await tx.execute(sql`select 1 where
-    (select count(*) from app.sections where builtin is not null and not archived and hidden_on_home) <> 2
-    or (select count(*) from app.sidebar_groups) <> 2
+    (select count(*) from app.sections where builtin is not null and not archived and hidden_on_home) <> 3
+    or (select count(*) from app.sidebar_groups) <> 3
     or exists (select from app.sections s join app.collections c on s.id = c.section_id where s.builtin is not null)
     or exists (select from restore_rows where kind = 'dismissedOverviews' group by item->>'sectionId' having count(*) > 1)`)
   if (rows.length) invalid('Проверьте встроенные разделы и настройки панели в архиве.')

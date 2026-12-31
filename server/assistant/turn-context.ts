@@ -49,7 +49,7 @@ export async function prepareTurn(turn: Turn) {
     turn.hasPush?.(),
   ])
   const rules = ruleContext(visibleRules)
-  const builtin = scope.sectionId ? (catalog.planner ?? catalog.notes)?.builtin ?? undefined : undefined
+  const builtin = [catalog.planner, catalog.notes, catalog.boards].find(section => section?.id === scope.sectionId)?.builtin ?? undefined
   const area: ChatArea = builtin ?? (scope.sectionId ? 'section' : 'home')
   const tools = turn.photoHistory?.ids.length ? [...areaSpecs[area], viewPhotosSpec] : areaSpecs[area]
   const applied = previous.map(({ groupId, schemaVersion, refs }) => ({ groupId, schemaVersion, refs }))
@@ -61,8 +61,10 @@ export async function prepareTurn(turn: Turn) {
   const areaData = builtin ? {
     area: builtin,
     rules, declinedRules: declined, alreadyApplied,
-    labels: await db(pool).select({ id: sections.id, name: sections.name }).from(sections)
-      .where(and(isNull(sections.builtin), eq(sections.archived, false))).orderBy(sections.position),
+    ...(builtin !== 'boards' && {
+      labels: await db(pool).select({ id: sections.id, name: sections.name }).from(sections)
+        .where(and(isNull(sections.builtin), eq(sections.archived, false))).orderBy(sections.position),
+    }),
   } : scope.sectionId ? {
     catalog, charts, rules, declinedRules: declined, alreadyApplied, directories: await smallDirectories(pool, catalog, timeZone, scope),
   } : {

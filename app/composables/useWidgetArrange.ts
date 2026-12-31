@@ -1,6 +1,7 @@
 import type { Ref } from 'vue'
 import { widgetBlocks, widgetLimits, widgetSizes, type WidgetSize, type WidgetView } from '#shared/widgets'
 import type { ManualWidgetCommand } from '~/utils/widget-render'
+import { useArrangeGesture, type ArrangeGestureAction, type ArrangePoint } from './useArrangeGesture'
 
 const cardSelector = '[data-widget-id][data-widget-size]'
 const resizeSelector = '[data-testid="widget-resize"]'
@@ -11,24 +12,12 @@ const narrowSizes = ['small', 'full'] as const
 
 export type WidgetPlacement = { widget: WidgetView, size: WidgetSize }
 
-type Point = { x: number, y: number }
-type Gesture = {
-  id: number
-  input: 'pointer' | 'touch'
-  startedWithScroll: boolean
-  phase: 'hold' | 'ready' | 'move' | 'resize'
+type WidgetGesture = {
   grid: HTMLElement
   card: HTMLElement
   placement: WidgetPlacement
   index: number
-  origin: Point
-  point: Point
-  listeners: AbortController
   reducedMotion: boolean
-  timer?: ReturnType<typeof setTimeout>
-  resize?: (delta: number) => WidgetSize
-  floating?: { node: HTMLElement, offset: Point }
-  scroll?: Element | null
   over?: { left: number, right: number, top: number, bottom: number }
 }
 
@@ -63,11 +52,7 @@ function resizeBy(grid: HTMLElement, card: HTMLElement, placement: WidgetPlaceme
   }
 }
 
-function pointAt(event: { clientX: number, clientY: number }): Point {
-  return { x: event.clientX, y: event.clientY }
-}
-
-function touchesCard(point: Point, bounds: NonNullable<Gesture['over']>) {
+function touchesCard(point: ArrangePoint, bounds: NonNullable<WidgetGesture['over']>) {
   return point.x >= bounds.left && point.x < bounds.right && point.y >= bounds.top && point.y < bounds.bottom
 }
 
@@ -88,34 +73,6 @@ function scrollContainer(grid: HTMLElement) {
   return document.scrollingElement
 }
 
-function makePreview(card: HTMLElement, bounds: DOMRect, reducedMotion: boolean) {
-  const copy = card.cloneNode(true) as HTMLElement
-  for (const element of [copy, ...copy.querySelectorAll('[id], [data-testid], [data-widget-id]')]) {
-    if (element.matches(`[data-testid="widget-menu"], ${resizeSelector}`) && element instanceof HTMLElement) {
-      element.style.visibility = 'hidden'
-    }
-    element.removeAttribute('id')
-    element.removeAttribute('data-testid')
-    element.removeAttribute('data-widget-id')
-  }
-  const canvases = copy.querySelectorAll('canvas')
-  card.querySelectorAll('canvas').forEach((canvas, index) => {
-    if (canvas.width && canvas.height) canvases[index]?.getContext('2d')?.drawImage(canvas, 0, 0)
-  })
-  copy.inert = true
-  copy.setAttribute('aria-hidden', 'true')
-  copy.classList.add('widget-drag-preview')
-  Object.assign(copy.style, {
-    position: 'fixed', inset: '0 auto auto 0', pointerEvents: 'none', margin: '0',
-    boxSizing: 'border-box', width: `${bounds.width}px`, height: `${bounds.height}px`,
-    transform: `translate(${bounds.x}px, ${bounds.y}px)`,
-    zIndex: '45', boxShadow: '0 12px 30px rgb(0 0 0 / 25%)',
-    scale: reducedMotion ? 'none' : '1.03',
-  })
-  document.body.append(copy)
-  return copy
-}
-
 export function useWidgetArrange(
   grid: Readonly<Ref<HTMLElement | null>>,
   layout: Readonly<Ref<WidgetPlacement[]>>,
@@ -129,23 +86,21 @@ export function useWidgetArrange(
   const draggingId = ref<string>()
   const sizingId = ref<string>()
   const animations = new Map<HTMLElement, Animation>()
-  let gesture: Gesture | undefined
   let saving = false
-  let suppressClick = false
-  let frame = 0
+  const { active, cancel } = useArrangeGesture(grid, prepare)
 
   function stopAnimations() {
     for (const animation of animations.values()) animation.cancel()
     animations.clear()
   }
 
-  function showLayout(current: Gesture, next: WidgetPlacement[]) {
+  function showLayout(current: WidgetGesture, next: WidgetPlacement[]) {
     const positions = current.reducedMotion ? undefined
       : new Map(cards(current.grid).map(card => [card, card.getBoundingClientRect()]))
     preview.value = next
     if (!positions) return
     void nextTick(() => {
-      if (gesture !== current) return
+      if (!active() || preview.value !== next) return
       stopAnimations()
       for (const [card, before] of positions) {
         if (card === current.card) continue
@@ -159,11 +114,11 @@ export function useWidgetArrange(
     })
   }
 
-  function moveCard(current: Gesture) {
+  function moveCard(current: WidgetGesture, cursor: ArrangePoint) {
     const bounds = current.grid.getBoundingClientRect()
     const point = {
-      x: current.point.x - bounds.left - current.grid.clientLeft,
-      y: current.point.y - bounds.top - current.grid.clientTop,
+      x: cursor.x - bounds.left - current.grid.clientLeft,
+      y: cursor.y - bounds.top - current.grid.clientTop,
     }
     // После перестановки под неподвижной рукой может оказаться следующий сосед.
     if (current.over && touchesCard(point, current.over)) return
@@ -172,7 +127,7 @@ export function useWidgetArrange(
     if (!target) {
       // На пути к чужому разделу можно пересечь соседа. Не сохраняем этот промежуточный перенос.
       if (items.value[current.index] === current.placement) return
-      const section = document.elementFromPoint(current.point.x, current.point.y)?.closest('[data-testid="home-section"]')
+      const section = document.elementFromPoint(cursor.x, cursor.y)?.closest('[data-testid="home-section"]')
       if (!section || section.contains(current.grid)) return
     }
     const next = [...items.value]
@@ -185,106 +140,20 @@ export function useWidgetArrange(
     showLayout(current, next)
   }
 
-  function scrollFrame() {
-    frame = 0
-    const current = gesture
-    if (current?.phase !== 'move') return
-    if (!current.grid.getClientRects().length) {
-      cancel()
-      return
-    }
-    const { scroll, point } = current
-    if (!scroll) return
-    const bounds = scroll.getBoundingClientRect()
-    const root = scroll === document.scrollingElement
-    const top = root ? 0 : Math.max(0, bounds.top)
-    const bottom = root ? window.innerHeight : Math.min(window.innerHeight, bounds.bottom)
-    const edge = Math.min(56, (bottom - top) / 2)
-    if (edge <= 0 || point.x < Math.max(0, bounds.left) || point.x > Math.min(window.innerWidth, bounds.right)) return
-    const delta = point.y < top + edge ? -Math.min(1, (top + edge - point.y) / edge)
-      : point.y > bottom - edge ? Math.min(1, (point.y - bottom + edge) / edge) : 0
-    const before = scroll.scrollTop
-    scroll.scrollTop += Math.round(delta * 16)
-    if (scroll.scrollTop === before) return
-    moveCard(current)
-    frame = requestAnimationFrame(scrollFrame)
-  }
-
-  function follow(current: Gesture) {
-    const { point, floating } = current
-    if (!floating) return
-    floating.node.style.transform = `translate(${point.x - floating.offset.x}px, ${point.y - floating.offset.y}px)`
-    moveCard(current)
-    if (!frame) frame = requestAnimationFrame(scrollFrame)
-  }
-
-  function lift(current: Gesture) {
-    const bounds = current.card.getBoundingClientRect()
-    current.phase = 'move'
-    suppressClick = true
-    draggingId.value = current.placement.widget.id
-    current.floating = {
-      node: makePreview(current.card, bounds, current.reducedMotion),
-      offset: { x: current.origin.x - bounds.left, y: current.origin.y - bounds.top },
-    }
-    if (current.input === 'pointer') capture(current)
-  }
-
-  function capture(current: Gesture) {
-    // Окно уже слушает жест. Захват нужен, когда указатель выходит за окно.
-    try { current.grid.setPointerCapture(current.id) }
-    catch { /* У синтетического PointerEvent может не быть активного указателя. */ }
-  }
-
-  function advance(current: Gesture, point: Point) {
-    if (current.point.x === point.x && current.point.y === point.y) return
-    current.point = point
-    const distance = Math.hypot(point.x - current.origin.x, point.y - current.origin.y)
-    if (current.phase === 'hold') {
-      if (distance >= 8) cancel()
-      return
-    }
-    if (current.phase === 'ready') {
-      if (distance < 6) return
-      lift(current)
-    }
-    if (current.phase === 'move') {
-      // Само удержание возле края не должно прокручивать обзор и переставлять карточки.
-      if (current.scroll === undefined) {
-        if (distance < 6) return
-        current.scroll = scrollContainer(current.grid)
-      }
-      follow(current)
-      return
-    }
-    const size = current.resize?.(point.x - current.origin.x)
-    if (!size || size === items.value[current.index]?.size) return
-    const next = [...items.value]
-    next[current.index] = { ...current.placement, size }
-    showLayout(current, next)
-  }
-
-  function finish(current: Gesture, commit = false) {
+  function finish(current: WidgetGesture, commit: boolean, resizing: boolean) {
     const next = items.value
-    gesture = undefined
-    clearTimeout(current.timer)
-    current.listeners.abort()
-    if (current.input === 'pointer' && current.grid.hasPointerCapture(current.id)) current.grid.releasePointerCapture(current.id)
-    cancelAnimationFrame(frame)
-    frame = 0
-    current.floating?.node.remove()
     stopAnimations()
     draggingId.value = undefined
     sizingId.value = undefined
     const target = commandTarget(current.placement.widget)
-    if (commit && current.phase === 'move') {
+    if (commit && !resizing) {
       const index = next.indexOf(current.placement)
       if (index >= 0 && index !== current.index) {
         void submit({ ...target, op: 'move', beforeId: next[index + 1]?.widget.id ?? null })
         return
       }
     }
-    if (commit && current.phase === 'resize') {
+    if (commit && resizing) {
       const size = next[current.index]?.size
       if (size && size !== current.placement.size) {
         void submit({ ...target, op: 'resize', size })
@@ -292,10 +161,6 @@ export function useWidgetArrange(
       }
     }
     preview.value = undefined
-  }
-
-  function cancel() {
-    if (gesture) finish(gesture)
   }
 
   async function submit(command: ManualWidgetCommand) {
@@ -316,16 +181,9 @@ export function useWidgetArrange(
     return { widgetId: widget.id, sectionId: widget.sectionId, expectedVersion: widget.version }
   }
 
-  function onEscape(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-    cancel()
-  }
-
-  function start(target: EventTarget | null, point: Point, id: number, input: Gesture['input']) {
+  function prepare(target: EventTarget | null, input: 'pointer' | 'touch'): ArrangeGestureAction | undefined {
     const node = grid.value
-    if (gesture || saving || pending.value || !node || !(target instanceof Element)) return
+    if (saving || pending.value || !node || !(target instanceof Element)) return
     const card = target.closest<HTMLElement>(cardSelector)
     if (!card || card.parentElement !== node || target.closest(noArrange)) return
     const control = target.closest(controls)
@@ -338,102 +196,42 @@ export function useWidgetArrange(
     if (!placement || (!handle && !hold && snapshot.length < 2)) return
     const resize = handle ? resizeBy(node, card, placement) : undefined
     if (handle && !resize) return
-    const current: Gesture = {
-      id, input, startedWithScroll: hold, phase: resize ? 'resize' : hold ? 'hold' : 'ready', grid: node, card, placement, index, resize,
-      origin: point, point, listeners: new AbortController(),
+    const current: WidgetGesture = {
+      grid: node, card, placement, index,
       reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     }
-    if (resize) {
-      sizingId.value = placement.widget.id
-      suppressClick = true
-    }
     preview.value = snapshot
-    gesture = current
-    const options = { signal: current.listeners.signal }
-    window.addEventListener('keydown', onEscape, { ...options, capture: true })
-    window.addEventListener('blur', cancel, options)
-    if (input === 'pointer') {
-      window.addEventListener('pointermove', onPointerChange, options)
-      window.addEventListener('pointerup', onPointerChange, options)
-      window.addEventListener('pointercancel', onPointerChange, options)
-      node.addEventListener('lostpointercapture', onPointerChange, options)
-      if (resize) capture(current)
-    }
-    if (hold) {
-      current.timer = setTimeout(() => {
-        if (gesture !== current) return
-        if (!current.grid.getClientRects().length) {
-          cancel()
+    let scroller: Element | null | undefined
+    return {
+      source: card,
+      activation: resize ? 'immediate' : hold ? 'hold' : 'move',
+      floating: resize ? undefined : {
+        className: 'widget-drag-preview', attributes: ['data-widget-id'],
+        hide: `[data-testid="widget-menu"], ${resizeSelector}`, scale: '1.03',
+      },
+      lift() {
+        if (resize) sizingId.value = placement.widget.id
+        else {
+          if (hold) startEditing()
+          draggingId.value = placement.widget.id
+        }
+      },
+      move(point: ArrangePoint, delta: ArrangePoint) {
+        if (!resize) {
+          moveCard(current, point)
           return
         }
-        startEditing()
-        lift(current)
-      }, 450)
-    }
-  }
-
-  function onPointerDown(event: PointerEvent) {
-    if (!event.isPrimary || event.button !== 0 || gesture) return
-    suppressClick = false
-    if (event.pointerType !== 'touch') start(event.target, pointAt(event), event.pointerId, 'pointer')
-  }
-
-  function onPointerChange(event: PointerEvent) {
-    const current = gesture
-    if (!current || event.pointerId !== current.id) return
-    if (event.type === 'lostpointercapture' && event.target !== current.grid) return
-    if (event.type === 'pointerup') {
-      advance(current, pointAt(event))
-      finish(current, true)
-    }
-    else if (event.type === 'pointermove' && (event.buttons & 1)) advance(current, pointAt(event))
-    else cancel()
-  }
-
-  function onTouchStart(event: TouchEvent) {
-    if (event.touches.length !== 1) {
-      if (gesture?.input === 'touch') cancel()
-      return
-    }
-    if (gesture) return
-    suppressClick = false
-    const touch = event.changedTouches[0]
-    if (touch) start(event.target, pointAt(touch), touch.identifier, 'touch')
-  }
-
-  function onTouchChange(event: TouchEvent) {
-    const current = gesture
-    if (current?.input !== 'touch') return
-    const touch = Array.from(event.changedTouches).find(touch => touch.identifier === current.id)
-    if (!touch) return
-    const moving = event.type === 'touchmove'
-    if (event.type === 'touchcancel' || (moving && current.startedWithScroll && !event.cancelable)) {
-      cancel()
-      return
-    }
-    // touch-action проверяется в начале касания. После удержания прокрутку
-    // останавливаем в touchmove даже у жеста, начатого до режима настройки.
-    if (moving) {
-      if (current.phase !== 'hold' && event.cancelable) event.preventDefault()
-      advance(current, pointAt(touch))
-    }
-    else {
-      if (current.phase !== 'hold') advance(current, pointAt(touch))
-      if (suppressClick && event.cancelable) event.preventDefault()
-      finish(current, true)
-    }
-  }
-
-  function filterClick(event: MouseEvent) {
-    if (!suppressClick || !event.detail) return
-    suppressClick = false
-    event.preventDefault()
-    event.stopPropagation()
-  }
-
-  function filterContextMenu(event: MouseEvent) {
-    if (gesture?.input === 'touch' || (suppressClick && event instanceof PointerEvent && event.pointerType === 'touch')) {
-      event.preventDefault()
+        const size = resize(delta.x)
+        if (size === items.value[index]?.size) return
+        const next = [...items.value]
+        next[index] = { ...placement, size }
+        showLayout(current, next)
+      },
+      scroll: resize ? undefined : () => {
+        if (scroller === undefined) scroller = scrollContainer(node)
+        return scroller ? [{ element: scroller, axis: 'y', edge: 56, speed: 16 }] : []
+      },
+      finish: (commit: boolean) => finish(current, commit, !!resize),
     }
   }
 
@@ -443,7 +241,7 @@ export function useWidgetArrange(
     const card = event.target.closest(resizeSelector)?.closest<HTMLElement>(cardSelector)
     if (!node || card?.parentElement !== node) return
     event.preventDefault()
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || gesture || pending.value || saving) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || active() || pending.value || saving) return
     const placement = items.value.find(({ widget }) => widget.id === card.dataset.widgetId)
     if (!placement) return
     const narrow = isNarrow(node)
@@ -455,24 +253,7 @@ export function useWidgetArrange(
     if (size) void submit({ ...commandTarget(placement.widget), op: 'resize', size })
   }
 
-  watch(grid, (node, _, onCleanup) => {
-    if (!node) return
-    const listeners = new AbortController()
-    const options = { signal: listeners.signal }
-    node.addEventListener('pointerdown', onPointerDown, options)
-    node.addEventListener('touchstart', onTouchStart, { ...options, passive: true })
-    node.addEventListener('touchmove', onTouchChange, { ...options, passive: false })
-    node.addEventListener('touchend', onTouchChange, { ...options, passive: false })
-    node.addEventListener('touchcancel', onTouchChange, options)
-    node.addEventListener('click', filterClick, { ...options, capture: true })
-    node.addEventListener('contextmenu', filterContextMenu, options)
-    node.addEventListener('dragstart', event => { if (gesture) event.preventDefault() }, options)
-    onCleanup(() => {
-      listeners.abort()
-      cancel()
-    })
-  }, { flush: 'post', immediate: true })
-  watch(editing, (active) => { if (!active) cancel() })
+  watch(editing, (enabled) => { if (!enabled) cancel() })
   watch(pending, (busy) => { if (busy) cancel() })
 
   return { items, draggingId, sizingId, onResizeKeydown, cancel }

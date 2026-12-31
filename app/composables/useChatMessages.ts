@@ -21,7 +21,7 @@ export function useChatMessages(
     let found = false
     for (const item of state.items) {
       if (!item.targets?.some(target => !change || (target.kind === 'entry'
-        ? (change.targets.includes('notes') || change.targets.includes('planner'))
+        ? (change.targets.includes('notes') || change.targets.includes('planner') || change.targets.includes('boards'))
           && (!change.entryIds || change.entryIds.includes(target.id))
         : change.targets.includes('catalog')))) continue
       staleTargets.add(item)

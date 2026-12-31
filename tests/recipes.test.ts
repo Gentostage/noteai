@@ -19,7 +19,7 @@ const table = {
 
 it('показывает новые механики модели и держит постоянную часть меньше прежней', () => {
   const schemas = JSON.stringify(specs)
-  for (const [area, limit] of [['home', 35_148], ['section', 35_148], ['planner', 8000], ['notes', 8000]] as const) {
+  for (const [area, limit] of [['home', 35_148], ['section', 35_148], ['planner', 8000], ['notes', 8000], ['boards', 8000]] as const) {
     expect(Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(areaSpecs[area]))).toBeLessThan(limit)
   }
   expect(schemas).not.toContain('"topic"')

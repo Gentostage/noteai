@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { BoardSummary } from '#shared/boards'
 import type { Catalog } from '#shared/model'
 import type { NotebookTree } from '#shared/planner'
 import type { SearchGroup, SearchNote } from '#shared/search'
@@ -13,6 +14,8 @@ const props = defineProps<{
   catalog?: Catalog
   tree: NotebookTree['items']
   tablesTitle: string
+  boards: BoardSummary[]
+  boardsTitle: string
 }>()
 const emit = defineEmits<{
   select: [id: string | null]
@@ -22,6 +25,7 @@ const emit = defineEmits<{
   changed: []
   open: [id: string]
   task: [id: string]
+  board: [boardId: string, cardId?: string]
 }>()
 const dialog = useTemplateRef('dialog')
 const field = useTemplateRef('field')
@@ -125,6 +129,9 @@ const destinations = computed<Row[]>(() => {
   for (const table of catalog?.collections ?? []) {
     rows.push({ key: table.id, title: table.name, hint: names.get(table.sectionId), select: () => emit('table', table.sectionId, table.id) })
   }
+  for (const board of props.boards) {
+    rows.push({ key: board.id, title: board.title, hint: props.boardsTitle, select: () => emit('board', board.id) })
+  }
   return matches(rows)
 })
 
@@ -168,6 +175,12 @@ const groups = computed<Group[]>(() => {
   }))
   if (remote.planner?.more) tasks.push(more('planner', tasks.length))
 
+  const cards: Row[] = (remote.cards?.items ?? []).map(card => ({
+    key: card.id, title: card.title, hint: card.boardTitle, excerpt: card.excerpt,
+    select: () => emit('board', card.boardId, card.id),
+  }))
+  if (remote.cards?.more) cards.push(more('cards', cards.length))
+
   const records: Row[] = (remote.records?.items ?? []).map(record => ({
     key: record.collectionId + '-' + record.id, title: record.title, hint: record.collectionName, excerpt: record.excerpt,
     select: () => emit('table', record.sectionId, record.collectionId, record.id),
@@ -183,7 +196,8 @@ const groups = computed<Group[]>(() => {
   }
   return [
     { name: 'Перейти', rows: go }, { name: 'Заметки', rows: noteRows },
-    { name: 'Дела', rows: tasks }, { name: 'Записи', rows: records }, { rows: actions },
+    { name: 'Дела', rows: tasks }, { name: 'Карточки', rows: cards },
+    { name: 'Записи', rows: records }, { rows: actions },
   ].filter(group => group.rows.length)
 })
 

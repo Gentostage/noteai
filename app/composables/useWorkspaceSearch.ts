@@ -34,6 +34,7 @@ export function useWorkspaceSearch(query: ComputedRef<string>) {
       results.value = {
         notes: append(previous.notes, page.notes),
         planner: append(previous.planner, page.planner),
+        cards: append(previous.cards, page.cards),
         records: append(previous.records, page.records),
       }
     }

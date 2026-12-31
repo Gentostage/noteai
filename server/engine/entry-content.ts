@@ -59,12 +59,27 @@ export function entryValues(cmd: Content, before: Row | null) {
 }
 
 export function checkArea(area: EntryArea, row: Partial<Row>) {
-  if (row.folder && area !== 'notes') invalidEntry('Папка может быть только в «Заметках». В ежедневник можно перенести отдельную заметку.')
+  if (row.folder && area === 'planner') invalidEntry('Папка доступна в «Заметках» и «Досках». В ежедневник можно перенести отдельную заметку.')
   if (row.folder && (!row.title?.trim() || row.body)) invalidEntry('Для папки нужно название без текста и ссылок.')
   if (area === 'notes' && (row.startDate || row.startAt || row.endDate || row.endAt
     || row.done != null || row.checkedLines || row.expiresAt)) {
     invalidEntry('В заметках нет дат, дел и сроков хранения. Сначала уберите их у записи и её подзаписей или оставьте ветку в ежедневнике.')
   }
+  if (area === 'boards') {
+    if (!row.title?.trim()) invalidEntry('Укажите название карточки.')
+    if (row.labelSectionId || row.startDate || row.startAt || row.endDate || row.endAt || row.done != null || row.doneAt
+      || row.reminder || row.reminderSetAt || row.checkedLines || row.expiresAt || row.pinned) {
+      invalidEntry('На доске нельзя указать метку раздела, даты, статус дела, напоминание, галочки списка, срок хранения и закрепление.')
+    }
+  }
+}
+
+export const boardParentMessage = 'Колонку можно поместить только на доску, а карточку только в колонку.'
+
+export function validBoardParent(folder: boolean, parent: Pick<Row, 'folder' | 'parentId'> | null) {
+  if (!parent) return folder
+  if (!parent.folder) return false
+  return folder ? parent.parentId === null : parent.parentId !== null
 }
 
 export function keptNote(before: Row): Partial<Row> {
