@@ -86,8 +86,14 @@ async function showFieldError(name: string, message: string) {
   if (id) document.getElementById(id)?.focus()
 }
 
+function shortField(field: FieldMeta) {
+  return props.compact && (field.type === 'integer' || field.type === 'decimal')
+}
+
 function shortcut(event: KeyboardEvent) {
-  if (event.isComposing || event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
+  if (event.isComposing || event.defaultPrevented || event.key !== 'Enter') return
+  const singleLine = props.compact && event.target instanceof HTMLElement && event.target.matches('input, [data-segment]')
+  if (!singleLine && !event.ctrlKey && !event.metaKey) return
   event.preventDefault()
   emit('submit')
 }
@@ -102,7 +108,7 @@ defineExpose({ showFieldError })
     :validate-on="[]"
     :loading-auto="false"
     :disabled="disabled"
-    :class="compact ? 'flex min-w-0 flex-1 flex-wrap items-start gap-2.5' : 'min-w-0'"
+    :class="compact ? 'flex min-w-0 flex-1 flex-wrap items-start gap-2' : 'min-w-0'"
     @submit="emit('submit')"
     @keydown="shortcut"
   >
@@ -116,9 +122,10 @@ defineExpose({ showFieldError })
         ? ['min-w-0 flex-1', ['date', 'datetime', 'text', 'money', 'link'].includes(field.type) ? 'basis-full' : 'basis-24']
         : 'grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-2.5 md:grid-cols-[8rem_minmax(0,1fr)]'"
       :ui="{
+        wrapper: shortField(field) ? 'sr-only' : undefined,
         label: 'wrap-anywhere text-muted font-normal',
         labelWrapper: compact ? 'justify-start text-[13px]' : 'flex-wrap justify-start gap-y-0 py-2.5 text-[15px] leading-6',
-        hint: 'text-xs wrap-anywhere', container: compact ? 'min-w-0' : 'mt-0 min-w-0',
+        hint: 'text-xs wrap-anywhere', container: compact && !shortField(field) ? 'min-w-0' : 'mt-0 min-w-0',
       }"
     >
       <USelect
@@ -233,12 +240,22 @@ defineExpose({ showFieldError })
         v-else
         v-model="draft[field.id]!.value"
         :aria-required="field.required || undefined"
-        :inputmode="field.type === 'integer' ? 'numeric' : field.type === 'decimal' ? 'decimal' : undefined"
-        autocomplete="off"
-        :variant="variant"
+        :inputmode="field.type === 'integer' ? 'numeric' : 'decimal'"
+        :enterkeyhint="compact ? 'done' : undefined"
+        :as="compact ? 'label' : 'div'"
+        :style="compact ? { minWidth: `min(100% - 0.75rem, ${draft[field.id]!.value.length}ch + 1rem)` } : undefined"
+        autocomplete="off" variant="none"
         class="w-full min-w-0"
-        :ui="{ base: inputStyle }"
-      />
+        :ui="compact ? {
+          root: 'rounded-[8px] bg-elevated focus-within:ring-2 focus-within:ring-primary dark:bg-[var(--ui-border)]',
+          base: 'min-h-11 min-w-0 flex-1 pe-1 text-base tabular-nums',
+          trailing: 'static min-w-0 max-w-[48%] text-sm text-muted',
+        } : { base: inputStyle }"
+      >
+        <template v-if="compact" #trailing>
+          <span aria-hidden="true" class="truncate">{{ field.unit || field.name }}</span>
+        </template>
+      </UInput>
     </UFormField>
   </UForm>
 </template>

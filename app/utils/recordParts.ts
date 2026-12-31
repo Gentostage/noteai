@@ -23,7 +23,6 @@ export type PartLine = {
   order: number | null
   edit: RecordEdit
   row?: RecordRow
-  removed?: boolean
 }
 
 export function recordPartTables(catalog: Catalog, collectionId: string): PartTable[] {
@@ -90,7 +89,7 @@ export function partValues(line: PartLine, catalog: Catalog, timeZone: string) {
 }
 
 export function partChanged(line: PartLine) {
-  return !line.row || line.removed || recordChanged(line.edit)
+  return !line.row || recordChanged(line.edit)
 }
 
 export function lineCommand(line: PartLine, recordId: string, timeZone: string): {
@@ -98,9 +97,6 @@ export function lineCommand(line: PartLine, recordId: string, timeZone: string):
 } {
   const { table, row } = line
   const collectionId = table.link.collectionId
-  if (line.removed && row) {
-    return { command: { op: 'deleteRecord', collectionId, recordId: row.id, expectedVersion: row.version } }
-  }
   const { values, errors } = recordChanges(table.fields, line.edit, timeZone)
   if (errors.length) return { error: errors[0] }
   if (row) {

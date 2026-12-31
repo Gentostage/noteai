@@ -23,18 +23,15 @@ export function useRecordParts(props: {
   let request: AbortController | undefined
   let copying: AbortController | undefined
   let retryMore = false
+  let offset = 0
 
   const sections = computed(() => tables.map((table) => {
     const current = lines.value.filter(line => line.table.link.id === table.link.id)
-    const byGroup = Map.groupBy(current.filter(line => !line.removed), line => line.groupId)
+    const byGroup = Map.groupBy(current, line => line.groupId)
     if (!table.group && !byGroup.size) byGroup.set('', [])
     const info = new Map(state.value?.groups.filter(entry => entry.fieldId === table.link.id)
       .map(entry => [entry.groupId ?? '', entry]))
-    const used = new Set(byGroup.keys())
-    const known = new Set(current.map(line => line.key))
-    for (const [id, summary] of info) {
-      if (!known.has(summary.lastId)) used.add(id)
-    }
+    const used = new Set([...byGroup.keys(), ...info.keys()])
     const groups = [...byGroup].sort(([a], [b]) => Number(!a) - Number(!b)).map(([id, members]) => {
       const summary = info.get(id)
       const fresh = !members.some(line => line.row)
@@ -52,7 +49,9 @@ export function useRecordParts(props: {
     return { table, groups, used: [...used], options }
   }))
 
-  async function load(append = false) {
+  async function load(mode: 'refresh' | 'append' | { line: PartLine, key?: string } = 'refresh') {
+    const append = mode === 'append'
+    const saved = typeof mode === 'object' ? mode : undefined
     if (!props.row || !tables.length) return
     request?.abort()
     const controller = new AbortController()
@@ -61,8 +60,8 @@ export function useRecordParts(props: {
     error.value = ''
     retryMore = append
     try {
-      const start = append ? loaded.value : 0
-      const wanted = append ? start + 1 : loaded.value
+      const start = append ? offset : 0
+      const wanted = append ? start + 1 : offset
       const fetched: PartLine[] = []
       let first: RecordParts | undefined
       do {
@@ -71,11 +70,12 @@ export function useRecordParts(props: {
           body: { collectionId: props.collectionId, recordId: props.row.id, offset: start + fetched.length },
         })
         if (controller.signal.aborted) return
+        const locked = mode === 'refresh' && (dirty.value || props.locked)
         if (response.version !== props.row.version || first && first.revision !== response.revision
-          || state.value && (append || dirty.value || props.locked) && state.value.revision !== response.revision) {
+          || state.value && (append || locked) && state.value.revision !== response.revision) {
           return conflict()
         }
-        if (state.value && !append && (dirty.value || props.locked)) return
+        if (state.value && locked) return
         first ??= response
         for (const { fieldId, row } of response.rows) {
           const table = tables.find(table => table.link.id === fieldId)
@@ -83,18 +83,50 @@ export function useRecordParts(props: {
           fetched.push(partLine(table, row, props.catalog, props.timeZone, props.currency))
         }
       } while (start + fetched.length < Math.min(wanted, first.total))
-      if (!append) {
-        state.value = { total: first.total, revision: first.revision, groups: first.groups }
-        lines.value = fetched
+      const page = [...lines.value.slice(0, start), ...fetched]
+      const visible = new Map(page.map(line => [line.key, line]))
+      // Новая строка может попасть за пределы загруженных страниц. Показываем её
+      // сразу, но в offset учитываем только непрерывную часть списка.
+      if (append || saved) {
+        for (const line of lines.value.slice(offset)) {
+          if (line.key !== saved?.line.key) visible.set(line.key, line)
+          else if (saved.key && !visible.has(saved.key)) {
+            const updated = await readLine(line.table, saved.key, controller.signal)
+            if (controller.signal.aborted) return
+            if (!updated) return conflict()
+            visible.set(updated.key, updated)
+          }
+        }
       }
-      else lines.value = [...lines.value.filter(line => line.row), ...fetched, ...lines.value.filter(line => !line.row)]
+      if (!append) state.value = { total: first.total, revision: first.revision, groups: first.groups }
+      offset = page.length
+      lines.value = [...visible.values()]
+      return true
     }
     catch (e) {
-      if (!controller.signal.aborted) error.value = recordErrorText(e)
+      if (controller.signal.aborted) return
+      if (saved) throw e
+      error.value = recordErrorText(e)
     }
     finally {
       if (!controller.signal.aborted) loading.value = false
     }
+  }
+
+  async function readLine(table: PartTable, id: string, signal: AbortSignal) {
+    const ids = [...table.fields, ...table.calculations].map(field => field.id)
+    if (table.group) ids.push(table.group.id)
+    if (table.orderId) ids.push(table.orderId)
+    const result = await api<QueryResult>('/query', {
+      method: 'POST', signal,
+      body: {
+        collectionId: table.link.collectionId, recordIds: [id], limit: 1,
+        filters: [{ field: { fieldId: table.link.id }, op: 'eq', value: props.row!.id }],
+        select: ids.map(fieldId => ({ key: fieldId, field: { fieldId } })),
+      },
+    })
+    const row = result.rows[0] as RecordRow | undefined
+    if (row) return partLine(table, row, props.catalog, props.timeZone, props.currency)
   }
 
   // У длинной группы последняя строка может быть на следующей странице.
@@ -103,17 +135,9 @@ export function useRecordParts(props: {
     copying = controller
     adding.value = true
     try {
-      const result = await api<QueryResult>('/query', {
-        method: 'POST', signal: controller.signal,
-        body: { collectionId: table.link.collectionId, recordIds: [lastId], limit: 1,
-          select: table.fields.map(field => ({ key: field.id, field: { fieldId: field.id } })) },
-      })
-      const row = result.rows[0] as RecordRow | undefined
-      if (!row) {
-        conflict()
-        return
-      }
-      return partLine(table, row, props.catalog, props.timeZone, props.currency)
+      const line = await readLine(table, lastId, controller.signal)
+      if (!line) conflict()
+      return line
     }
     catch {
       if (!controller.signal.aborted) error.value = 'Не удалось прочитать последнюю строку.'
@@ -148,8 +172,7 @@ export function useRecordParts(props: {
   }
 
   function remove(line: PartLine) {
-    if (line.row) line.removed = true
-    else lines.value = lines.value.filter(item => item.key !== line.key)
+    lines.value = lines.value.filter(item => item.key !== line.key)
   }
 
   onMounted(() => { void load() })
@@ -157,5 +180,5 @@ export function useRecordParts(props: {
     request?.abort()
     copying?.abort()
   })
-  return { sections, lines, state, dirty, loading, error, adding, expected, more, load, add, remove, retry: () => load(retryMore) }
+  return { sections, lines, state, dirty, loading, error, adding, expected, more, load, add, remove, retry: () => load(retryMore ? 'append' : 'refresh') }
 }

@@ -277,7 +277,7 @@ watch(dialog, (open) => {
 
     <CollectionRecordDialog
       ref="recordDialog" v-model="dialog" :collection-id="collection.id" :add-button="addButton" :time-zone="timeZone" :currency="currency"
-      @changed="changed" @conflict="refresh"
+      :load-record="loadRecord" @changed="changed" @conflict="refresh"
     />
   </section>
 </template>
