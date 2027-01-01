@@ -1,11 +1,11 @@
 import { and, desc, eq, gt, inArray, isNotNull, max, or, sql } from 'drizzle-orm'
 import { parseDate } from '@internationalized/date'
 import type { Pool } from 'pg'
-import type { ChatScope } from '../../shared/chat'
 import type { HomePage, HomeSection, HomeUpcomingItem } from '../../shared/home'
 import { widgetDefinitionSchema, widgetsForHome, type WidgetMeta } from '../../shared/widgets'
 import { withTransaction, type Tx } from '../db'
 import { changeGroups, entries, journal, noteEditRequests, widgets } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { readCatalog } from './catalog'
 import { activeEntry, entryPreviews } from './entry-read'
 import { readLatest } from './home-latest'
@@ -20,7 +20,7 @@ import { pageGoals } from './goal-query'
 import { suggestWidgets } from './widget-suggestions'
 import { publicWidget } from './widget-views'
 
-type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
+type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ToolScope }
 type Catalog = Awaited<ReturnType<typeof readCatalog>>
 type PageCalendar = QueryCalendar & { page: NonNullable<QueryCalendar['page']> }
 type Layout = Map<string, WidgetMeta[]>

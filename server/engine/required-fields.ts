@@ -19,7 +19,7 @@ export async function validateRequiredFields(
     if (field.computed || technical.has(field.id)) {
       throw new EngineError('VALIDATION',
         `В таблице «${collection.name}» столбец «${field.name}» служит для расчёта. Обязательным может быть только вводимый столбец.`,
-        { collectionId: collection.id, fieldId: field.id })
+        { collectionId: collection.id, fieldId: field.id }, 'commands[].required, нужен вводимый столбец')
     }
     const value = column(field.id)
     const blank = field.type === 'text' ? sql`or btrim(${value}, ${spaces}) = ''` : sql``
@@ -40,7 +40,8 @@ export async function validateRequiredFields(
     const index = missing && recordSteps?.get(missing)
     const count = recordIds ? '' : ` Пустых строк — ${emptyCount}.`
     throw new EngineError('VALIDATION', `В таблице «${collection.name}» заполните обязательный столбец «${field.name}».${count}`,
-      { collectionId: collection.id, fieldId: field.id, emptyCount, ...(index !== undefined && { index }) })
+      { collectionId: collection.id, fieldId: field.id, emptyCount, ...(index !== undefined && { index }) },
+      recordIds ? 'commands[].values, пустой обязательный столбец' : 'commands[].required, есть пустые значения')
   }
 }
 

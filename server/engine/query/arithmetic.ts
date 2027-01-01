@@ -28,33 +28,48 @@ function arithmeticType(op: ArithmeticOp, left: Measure, right: Measure): Measur
   // count в паре с целочисленным количеством использует его единицу.
   const countPair = (left.count && right.type === 'integer') || (right.count && left.type === 'integer')
   if (op === 'add' || op === 'subtract') {
-    if (firstMoney !== secondMoney) throw new EngineError('VALIDATION', 'Деньги можно складывать и вычитать только с деньгами.')
+    if (firstMoney !== secondMoney) {
+      throw new EngineError('VALIDATION', 'Деньги можно складывать и вычитать только с деньгами.', {},
+        'formula, несовместимые типы при сложении или вычитании')
+    }
     if (left.unit !== right.unit && !countPair) {
-      throw new EngineError('VALIDATION', 'Для сложения или вычитания нужны одинаковые единицы измерения.')
+      throw new EngineError('VALIDATION', 'Для сложения или вычитания нужны одинаковые единицы измерения.', {},
+        'formula, разные единицы при сложении или вычитании')
     }
     return firstMoney ? money : { ...scalar, unit: left.unit ?? right.unit }
   }
   if (op === 'multiply') {
-    if (firstMoney && secondMoney) throw new EngineError('VALIDATION', 'Нельзя умножить деньги на деньги.')
-    if (left.unit && right.unit) throw new EngineError('VALIDATION', 'Один из множителей должен быть без единицы измерения.')
+    if (firstMoney && secondMoney) {
+      throw new EngineError('VALIDATION', 'Нельзя умножить деньги на деньги.', {},
+        'formula, нельзя умножать две суммы денег')
+    }
+    if (left.unit && right.unit) {
+      throw new EngineError('VALIDATION', 'Один из множителей должен быть без единицы измерения.', {},
+        'formula, оба множителя с единицами')
+    }
     return firstMoney || secondMoney ? money : { ...scalar, unit: left.unit ?? right.unit }
   }
   if (secondMoney) {
-    if (!firstMoney) throw new EngineError('VALIDATION', 'Число нельзя делить на деньги.')
-    if (left.unit !== right.unit) throw new EngineError('VALIDATION', 'Для отношения сумм нужны одинаковые единицы измерения.')
+    if (!firstMoney) throw new EngineError('VALIDATION', 'Число нельзя делить на деньги.', {}, 'formula, число нельзя делить на деньги')
+    if (left.unit !== right.unit) {
+      throw new EngineError('VALIDATION', 'Для отношения сумм нужны одинаковые единицы измерения.', {},
+        'formula, разные единицы при делении')
+    }
     return scalar
   }
   if (countPair) return scalar
   if (firstMoney && (!left.unit || !right.unit)) return money
   if (right.unit && right.unit !== left.unit) {
-    throw new EngineError('VALIDATION', 'Делитель должен быть без единицы измерения или в тех же единицах, что делимое.')
+    throw new EngineError('VALIDATION', 'Делитель должен быть без единицы измерения или в тех же единицах, что делимое.', {},
+      'formula, несовместимая единица делителя')
   }
   return firstMoney ? { ...money, unit: null } : { ...scalar, unit: right.unit ? null : left.unit }
 }
 
 function alternative(left: Measure, right: Measure): Measure {
   if ((left.type === 'money') !== (right.type === 'money') || left.unit !== right.unit) {
-    throw new EngineError('VALIDATION', 'Варианты firstOf должны быть одного типа и в одинаковых единицах.')
+    throw new EngineError('VALIDATION', 'Варианты firstOf должны быть одного типа и в одинаковых единицах.', {},
+      'formula, несовместимые варианты firstOf')
   }
   compatibleCurrency(left, right)
   return { type: left.type === right.type ? left.type : 'decimal', unit: left.unit, currency: left.currency ?? right.currency }
@@ -77,7 +92,7 @@ export async function compileFormula<T extends Extract<FormulaNode, { op: 'field
       const { index, ...measure } = await resolve(node)
       if (!['integer', 'decimal', 'money'].includes(measure.type)) {
         const details = node.op === 'field' ? { fieldId: node.fieldId } : { input: node.name }
-        throw new EngineError('VALIDATION', 'В формуле можно использовать только числовые столбцы.', details)
+        throw new EngineError('VALIDATION', 'В формуле можно использовать только числовые столбцы.', details, 'formula, нужно числовое поле')
       }
       return { measure, expression: input(index) }
     }
@@ -138,7 +153,10 @@ function selection(source: QuerySource, replacing?: string, expand = true) {
 
   async function visit(from: RowSource, target: number) {
     const { id, computed, type } = columns[target]!.metadata
-    if (active.has(id)) throw new EngineError('VALIDATION', 'Циклическая зависимость вычисляемых столбцов.', { fieldId: id })
+    if (active.has(id)) {
+      throw new EngineError('VALIDATION', 'Циклическая зависимость вычисляемых столбцов.', { fieldId: id },
+        'formula, циклическая зависимость')
+    }
     if (!expand || !computed || ready.has(target)) return
     active.add(id)
     if ('aggregate' in computed) {

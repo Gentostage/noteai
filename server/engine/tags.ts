@@ -50,7 +50,7 @@ export async function writeTag(tx: Tx, section: string, cmd: TagChange) {
     }
     return save(tx, section, before, { ...before, archived: true })
   }
-  if (!cmd.name && !cmd.color) invalidEntry('Укажите новое название или цвет тега.')
+  if (!cmd.name && !cmd.color) invalidEntry('Укажите новое название или цвет тега.', 'op', 'нет изменений')
   return save(tx, section, before, { ...before, name: cmd.name ?? before.name, color: cmd.color ?? before.color })
 }
 
@@ -77,7 +77,7 @@ export async function cardTags(tx: Tx, section: string, before: string[], cmd: C
   const next = new Set(before)
   for (const input of cmd.removeTags ?? []) {
     const tag = find(input)
-    if (!tag || !next.delete(tag.id)) invalidEntry('У карточки нет такого тега.')
+    if (!tag || !next.delete(tag.id)) invalidEntry('У карточки нет такого тега.', 'removeTags', 'тег отсутствует')
   }
   for (const input of cmd.addTags ?? []) {
     let tag = find(input)
@@ -92,6 +92,6 @@ export async function cardTags(tx: Tx, section: string, before: string[], cmd: C
     }
     next.add(tag.id)
   }
-  if (next.size > maxCardTags) invalidEntry(`У карточки может быть до ${maxCardTags} тегов, включая удалённые.`)
+  if (next.size > maxCardTags) invalidEntry(`У карточки может быть до ${maxCardTags} тегов, включая удалённые.`, 'addTags', 'превышен предел тегов')
   return [...next]
 }

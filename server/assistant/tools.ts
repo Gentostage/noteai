@@ -9,9 +9,12 @@ import { upcomingSchema } from '../../shared/upcoming'
 import { widgetBlocks, widgetCell, widgetPlanSchema, type WidgetView } from '../../shared/widgets'
 import {
   applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listGoals, listWidgets, listWidgetTemplates,
-  findEntryLinks, readEntry, readHomeWidgets, readOverview, removeChart, runQuery, saveChart, undoMessage, upcoming, type ChangeContext,
+  findEntryLinks, readBoard, readEntry, readHomeWidgets, readOverview, removeChart, runQuery, saveChart, undoGroup, undoMessage, upcoming, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
+import { isAgent, type ToolScope } from '../engine/agent-access'
+import type { AgentCallGap } from '../mcp/calls'
+import { readIssues } from '../mcp/issues'
 import { calculationSchema } from '../engine/calculate'
 import { periodSummary, periodSummarySchema } from '../engine/period-summary'
 import { readNotePage, readNoteSchema, saveNote, saveNoteSchema, searchNotes, searchNotesSchema } from './notes'
@@ -29,9 +32,15 @@ import { planReply, writeReply } from './write-reply'
 import { readHelp } from './help-search'
 
 type ToolContext = ChangeContext & {
-  now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule,
-  photos?: ChatPhotos, builtin?: EntryArea,
+  now: Date, scope: ToolScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule,
+  photos?: ChatPhotos, builtin?: EntryArea, reportGap?: (gap: AgentCallGap) => void,
 }
+
+function chatScope({ scope }: ToolContext) {
+  if (isAgent(scope)) throw new EngineError('SCOPE_VIOLATION', 'Команда доступна только в чате.')
+  return scope
+}
+
 const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
   'createGoal', 'setGoalTarget', 'removeGoal', 'setInside'] as const
 const compactValues = z.looseObject({}).optional()
@@ -130,8 +139,9 @@ function entrySearchTool(modelSchema: z.ZodType) {
     modelSchema)
 }
 
-function entryChangeTool(withBoards: boolean) {
+function entryChangeTool(withBoards: boolean | 'agent') {
   const ops = ['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore', 'pin'] as const
+  const boardOps = [...ops, 'shelve', 'copy'] as const
   return tool('changeEntries', 'create: area, ref, title, body, parentId, labelSectionId, quick, folder. Правка: id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId. mark: done. pin: pinned. keep без срока, restore из архива. reminder (planner): off выключить, null обычный. С временем start или 5m/15m/30m/1h/1d до (обычно 15m). Без времени morning в 9:00, eve накануне в 18:00.',
     z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
       if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
@@ -141,7 +151,9 @@ function entryChangeTool(withBoards: boolean) {
       return ctx.photos.attach(commands, ctx)
     },
     z.strictObject({ reply: writeReply.optional(), photos: z.literal(true).optional(), commands: z.array(z.looseObject({
-      op: z.enum(withBoards ? [...ops, 'shelve', 'copy'] : ops),
+      op: z.enum(withBoards === 'agent'
+        ? [...boardOps, 'archiveQuick', 'updateTag', 'deleteTag', 'moveToBoard', 'sortColumn', 'shelveColumn']
+        : withBoards ? boardOps : ops),
       pinned: z.boolean().optional(),
       reminder: reminderSchema.nullable().optional(),
     })) }))
@@ -176,7 +188,8 @@ const tools = [
   tool('readNote', 'Текст по id. Продолжение с offset=nextOffset.', readNoteSchema, false, readNotePage),
   tool('saveNote', 'Память, одна запись. Новая: title, text. Правка: id, expectedVersion. remove удаляет. После saved:true не повторяй.', saveNoteSchema, true, saveNote,
     saveNoteSchema.extend({ reply: writeReply.optional() })),
-  tool('suggestRule', 'Предложить запись в памяти. sectionId:null — общая.', suggestRuleSchema, false, offerRule),
+  tool('suggestRule', 'Предложить запись в памяти. sectionId:null — общая.', suggestRuleSchema, false,
+    (input, ctx) => offerRule(input, { ...ctx, scope: chatScope(ctx) })),
   tool('describeCatalog', 'Каталог и справочники. На Главной укажи sectionId.',
     z.strictObject({ sectionId: z.uuid().toLowerCase().optional() }), false, catalogDetails),
   tool('runQuery', 'Строки, итоги. via — ID ссылки. movements:true — обе стороны суммы или детализации по fromFieldId.',
@@ -191,7 +204,7 @@ const tools = [
       if (ctx.photos?.sourceId) {
         if (!ctx.messageId) throw new EngineError('VALIDATION', 'Не найдено сообщение с фото.')
         ctx.photos.draft = undefined
-        const draft = await previewPhotoPlan(commands, ctx.photos.sourceId, { ...ctx, messageId: ctx.messageId, expectedSchemaVersion })
+        const draft = await previewPhotoPlan(commands, ctx.photos.sourceId, { ...ctx, scope: chatScope(ctx), messageId: ctx.messageId, expectedSchemaVersion })
         ctx.photos.draft = draft
         return { needsConfirmation: true, details: draft.details }
       }
@@ -227,7 +240,7 @@ const tools = [
     z.strictObject({ sectionId: z.uuid().toLowerCase().optional(), values: z.boolean().optional() }), false, async (input, ctx) => {
       const sectionId = input.sectionId ?? ctx.scope.sectionId
       if (input.values) {
-        if (!sectionId) throw new EngineError('VALIDATION', 'Укажите раздел, чтобы прочитать текущие числа карточек.')
+        if (!sectionId) throw new EngineError('VALIDATION', 'Укажите раздел, чтобы прочитать текущие числа карточек.', {}, 'sectionId, нужен для values')
         const { items } = await readOverview({ ...ctx, sectionId })
         return { widgets: items.map(widgetNumbers) }
       }
@@ -237,9 +250,10 @@ const tools = [
           id, sectionId, title, version, pinned, ...(homeSize && { homeSize }),
         })) }
       }
-      const [widgets, templates] = await Promise.all([
-        listWidgets({ ...ctx, sectionId }), listWidgetTemplates({ ...ctx, sectionId }),
-      ])
+      const request = { ...ctx, sectionId }
+      const [widgets, templates] = isAgent(ctx.scope)
+        ? [await listWidgets(request), await listWidgetTemplates(request)]
+        : await Promise.all([listWidgets(request), listWidgetTemplates(request)])
       return { guide: widgetGuide, widgets, templates }
     }),
   tool('changeWidgets', 'Обзор или Главная. Команды из describeWidgets.',
@@ -248,7 +262,7 @@ const tools = [
   tool('confirmProposal', 'По явному согласию на Главной отправить предыдущее предложение из proposalId.',
     confirmSchema, false, async ({ proposalId }, ctx) => {
       if (!ctx.messageId) throw new EngineError('CONFLICT', 'Подтверждение возможно только в новом сообщении.')
-      const { forwarded, sent, failed } = await dispatchProposal(ctx.pool, proposalId, { scope: ctx.scope, messageId: ctx.messageId })
+      const { forwarded, sent, failed } = await dispatchProposal(ctx.pool, proposalId, { scope: chatScope(ctx), messageId: ctx.messageId })
       ctx.forwarded?.(forwarded)
       return { sent, failed }
     }),
@@ -263,6 +277,40 @@ const tools = [
 ]
 
 export const specs: ToolSpec[] = tools.map(t => t.spec)
+// Новый инструмент чата сам по себе не становится доступен внешним клиентам.
+const sharedTools = new Set([
+  'readHelp', 'findEntries', 'readEntry', 'readRecipe', 'calculate', 'searchNotes', 'readNote',
+  'describeCatalog', 'runQuery', 'upcoming', 'periodSummary', 'describeWidgets', 'listCharts',
+  'applyPlan', 'changeWidgets', 'saveNote', 'saveChart', 'removeChart',
+])
+const gapText = z.string().trim().min(1).refine(text => Array.from(text).length <= 500 && !text.includes('\0'),
+  'Напишите от 1 до 500 знаков.')
+export const agentTools = [
+  ...tools.filter(tool => sharedTools.has(tool.spec.name)),
+  entryChangeTool('agent'),
+  tool('readBoard', 'Теги с версиями, колонки и число карточек. Для самих карточек — findEntries.',
+    z.strictObject({ id: z.uuid() }), false, async ({ id }, ctx) => {
+      const { title, version, tags, columns, archive } = await readBoard(id, ctx)
+      const shelved = Map.groupBy(archive, card => card.parentId)
+      return {
+        id, title, version, tags,
+        columns: columns.map(({ cards, ...column }) => ({
+          ...column, cardCount: cards.length, shelvedCount: shelved.get(column.id)?.length ?? 0,
+        })),
+      }
+    }),
+  tool('undo', 'Отменить свою группу изменений.', z.strictObject({ groupId: z.uuid() }), true,
+    ({ groupId }, ctx) => undoGroup(groupId, ctx)),
+  tool('reportGap', 'Не хватило команды. Что хотели сделать и как обошли, до 500 знаков каждое. Без секретов.',
+    z.strictObject({ wanted: gapText, workaround: gapText }), false, async (gap, ctx) => {
+      if (!ctx.reportGap) throw new EngineError('SCOPE_VIOLATION', 'Команда доступна агенту.')
+      ctx.reportGap(gap)
+      return { reported: true }
+    }),
+  tool('readIssues', 'Узкие места за 30 дней. Продолжение по nextOffset.',
+    z.strictObject({ offset: cursor }), false, ({ offset }, ctx) => readIssues(ctx.pool, offset)),
+]
+
 const entrySearchSpec = entrySearchTool(entrySearchModel).spec
 const entryChangeSpec = entryChangeTool(false).spec
 const withoutBoards = specs.map(tool => tool.name === 'findEntries' ? entrySearchSpec : tool.name === 'changeEntries' ? entryChangeSpec : tool)
@@ -289,7 +337,7 @@ export function isWriteTool(name: string): boolean {
   return tools.some(tool => tool.spec.name === name && tool.write)
 }
 
-export async function callTool(call: ToolCall, context: ToolContext) {
+export async function callTool(call: ToolCall, context: ToolContext & { scope: ChatScope }) {
   const entry = tools.find(t => t.spec.name === call.name)
   if (context.photos?.sourceId && ((entry?.write && !['applyPlan', 'changeEntries'].includes(call.name))
     || call.name === 'confirmProposal' || call.name === 'suggestRule')) {

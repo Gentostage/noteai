@@ -50,7 +50,8 @@ it('для каждой таблицы и каждого столбца живо
       restorations: 'id created_at',
       // Нет в экспорте. Удаляем вместе с прежними данными.
       journal: 'group_id position kind parent_id before after',
-      change_groups: 'id client_id position message_id source schema_version refs undo_of created_at',
+      change_groups: 'id client_id position message_id agent_key_id agent_name source schema_version refs undo_of created_at',
+      agent_calls: 'id key_id key_name tool started_at duration_ms response_bytes outcome code reason collection_id group_id gap',
       note_edit_requests: 'client_id edit_id group_id version',
       legacy_note_folders: 'note_id folder_id',
       model_requests: 'id message_id model started_at duration_ms outcome input cached written written_30m written_12h output reasoning pricing cost',
@@ -77,6 +78,23 @@ it('обновление с 0024 сохраняет версии столбцо�
     for (const migration of migrations.slice(25)) await pool.query(migration.sql.join('\n'))
     expect((await pool.query('select name,version,required,inside from app.fields')).rows)
       .toEqual([{ name: 'Тираж', version: 7, required: false, inside: null }])
+  }
+  finally { await instance.close() }
+})
+
+it('миграция 0031 сохраняет прежнюю группу правок и оставляет автора пустым', async () => {
+  const instance = temporaryDatabase()
+  const { pool } = instance
+  try {
+    await instance.create()
+    const migrations = readMigrationFiles({ migrationsFolder: './drizzle' })
+    for (const migration of migrations.slice(0, 31)) await pool.query(migration.sql.join('\n'))
+    const id = randomUUID()
+    await pool.query(`insert into app.change_groups (id, client_id, source, schema_version, refs)
+      values ($1, 'previous-change', 'Ручная правка', 3, '{}')`, [id])
+    for (const migration of migrations.slice(31)) await pool.query(migration.sql.join('\n'))
+    expect((await pool.query('select id, source, schema_version, agent_key_id, agent_name from app.change_groups')).rows)
+      .toEqual([{ id, source: 'Ручная правка', schema_version: 3, agent_key_id: null, agent_name: null }])
   }
   finally { await instance.close() }
 })

@@ -1,10 +1,10 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
-import type { ChatScope } from '../../shared/chat'
 import type { ComputedField } from '../../shared/commands'
 import type { QueryResult } from '../../shared/model'
 import { querySchema, tableQuerySchema, type Query } from '../../shared/query'
 import { withTransaction, type Tx } from '../db'
+import type { ToolScope } from './agent-access'
 import { getCollection, getField, type CatalogLookup } from './catalog'
 import { EngineError, parse } from './errors'
 import { isNumeric } from './query/aggregates'
@@ -50,7 +50,7 @@ export async function validateComputedField(
   if (dimensions[0]?.targetCollectionId !== collectionId) {
     throw new EngineError('VALIDATION', 'linkFieldId должен ссылаться из исходной таблицы на таблицу вычисляемого столбца.', {
       collectionId, linkFieldId: field.linkFieldId,
-    })
+    }, 'commands[].computed.linkFieldId, нет ссылки на таблицу свода')
   }
   const { type, unit } = aggregates[0]!.column
   if (field.zeroFieldId) {
@@ -60,7 +60,7 @@ export async function validateComputedField(
     if (target.collectionId !== collectionId || target.computed || !compatible) {
       throw new EngineError('VALIDATION', 'Выберите вводимое числовое поле той же таблицы с совместимым типом и единицей.', {
         fieldId: field.zeroFieldId,
-      })
+      }, 'commands[].computed.zeroFieldId, несовместимый столбец')
     }
     if (field.baseline) {
       const { atFieldId } = field.baseline
@@ -154,7 +154,7 @@ export async function executeQuery(
 
 export async function runQuery(
   input: unknown,
-  { pool, timeZone = 'UTC', now = new Date(), scope }: { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope },
+  { pool, timeZone = 'UTC', now = new Date(), scope }: { pool: Pool, timeZone?: string, now?: Date, scope?: ToolScope },
 ): Promise<QueryResult> {
   const { tableFilter, includeParts, ...query } = scope
     ? { ...parse(querySchema, input), tableFilter: undefined, includeParts: undefined }

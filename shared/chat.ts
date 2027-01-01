@@ -62,6 +62,7 @@ export type CostTotal = { cost: string | null, unknown: boolean }
 export type JournalEntry = {
   messageId: string
   manualGroupId?: string
+  agentName?: string
   sectionName: string | null
   text: string
   createdAt: string

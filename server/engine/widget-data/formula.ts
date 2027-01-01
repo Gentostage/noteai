@@ -29,12 +29,17 @@ export async function compileWidgetFormula(
   const measures = names.map((name, index) => {
     const input = binding.inputs[name]
     const result = data[name]
-    if (!input || !result) throw new EngineError('VALIDATION', `Не задан вход «${name}».`)
+    if (!input || !result) {
+      throw new EngineError('VALIDATION', `Не задан вход «${name}».`, {}, 'commands[].bindings, не задан вход формулы')
+    }
     const issue = formulaInputIssue(input)
-    if (issue) throw new EngineError('VALIDATION', `Вход «${name}». ${issue}`)
+    if (issue) throw new EngineError('VALIDATION', `Вход «${name}». ${issue}`, {}, 'commands[].bindings, недопустимый источник входа формулы')
     const selected = input.kind === 'query' && input.key
     const column = selected ? result.columns.find(col => col.key === selected) : result.columns[0]
-    if (!column || result.rows.length > 1) throw new EngineError('VALIDATION', `Вход «${name}» должен возвращать одно число.`)
+    if (!column || result.rows.length > 1) {
+      throw new EngineError('VALIDATION', `Вход «${name}» должен возвращать одно число.`,
+        {}, 'commands[].bindings, вход формулы должен возвращать одно число')
+    }
     const value = result.rows[0]?.[column.key] ?? null
     if (Array.isArray(value) || (value && typeof value === 'object' && 'error' in value && value.error === 'MIXED_CURRENCIES')) {
       throw new EngineError('MIXED_CURRENCIES', `Вход «${name}» содержит разные валюты. Выберите одну валюту.`)

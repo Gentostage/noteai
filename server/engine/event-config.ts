@@ -59,99 +59,142 @@ export async function inferEventRoles(tx: Tx, collection: typeof collections.$in
   return Object.keys(inferred).length ? inferred : undefined
 }
 
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
+const fieldPaths = {
+  labelFieldId: 'labelFieldId',
+  dateFieldId: 'dateFieldId',
+  valueFieldId: 'valueFieldId',
+  objectFieldId: 'obligation.objectFieldId',
+  fromFieldId: 'transfer.fromFieldId',
+  toFieldId: 'transfer.toFieldId',
+  receivedFieldId: 'transfer.receivedFieldId',
+  lossFieldId: 'transfer.lossFieldId',
+  unitFieldId: 'transfer.unitFieldId',
+  fieldIds: 'parts.fieldIds[]',
+  requiredWhenFieldId: 'parts.requiredWhenFieldId',
+  flagFieldId: 'parts.estimate.flagFieldId',
+  linkFieldId: 'parts.estimate.linkFieldId',
+  baseFieldId: 'parts.estimate.baseFieldId',
+  rateFieldId: 'parts.estimate.rateFieldId',
+} as const
+type EventRole = keyof typeof fieldPaths
+
+function invalid(message: string, path: string | null, rule: string): never {
+  const location = path ? `commands[].event.${path}` : 'commands[].event'
+  throw new EngineError('VALIDATION', message, {}, `${location}, ${rule}`)
 }
 
 export async function validateEventSpec(tx: Tx, collectionId: string, spec: EventSpec, access?: ChatAccess, catalog?: CatalogLookup) {
   const parent = catalog?.collection(collectionId) ?? await getCollection(tx, collectionId)
   const local = access?.publishedIn(parent.sectionId)
-  async function field(id: string, role: string, owner = collectionId, computed = false) {
+  async function field(id: string, role: EventRole, owner = collectionId, computed = false) {
     await local?.field(id, role)
     const result = catalog?.field(id) ?? await getField(tx, id)
     if (result.collectionId !== owner || (!computed && result.computed)) {
-      invalid(`Проверьте ${role}. Нужен ${computed ? '' : 'вводимый '}столбец соответствующей таблицы.`)
+      invalid(`Проверьте ${role}. Нужен ${computed ? '' : 'вводимый '}столбец соответствующей таблицы.`,
+        fieldPaths[role], computed ? 'нужен столбец нужной таблицы' : 'нужен вводимый столбец нужной таблицы')
     }
     return result
   }
-  async function target(id: string, role: string) {
+  async function target(id: string, role: EventRole) {
     const link = await field(id, role)
-    if (link.type !== 'link' || !link.targetCollectionId) invalid(`В ${role} нужна ссылка.`)
+    if (link.type !== 'link' || !link.targetCollectionId) invalid(`В ${role} нужна ссылка.`, fieldPaths[role], 'нужна ссылка')
     await local?.collection(link.targetCollectionId, role)
     const other = catalog?.collection(link.targetCollectionId) ?? await getCollection(tx, link.targetCollectionId)
-    if (other.sectionId !== parent.sectionId) invalid('Все участники события должны принадлежать одному разделу.')
+    if (other.sectionId !== parent.sectionId) {
+      invalid('Все участники события должны принадлежать одному разделу.', fieldPaths[role], 'ссылка должна вести в тот же раздел')
+    }
     return other.id
   }
   const { dateFieldId, valueFieldId, transfer, parts, labelFieldId, obligation } = spec
   if (labelFieldId) {
     const label = await field(labelFieldId, 'labelFieldId')
     if (label.type === 'link') await target(label.id, 'labelFieldId')
-    else if (!roleTypes.labelFieldId.includes(label.type)) invalid('Для названия события выберите текст, ссылку или вариант.')
+    else if (!roleTypes.labelFieldId.includes(label.type)) {
+      invalid('Для названия события выберите текст, ссылку или вариант.', 'labelFieldId', 'нужен текст, ссылка или вариант')
+    }
   }
   if (obligation) {
-    if (!dateFieldId || !valueFieldId) invalid('Для обязательства задайте срок и целевую величину.')
+    if (!dateFieldId || !valueFieldId) {
+      invalid('Для обязательства задайте срок и целевую величину.', 'obligation', 'нужны срок и целевая величина')
+    }
     await local?.field(obligation.linkFieldId, 'linkFieldId')
     if (obligation.objectFieldId) {
       await target(obligation.objectFieldId, 'objectFieldId')
-      if (obligation.sourceFieldId) invalid('Для распределения из источника нужна прямая ссылка на срок. По общей ссылке записывайте действие один раз.')
+      if (obligation.sourceFieldId) {
+        invalid('Для распределения из источника нужна прямая ссылка на срок. По общей ссылке записывайте действие один раз.',
+          'obligation.sourceFieldId', 'нужна прямая ссылка на срок')
+      }
     }
-    else if (obligation.includePast !== undefined || obligation.start) invalid('Граница прошлых действий доступна только при общей ссылке на объект.')
+    else if (obligation.includePast !== undefined || obligation.start) {
+      invalid('Граница прошлых действий доступна только при общей ссылке на объект.',
+        obligation.includePast !== undefined ? 'obligation.includePast' : 'obligation.start', 'нужна общая ссылка на объект')
+    }
     if (obligation.sourceFieldId) await local?.field(obligation.sourceFieldId, 'sourceFieldId')
     if (obligation.priorityFieldId) await local?.field(obligation.priorityFieldId, 'priorityFieldId')
     // Обе таблицы можно настраивать одним планом. Направление ссылки и
     // совместимость с исполнениями проверяются по итоговому каталогу.
   }
-  if (!dateFieldId && !valueFieldId) invalid('Укажите дату действия или величину события.')
+  if (!dateFieldId && !valueFieldId) {
+    invalid('Укажите дату действия или величину события.', null, 'нужна дата действия или величина события')
+  }
   if (dateFieldId && !roleTypes.dateFieldId.includes((await field(dateFieldId, 'dateFieldId')).type)) {
-    invalid('Для даты действия выберите столбец даты или даты и времени.')
+    invalid('Для даты действия выберите столбец даты или даты и времени.', 'dateFieldId', 'нужна дата или дата и время')
   }
   if (!valueFieldId) {
-    if (transfer || parts) invalid('Укажите общую величину в valueFieldId.')
+    if (transfer || parts) invalid('Укажите общую величину в valueFieldId.', 'valueFieldId', 'нужна общая величина')
     return
   }
   const value = await field(valueFieldId, 'valueFieldId')
-  if (!roleTypes.valueFieldId.includes(value.type)) invalid('Величина должна быть числом.')
-  function compatible(f: Field, allowOtherUnit = false) {
+  if (!roleTypes.valueFieldId.includes(value.type)) invalid('Величина должна быть числом.', 'valueFieldId', 'нужен числовой столбец')
+  function compatible(f: Field, role: EventRole, allowOtherUnit = false) {
     if (f.type !== value.type || f.id === value.id || (!allowOtherUnit && f.unit !== value.unit)) {
-      invalid('Используйте разные числовые столбцы одного типа и согласованные единицы.')
+      invalid('Используйте разные числовые столбцы одного типа и согласованные единицы.',
+        fieldPaths[role], 'нужен другой совместимый числовой столбец')
     }
   }
   if (transfer) {
     const { fromFieldId, toFieldId, receivedFieldId, unitFieldId, lossFieldId } = transfer
     const owner = await target(fromFieldId, 'fromFieldId')
     if (fromFieldId === toFieldId || await target(toFieldId, 'toFieldId') !== owner) {
-      invalid('Нужны две разные ссылки в одну таблицу.')
+      invalid('Нужны две разные ссылки в одну таблицу.', 'transfer.toFieldId', 'нужна другая ссылка в ту же таблицу')
     }
-    if (receivedFieldId) compatible(await field(receivedFieldId, 'receivedFieldId'), true)
+    if (receivedFieldId) compatible(await field(receivedFieldId, 'receivedFieldId'), 'receivedFieldId', true)
     if (lossFieldId) {
-      if (lossFieldId === receivedFieldId) invalid('Для потери и полученной величины нужны разные столбцы.')
-      compatible(await field(lossFieldId, 'lossFieldId'))
+      if (lossFieldId === receivedFieldId) {
+        invalid('Для потери и полученной величины нужны разные столбцы.', 'transfer.lossFieldId', 'совпадает с полученной величиной')
+      }
+      compatible(await field(lossFieldId, 'lossFieldId'), 'lossFieldId')
     }
     if (unitFieldId && (await field(unitFieldId, 'unitFieldId', owner)).type !== 'text') {
-      invalid('Единицу объекта задайте текстом в его таблице.')
+      invalid('Единицу объекта задайте текстом в его таблице.', 'transfer.unitFieldId', 'нужен текстовый столбец')
     }
   }
   if (!parts) return
-  if (new Set(parts.fieldIds).size !== parts.fieldIds.length) invalid('Одна и та же часть указана дважды.')
-  for (const id of parts.fieldIds) compatible(await field(id, 'fieldIds'))
+  if (new Set(parts.fieldIds).size !== parts.fieldIds.length) {
+    invalid('Одна и та же часть указана дважды.', 'parts.fieldIds', 'часть указана дважды')
+  }
+  for (const id of parts.fieldIds) compatible(await field(id, 'fieldIds'), 'fieldIds')
   if (parts.requiredWhenFieldId) {
     const condition = await field(parts.requiredWhenFieldId, 'requiredWhenFieldId')
     if (condition.type === 'link') await target(condition.id, 'requiredWhenFieldId')
-    else if (condition.type !== 'boolean') invalid('Условие разбивки должно быть ссылкой или флажком.')
+    else if (condition.type !== 'boolean') {
+      invalid('Условие разбивки должно быть ссылкой или флажком.', 'parts.requiredWhenFieldId', 'нужна ссылка или флажок')
+    }
   }
   const estimate = parts.estimate
   if (!estimate) return
   if (!dateFieldId || parts.fieldIds.length !== 2 || value.type === 'integer') {
-    invalid('Для оценки укажите дату и две десятичные части либо две суммы с валютой.')
+    invalid('Для оценки укажите дату и две десятичные части либо две суммы с валютой.',
+      'parts.estimate', 'нужны дата и две десятичные или денежные части')
   }
   const flag = await field(estimate.flagFieldId, 'flagFieldId')
-  if (flag.type !== 'boolean') invalid('Оценку обозначает флажок.')
+  if (flag.type !== 'boolean') invalid('Оценку обозначает флажок.', 'parts.estimate.flagFieldId', 'нужен флажок')
   const owner = await target(estimate.linkFieldId, 'linkFieldId')
   const base = await field(estimate.baseFieldId, 'baseFieldId', owner, true)
-  compatible(base)
+  compatible(base, 'baseFieldId')
   const rate = await field(estimate.rateFieldId, 'rateFieldId', owner)
   if (!['integer', 'decimal'].includes(rate.type) || rate.id === base.id) {
-    invalid('Коэффициент задайте отдельным числовым столбцом.')
+    invalid('Коэффициент задайте отдельным числовым столбцом.', 'parts.estimate.rateFieldId', 'нужен отдельный числовой столбец')
   }
 }
 

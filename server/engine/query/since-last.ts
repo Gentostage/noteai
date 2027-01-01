@@ -12,7 +12,8 @@ import { baseAlias, type QuerySource } from './source'
 async function validateMarker(tx: Tx, field: Field, value: boolean | string, historical: boolean) {
   if (field.type === 'boolean' && typeof value === 'boolean') return
   if (typeof value !== 'string' || (field.type !== 'link' && field.type !== 'choice')) {
-    throw new EngineError('VALIDATION', 'Тип значения маркера не соответствует его полю', { fieldId: field.id })
+    throw new EngineError('VALIDATION', 'Тип значения маркера не соответствует его полю', { fieldId: field.id },
+      'sinceLast.markerValue, неверный тип')
   }
   if (field.type === 'choice') {
     const [option] = await tx.select({ id: options.id }).from(options).where(and(
@@ -40,11 +41,13 @@ export async function compileSinceLast(
 ) {
   const date = await source.resolve({ fieldId: dateFieldId })
   if (date.metadata.type !== 'date' && date.metadata.type !== 'datetime') {
-    throw new EngineError('VALIDATION', 'Для границы периода требуется поле даты или времени', { fieldId: dateFieldId })
+    throw new EngineError('VALIDATION', 'Для границы периода требуется поле даты или времени', { fieldId: dateFieldId },
+      'sinceLast.dateFieldId, нужна дата или время')
   }
   const partition = await source.resolve({ fieldId: partitionFieldId })
   if (partition.metadata.type !== 'link' && partition.metadata.type !== 'choice') {
-    throw new EngineError('VALIDATION', 'Ключ периода должен быть полем ссылки или выбора', { fieldId: partitionFieldId })
+    throw new EngineError('VALIDATION', 'Ключ периода должен быть полем ссылки или выбора', { fieldId: partitionFieldId },
+      'sinceLast.partitionFieldId, нужна ссылка или поле выбора')
   }
   const marker = await source.resolve({ fieldId: markerFieldId })
   // Сохранённое определение проверено при создании / восстановлении. Удаление маркера защищено зависимостью.

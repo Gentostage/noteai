@@ -50,14 +50,18 @@ export function peerResolver(proxy?: string) {
   }
 }
 
-export function browserCheck(event: H3Event, peer: Peer) {
+export function checkOrigin(event: H3Event, peer: Peer) {
   const site = getRequestHeader(event, 'sec-fetch-site')
   const origin = getRequestHeader(event, 'origin')
   const host = getRequestHeader(event, 'host')
   const target = host && URL.parse((peer.secure ? 'https://' : 'http://') + host)
-  if ((site && site !== 'same-origin' && site !== 'none') || (origin && (!target || origin !== target.origin))) {
+  if ((site && site !== 'same-origin' && site !== 'none') || (origin !== undefined && (!target || origin !== target.origin))) {
     throw new HttpError(403, 'FORBIDDEN', 'Источник запроса запрещён.')
   }
+}
+
+export function browserCheck(event: H3Event, peer: Peer) {
+  checkOrigin(event, peer)
   if (!['GET', 'HEAD', 'OPTIONS'].includes(event.method) && getRequestHeader(event, 'x-noteai') !== '1') {
     throw new HttpError(403, 'FORBIDDEN', 'Требуется заголовок X-NoteAI: 1.')
   }

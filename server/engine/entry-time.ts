@@ -2,15 +2,11 @@ import { fromDate, parseDate, toCalendarDate } from '@internationalized/date'
 import type { EntryArea, EntryCommand, EntryPeriod } from '../../shared/planner'
 import { effectiveReminder, reminderOptions } from '../../shared/reminders'
 import type { PlannerEntry } from '../db/schema'
+import { invalidEntry } from './entry-content'
 import { entryTime } from './entry-life'
-import { EngineError } from './errors'
 
 type Content = Extract<EntryCommand, { op: 'create' | 'update' }>
 export type EntryShift = { days: number, elapsed?: number }
-
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
-}
 
 export function localDay(at: string, timeZone: string) {
   return toCalendarDate(fromDate(new Date(at), timeZone)).toString()
@@ -22,13 +18,15 @@ function daysBetween(left: string, right: string) {
 
 function addTime(at: string, elapsed: number) {
   const date = new Date(Date.parse(at) + elapsed)
-  if (!(date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999)) invalid('Дата выходит за пределы календаря.')
+  if (!(date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999)) {
+    invalidEntry('Дата выходит за пределы календаря.', null, 'дата вне календаря')
+  }
   return date.toISOString()
 }
 
 function moveDate(day: string, days: number) {
   const shifted = parseDate(day).add({ days }).toString()
-  if (daysBetween(day, shifted) !== days) invalid('Дата выходит за пределы календаря.')
+  if (daysBetween(day, shifted) !== days) invalidEntry('Дата выходит за пределы календаря.', null, 'дата вне календаря')
   return shifted
 }
 
@@ -37,10 +35,10 @@ function moveTime(at: string, shift: EntryShift, timeZone: string) {
   const local = fromDate(new Date(at), timeZone)
   const moved = local.add({ days: shift.days })
   if (local.hour !== moved.hour || local.minute !== moved.minute) {
-    invalid('После перевода часов такого местного времени нет. Выберите другое время.')
+    invalidEntry('После перевода часов такого местного времени нет. Выберите другое время.', 'shiftDays', 'неверное местное время')
   }
   if (daysBetween(toCalendarDate(local).toString(), toCalendarDate(moved).toString()) !== shift.days) {
-    invalid('Дата выходит за пределы календаря.')
+    invalidEntry('Дата выходит за пределы календаря.', null, 'дата вне календаря')
   }
   return moved.toAbsoluteString()
 }
@@ -66,31 +64,33 @@ function timeShift(from: string, to: string, timeZone: string): EntryShift {
 
 export function entryPeriod(cmd: Content, before: EntryPeriod | null, timeZone: string): { period: EntryPeriod, shift?: EntryShift } {
   if (cmd.op === 'update' && before && (cmd.shiftDays !== undefined || cmd.shiftMinutes !== undefined)) {
+    const field = cmd.shiftDays !== undefined ? 'shiftDays' : 'shiftMinutes'
     if ((cmd.shiftDays !== undefined && cmd.shiftMinutes !== undefined) || cmd.startAt !== undefined || cmd.endAt !== undefined
       || cmd.startDate !== undefined || cmd.endDate !== undefined || cmd.durationMinutes !== undefined || cmd.extendMinutes !== undefined) {
-      invalid('Укажите один сдвиг отдельно от новых границ и длительности.')
+      invalidEntry('Укажите один сдвиг отдельно от новых границ и длительности.', field, 'несовместимые параметры переноса')
     }
-    if (!before.startAt && !before.startDate) invalid('У записи нет даты для переноса.')
+    if (!before.startAt && !before.startDate) invalidEntry('У записи нет даты для переноса.', field, 'нужна дата')
     let shift: EntryShift
     if (cmd.shiftMinutes !== undefined) {
-      if (!before.startAt) invalid('Для сдвига в минутах укажите время начала.')
+      if (!before.startAt) invalidEntry('Для сдвига в минутах укажите время начала.', field, 'нужно время начала')
       const elapsed = cmd.shiftMinutes * 60_000
       const end = addTime(before.startAt, elapsed)
       shift = { elapsed, days: daysBetween(localDay(before.startAt, timeZone), localDay(end, timeZone)) }
     }
     else shift = { days: cmd.shiftDays! }
-    if (!(shift.elapsed ?? shift.days)) invalid('Укажите ненулевой сдвиг.')
+    if (!(shift.elapsed ?? shift.days)) invalidEntry('Укажите ненулевой сдвиг.', field, 'нулевой сдвиг')
     return { period: shiftedPeriod(before, shift, timeZone), shift }
   }
 
   const startDate = cmd.startDate === undefined ? before?.startDate ?? null : cmd.startDate
   let endDate = cmd.endDate === undefined ? before?.endDate ?? null : cmd.endDate
-  const startAt = cmd.startAt === undefined ? before?.startAt ?? null : entryTime(cmd.startAt, timeZone)
-  let endAt = cmd.endAt === undefined ? before?.endAt ?? null : entryTime(cmd.endAt, timeZone)
+  const startAt = cmd.startAt === undefined ? before?.startAt ?? null : entryTime(cmd.startAt, timeZone, 'startAt')
+  let endAt = cmd.endAt === undefined ? before?.endAt ?? null : entryTime(cmd.endAt, timeZone, 'endAt')
   const extend = cmd.op === 'update' ? cmd.extendMinutes : undefined
   if (extend !== undefined || cmd.durationMinutes !== undefined) {
     if (!startAt || cmd.endAt != null || (extend !== undefined && (cmd.durationMinutes !== undefined || cmd.startAt !== undefined))) {
-      invalid('Укажите время начала и одну длительность или продлите существующую запись без замены её границ.')
+      invalidEntry('Укажите время начала и одну длительность или продлите существующую запись без замены её границ.',
+        extend !== undefined ? 'extendMinutes' : 'durationMinutes', 'несовместимые границы периода')
     }
     endAt = extend !== undefined ? addTime(before?.endAt ?? startAt, extend * 60_000)
       : addTime(startAt, cmd.durationMinutes! * 60_000)
@@ -112,10 +112,11 @@ export function entryPeriod(cmd: Content, before: EntryPeriod | null, timeZone: 
       || newEnd - Date.parse(oldEnd) === Date.parse(startAt) - Date.parse(before.startAt)) shift = delta
   }
   if ((startDate && startAt) || (endDate && !startDate) || (endAt && !startAt)) {
-    invalid('Выберите даты без времени или укажите начало и конец со временем. Очистите прежний вид даты.')
+    invalidEntry('Выберите даты без времени или укажите начало и конец со временем. Очистите прежний вид даты.',
+      startDate && startAt ? 'startAt' : endDate ? 'endDate' : 'endAt', 'несовместимые границы периода')
   }
   if ((endDate && startDate && endDate < startDate) || (endAt && startAt && Date.parse(endAt) < Date.parse(startAt))) {
-    invalid('Конец периода не может быть раньше начала.')
+    invalidEntry('Конец периода не может быть раньше начала.', endDate ? 'endDate' : 'endAt', 'конец раньше начала')
   }
   return { period: { startDate, endDate, startAt, endAt }, shift }
 }
@@ -123,13 +124,13 @@ export function entryPeriod(cmd: Content, before: EntryPeriod | null, timeZone: 
 export function reminderFor(cmd: Content, period: EntryPeriod, area: EntryArea, before?: PlannerEntry) {
   const setting = cmd.reminder === undefined ? before?.reminder : cmd.reminder
   if (!setting) return null
-  if (area !== 'planner') invalid('Напоминание можно установить только у записи ежедневника.')
+  if (area !== 'planner') invalidEntry('Напоминание можно установить только у записи ежедневника.', 'reminder', 'только для ежедневника')
   if (setting === 'off') return setting
   if ((period.startAt || period.startDate) && reminderOptions(!!period.startAt).includes(setting)) return setting
   if (cmd.reminder === undefined) return null
-  if (!period.startAt && !period.startDate) invalid('Для напоминания укажите дату записи.')
-  invalid(period.startAt ? 'Для записи со временем выберите срок относительно начала.'
-    : 'Для записи без времени выберите утро этого дня или вечер накануне.')
+  if (!period.startAt && !period.startDate) invalidEntry('Для напоминания укажите дату записи.', 'reminder', 'нужна дата')
+  invalidEntry(period.startAt ? 'Для записи со временем выберите срок относительно начала.'
+    : 'Для записи без времени выберите утро этого дня или вечер накануне.', 'reminder', 'срок не подходит к виду даты')
 }
 
 export function rescheduled(before: PlannerEntry, after: PlannerEntry) {

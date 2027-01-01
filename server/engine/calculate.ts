@@ -28,7 +28,7 @@ export async function calculate(input: unknown, { pool }: { pool: Pool }) {
       sql`select ${arithmetic(op, sql`${left}`, sql`${right}`, scale)} as value`,
     )
     const value = rows[0]!.value
-    if (value === null) throw new EngineError('VALIDATION', 'На ноль делить нельзя.')
+    if (value === null) throw new EngineError('VALIDATION', 'На ноль делить нельзя.', {}, 'right, деление на ноль')
     return { value }
   }, 'read')
 }

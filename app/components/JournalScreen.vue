@@ -177,6 +177,7 @@ function restoreFocus(event: Event) {
           data-testid="journal-entry" tabindex="-1"
           class="border-b border-default pt-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         >
+          <p v-if="item.agentName" class="text-[13px] leading-5 wrap-anywhere text-muted">Агент «{{ item.agentName }}»</p>
           <TurnSummary :outcome="item.outcome" :question="item.text">
             <template #prefix>
               <span class="max-w-28 truncate" data-testid="journal-section" :title="item.sectionName ?? 'Главная'">{{ item.sectionName ?? 'Главная' }}</span>

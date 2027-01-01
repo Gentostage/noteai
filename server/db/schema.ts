@@ -433,12 +433,34 @@ export const changeGroups = app.table('change_groups', {
   clientId: text('client_id').notNull().unique(),
   position: integer().generatedAlwaysAsIdentity().unique(),
   messageId: uuid('message_id').references(() => messages.id),
+  agentKeyId: uuid('agent_key_id'),
+  agentName: text('agent_name'),
   source: text().notNull(),
   schemaVersion: integer('schema_version').notNull(),
   refs: jsonb().$type<Record<string, string>>().notNull(),
   undoOf: uuid('undo_of').unique().references((): AnyPgColumn => changeGroups.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+export const agentCalls = app.table('agent_calls', {
+  id: uuid().primaryKey().defaultRandom(),
+  keyId: uuid('key_id').notNull(),
+  keyName: text('key_name').notNull(),
+  tool: text().notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+  durationMs: integer('duration_ms').notNull(),
+  responseBytes: integer('response_bytes').notNull(),
+  outcome: text({ enum: ['ok', 'error', 'aborted', 'timeout'] }).notNull(),
+  code: text(),
+  reason: text(),
+  collectionId: uuid('collection_id'),
+  groupId: uuid('group_id').references(() => changeGroups.id),
+  gap: jsonb().$type<{ wanted: string, workaround: string }>(),
+}, t => [
+  index('agent_calls_started_at_id').on(t.startedAt.desc(), t.id.desc()),
+  check('agent_call_outcome', sql`${t.outcome} in ('ok', 'error', 'aborted', 'timeout')`),
+  check('agent_call_metrics', sql`${t.durationMs} >= 0 and ${t.responseBytes} >= 0`),
+])
 
 export const noteEditRequests = app.table('note_edit_requests', {
   clientId: text('client_id').primaryKey(),

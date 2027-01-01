@@ -67,7 +67,7 @@ export async function timeSelection(
   const seriesDate = grouped && calendar.series && historyDate(query, calendar.series.tables.get(query.collectionId))
   const dateId = seriesDate || event?.dateFieldId || ((query.timeline || cutoff) && query.sinceLast?.dateFieldId)
   if (!dateId) {
-    if (mode !== 'all') throw new EngineError('VALIDATION', 'Укажите дату действия в настройке событий таблицы.')
+    if (mode !== 'all') throw new EngineError('VALIDATION', 'Укажите дату действия в настройке событий таблицы.', {}, 'timeline, нужна дата действия')
     return
   }
   const date = await source.resolve({ fieldId: dateId })
@@ -181,7 +181,8 @@ export function movementSides(
 export async function movementJoin(query: RowQuery, event: EventSpec | null, source: QuerySource) {
   if (!query.movements) return { join: sql``, measures: false }
   if (!event?.transfer || !event.valueFieldId) {
-    throw new EngineError('VALIDATION', 'Для двух направлений сначала настройте перемещения в исходной таблице.')
+    throw new EngineError('VALIDATION', 'Для двух направлений сначала настройте перемещения в исходной таблице.', {},
+      'movements, не настроены перемещения')
   }
   const { fromFieldId, receivedFieldId, unitFieldId } = event.transfer
   const { metadata } = await source.resolve({ fieldId: event.valueFieldId })

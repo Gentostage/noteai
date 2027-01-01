@@ -21,7 +21,10 @@ type SetFormula = Extract<Command, { op: 'setFormula' }>
 function resolveTree(node: FormulaInput, resolve: CommandContext['resolve'], previous?: string): FormulaNode {
   switch (node.op) {
     case 'previous':
-      if (!previous) throw new EngineError('VALIDATION', 'У этого столбца нет прежнего свода. Укажите другой вариант для firstOf.')
+      if (!previous) {
+        throw new EngineError('VALIDATION', 'У этого столбца нет прежнего свода. Укажите другой вариант для firstOf.', {},
+          'commands[].formula, нет прежнего свода')
+      }
       return { op: 'field', fieldId: previous }
     case 'field': return { op: 'field', fieldId: resolve(node.fieldId), ...(node.via && { via: resolve(node.via) }) }
     case 'value': return node
@@ -146,7 +149,10 @@ export async function setFormula(ctx: CommandContext, cmd: SetFormula): Promise<
     }
   }
   const formula = resolveTree(cmd.formula, id => {
-    if (cmd.ref && id === '$' + cmd.ref) throw new EngineError('VALIDATION', 'Циклическая зависимость. Столбец ссылается на себя.')
+    if (cmd.ref && id === '$' + cmd.ref) {
+      throw new EngineError('VALIDATION', 'Циклическая зависимость. Столбец ссылается на себя.', {},
+        'commands[].formula, ссылка на себя')
+    }
     return resolve(id)
   }, previous)
   const { type, unit } = await validateComputedField(tx, collection.id, formula, local, original?.id)
@@ -155,7 +161,8 @@ export async function setFormula(ctx: CommandContext, cmd: SetFormula): Promise<
   if (original) {
     if (original.unit !== unit || !['decimal', 'money', 'integer'].includes(original.type)
       || (type === 'money') !== (original.type === 'money')) {
-      throw new EngineError('VALIDATION', 'Формула должна сохранить тип и единицу исходного столбца.')
+      throw new EngineError('VALIDATION', 'Формула должна сохранить тип и единицу исходного столбца.', {},
+        'commands[].formula, изменились тип или единица')
     }
     if (!original.computed && !cmd.seedMarkers) {
       if (collection.titleFieldId === original.id) dependency('Сначала выберите другой столбец для названия записи.', original.id)

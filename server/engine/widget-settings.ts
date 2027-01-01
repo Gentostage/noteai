@@ -151,13 +151,15 @@ export async function configureWidget(tx: Tx, widget: WidgetMeta, command: Confi
   const { title, background, fieldId, method, period, view, comparison } = command
   const edit: Edit = { op: 'edit', sectionId: widget.sectionId, widgetId: widget.id, expectedVersion: widget.version, title }
   if (background) {
-    if (widgetBlocks(widget.root).some(b => b.kind === 'chart')) invalid('Для полного графика нужен нейтральный фон.')
+    if (widgetBlocks(widget.root).some(b => b.kind === 'chart')) {
+      invalid('Для полного графика нужен нейтральный фон.', 'commands[].background, у полного графика фон закреплён')
+    }
     edit.style = { background }
   }
   if (fieldId !== undefined || method || period || view || comparison !== undefined) {
     if (fieldId) await access?.field(fieldId)
     const plan = numberPlan(widget, await eventCatalog(tx, widget.sectionId))
-    if (!plan) invalid('Для этой карточки нельзя изменить настройку числа.')
+    if (!plan) invalid('Для этой карточки нельзя изменить настройку числа.', 'commands[].widgetId, настройка числа недоступна')
     const { value, number: original, binding, line, plot } = plan
     const number = {
       ...original, fieldId: fieldId === undefined ? original.fieldId : fieldId,
@@ -166,10 +168,15 @@ export async function configureWidget(tx: Tx, widget: WidgetMeta, command: Confi
     const field = number.fieldId && plan.table.fields.get(number.fieldId)
     if (number.fieldId ? !field || !widgetMethods(field, number.dated, number.dayMethod).includes(number.method)
       : number.method !== 'count' && !(number.method === 'last' && number.dated)) {
-      invalid('Выберите доступный числовой столбец и способ расчёта этой таблицы.')
+      invalid('Выберите доступный числовой столбец и способ расчёта этой таблицы.', 'commands[], несовместимые поле и способ расчёта')
     }
-    if (!number.dated && (period || (view && view !== 'number'))) invalid('Для периода и графика нужна однозначная дата.')
-    if (comparison && !canCompareNumber(number)) invalid('Для сравнения выберите период или последнее значение.')
+    if (!number.dated && (period || (view && view !== 'number'))) {
+      invalid('Для периода и графика нужна однозначная дата.',
+        period ? 'commands[].period, нужна однозначная дата' : 'commands[].view, нужна однозначная дата')
+    }
+    if (comparison && !canCompareNumber(number)) {
+      invalid('Для сравнения выберите период или последнее значение.', 'commands[].comparison, нужен период или последнее значение')
+    }
     if (fieldId !== undefined || method || period) {
       edit.bindings = { [value.slot]: changeBinding(plan, binding, command, number) }
       if (line && plot) edit.bindings[line.slot] = changeBinding(plan, plot, command, number)

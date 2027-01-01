@@ -64,7 +64,7 @@ function rejectBounds(parent: Node, children: Node[], timeZone: string, shorteni
       startAt: parent.startAt && new Date(parent.startAt).toISOString(), endAt: parent.endAt && new Date(parent.endAt).toISOString() },
     outside: children.map(child => ({ id: child.id, title: child.title })),
   }
-  if (shortening) throw new EngineError('VALIDATION', message, details)
+  if (shortening) throw new EngineError('VALIDATION', message, details, 'commands[], подзапись выходит за новые границы')
   let { start, end } = whole
   for (const child of children) {
     const part = bounds(child, timeZone)
@@ -83,7 +83,7 @@ function rejectBounds(parent: Node, children: Node[], timeZone: string, shorteni
   const extension: EntryExtension = {
     label, command: { op: 'update', id: parent.id, expectedVersion: parent.version, ...period },
   }
-  throw new EngineError('VALIDATION', message, { ...details, extension })
+  throw new EngineError('VALIDATION', message, { ...details, extension }, 'commands[], подзапись вне периода родителя')
 }
 
 // Финальное состояние после всех команд группы, в том числе после обратного хода.

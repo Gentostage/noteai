@@ -4,9 +4,10 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { PgDialect, type PgSession } from 'drizzle-orm/pg-core'
 import { expect, it } from 'vitest'
 import { db } from '../server/db'
-import { changeGroups, chats, entries, journal, messages, rules, sections } from '../server/db/schema'
+import { chats, entries, journal, messages, rules, sections } from '../server/db/schema'
 import { readEntry, undoGroup } from '../server/engine'
 import { indexLegacyLinks } from '../server/engine/entry-links'
+import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase } from './temp-db'
 
 const config = { migrationsFolder: './drizzle' }
@@ -83,7 +84,7 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
     const editedNote = originalRows.find(row => row.id === noteRootId)!
     const deletedEntry = originalRows.find(row => row.id === archivedChildId)!
     const oldBody = 'Набросок обложки'
-    const [edit, deletion] = await database.insert(changeGroups).values([
+    const [edit, deletion] = await database.insert(groupsBefore0031).values([
       { clientId: 'legacy-album-edit', source: 'Альбом', schemaVersion: 0, refs: {} },
       { clientId: 'legacy-session-deletion', source: 'Сеанс', schemaVersion: 0, refs: {} },
     ]).returning()
@@ -98,7 +99,7 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
       chats: await database.select().from(chats).orderBy(chats.id),
       messages: await database.select(legacyMessages).from(messages).orderBy(messages.position),
       memory: await database.select().from(rules).orderBy(rules.position),
-      groups: await database.select().from(changeGroups).orderBy(changeGroups.position),
+      groups: await database.select().from(groupsBefore0031).orderBy(groupsBefore0031.position),
       journal: await database.select().from(journal).orderBy(journal.groupId, journal.position),
     })
     const originalData = await readRelatedData()

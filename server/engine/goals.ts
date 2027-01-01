@@ -47,7 +47,8 @@ export async function validateGoalQuery(tx: Tx, query: GoalQuery, period: GoalPe
   const rows = goalRows(query)
   await local.query(rows)
   if (period !== 'all' && !collection.event?.dateFieldId && !catalog?.historical) {
-    throw new EngineError('VALIDATION', 'Для цели за период сначала назначьте дату действия через setEvent.')
+    throw new EngineError('VALIDATION', 'Для цели за период сначала назначьте дату действия через setEvent.', {},
+      'commands[].period, нужна дата действия')
   }
   const source = new QuerySource(tx, collection, undefined, false, catalog)
   const { column } = await prepareAggregate(rows.aggregates[0]!, source, 0)
@@ -59,11 +60,13 @@ export async function validateGoalQuery(tx: Tx, query: GoalQuery, period: GoalPe
 
 export function goalTargetAmount(target: GoalTarget, aggregate: GoalQuery['aggregate'], currency: string | null) {
   if (typeof target === 'object' && target.currency !== currency) {
-    throw new EngineError('VALIDATION', 'Укажите число в валюте цели. Смешивать валюты нельзя.')
+    throw new EngineError('VALIDATION', 'Укажите число в валюте цели. Смешивать валюты нельзя.', {},
+      'commands[].target.currency, другая валюта')
   }
   const amount = typeof target === 'object' ? target.amount : String(target)
   if (amount.startsWith('-') || (aggregate === 'count' && !/^\d+$/.test(amount))) {
-    throw new EngineError('VALIDATION', 'Число цели должно быть неотрицательным, для количества строк — целым.')
+    throw new EngineError('VALIDATION', 'Число цели должно быть неотрицательным, для количества строк — целым.', {},
+      'commands[].target, недопустимое число')
   }
   return amount
 }
@@ -79,7 +82,7 @@ export async function createGoal({ tx, access }: CommandContext, { query, period
   const { sectionId, unit, monetary } = await validateGoalQuery(tx, query, period, access)
   if (monetary !== (typeof target === 'object')) {
     throw new EngineError('VALIDATION', monetary ? 'Укажите target с amount и currency для суммы в одной валюте.'
-      : 'Для этой цели укажите target без валюты.')
+      : 'Для этой цели укажите target без валюты.', {}, 'commands[].target, неверный тип')
   }
   const currency = typeof target === 'object' ? target.currency : null
   const amount = goalTargetAmount(target, query.aggregate, currency)

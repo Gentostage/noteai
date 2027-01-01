@@ -1,11 +1,11 @@
 import { and, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import { entryLinkExcerpt, entryTokens, type EntryToken } from '../../shared/entry-links'
 import type { EntryBacklink, EntryBinding, EntryLink, EntryRelation, EntrySuggestion, EntrySuggestions } from '../../shared/planner'
 import { withTransaction, type Tx } from '../db'
 import { entries, entryLinks, type PlannerEntry } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { EngineError, parse } from './errors'
 import { chatAccess, scopeViolation, type ChatAccess } from './scope'
 
@@ -34,13 +34,14 @@ export async function linkTitle(tx: Tx, id: string, now: string, access?: ChatAc
     throw new EngineError('NOT_FOUND', 'Цель ссылки не найдена.')
   }
   if (!target.title || /[\r\n[\]|]/.test(target.title)) {
-    throw new EngineError('VALIDATION', 'Для ссылки нужен заголовок без скобок, вертикальной черты и переносов строк.')
+    throw new EngineError('VALIDATION', 'Для ссылки нужен заголовок без скобок, вертикальной черты и переносов строк.', {},
+      'commands[].linkTo, неподходящий заголовок')
   }
   return target.title
 }
 
 export async function findEntryLinks(input: unknown, { pool, scope, now = new Date() }: {
-  pool: Pool, scope?: ChatScope, now?: Date,
+  pool: Pool, scope?: ToolScope, now?: Date,
 }): Promise<EntrySuggestions> {
   const { query, offset } = parse(titleQuery, input)
   return withTransaction(pool, async (tx) => {
@@ -133,7 +134,7 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
   const requested = new Map(explicit?.map(link => [link.at, link.targetId]))
   const locations = new Set(tokens.map(token => token.at))
   if (requested.size !== (explicit?.length ?? 0) || [...requested.keys()].some(pos => !locations.has(pos))) {
-    throw new EngineError('VALIDATION', 'Укажите начало каждой ссылки [[…]] в тексте один раз.')
+    throw new EngineError('VALIDATION', 'Укажите начало каждой ссылки [[…]] в тексте один раз.', {}, 'commands[].links[].at, неверная позиция')
   }
   const names = new Set<string>()
   const ids = new Set<string>()
@@ -165,7 +166,8 @@ export async function syncEntryLinks(tx: Tx, before: Origin | null, after: Origi
     if (id && id !== keep.get(pos)) {
       if (!titles.has(id) && access?.sectionId) scopeViolation()
       if (titles.get(id) !== title.toLowerCase()) {
-        throw new EngineError('VALIDATION', 'Цель не найдена или переименована. Выберите название заново.')
+        throw new EngineError('VALIDATION', 'Цель не найдена или переименована. Выберите название заново.', {},
+          'commands[].links[].targetId, цель не соответствует тексту')
       }
     }
     return { at: pos, targetId: id ?? keep.get(pos) ?? unique.get(title.toLowerCase()) ?? null }

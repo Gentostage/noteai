@@ -98,11 +98,13 @@ export async function seedMarkers(tx: Tx, id: string, computed: FormulaNode, tim
   // Своды по integer возвращают numeric, чтобы PostgreSQL мог считать суммы без переполнения.
   const matchingType = result.type === field.type || (field.type === 'integer' && result.type === 'decimal')
   if (field.computed || !matchingType || result.unit !== field.unit) {
-    throw new EngineError('VALIDATION', 'Нужен вводимый столбец с теми же типом и единицей, что у результата.')
+    throw new EngineError('VALIDATION', 'Нужен вводимый столбец с теми же типом и единицей, что у результата.', {},
+      'commands[].fieldId, несовместим с результатом формулы')
   }
   if ((computed.op !== 'add' && computed.op !== 'subtract') || computed.left.op !== 'field' || computed.left.via
     || computed.right.op !== 'field' || computed.right.via) {
-    throw new EngineError('VALIDATION', 'Начальные отметки можно перенести только для суммы или разности двух сводов этой таблицы.')
+    throw new EngineError('VALIDATION', 'Начальные отметки можно перенести только для суммы или разности двух сводов этой таблицы.', {},
+      'commands[].seedMarkers, нужна сумма или разность сводов')
   }
   const left = (await getField(tx, computed.left.fieldId)).computed
   const right = (await getField(tx, computed.right.fieldId)).computed
@@ -112,13 +114,15 @@ export async function seedMarkers(tx: Tx, id: string, computed: FormulaNode, tim
     || left.linkFieldId !== right.linkFieldId || left.sinceLast?.partitionFieldId !== left.linkFieldId
     || left.sinceLast.markerFieldId === left.linkFieldId || !left.sinceLast.orderWithinDate
     || !isDeepStrictEqual(left.sinceLast, right.sinceLast)) {
-    throw new EngineError('VALIDATION', 'Нужны два свода sum по одной ссылке с одинаковым sinceLast и orderWithinDate: true. Левый суммирует отметки, правый — изменения.')
+    throw new EngineError('VALIDATION', 'Нужны два свода sum по одной ссылке с одинаковым sinceLast и orderWithinDate: true. Левый суммирует отметки, правый — изменения.', {},
+      'commands[].seedMarkers, несовместимые своды')
   }
   const { dateFieldId, markerFieldId, markerValue } = left.sinceLast
   for (const fieldId of [left.fieldId, right.fieldId]) {
     const source = await getField(tx, fieldId)
     if (source.type !== field.type || source.unit !== field.unit) {
-      throw new EngineError('VALIDATION', 'Столбцы отметок и изменений должны совпадать с исходным по типу и единице.')
+      throw new EngineError('VALIDATION', 'Столбцы отметок и изменений должны совпадать с исходным по типу и единице.', {},
+        'commands[].seedMarkers, несовместимый тип или единица')
     }
   }
   await checkQueryDependencies(tx, 'conversion', id, undefined, access)

@@ -6,12 +6,13 @@ import type { Pool } from 'pg'
 import { expect, it } from 'vitest'
 import { changesByMessage } from '../server/assistant/feed'
 import { db } from '../server/db'
-import { catalogState, changeGroups, collections, fields, journal, sections } from '../server/db/schema'
+import { catalogState, collections, fields, journal, sections } from '../server/db/schema'
 import { runQuery, undoGroup } from '../server/engine'
 import { createTable } from '../server/engine/ddl'
 import { column, currencyColumn, table } from '../server/engine/names'
 import type { ArithmeticOp } from '../shared/fields'
 import { addInputBefore0025, fieldsBefore0025 } from './legacy-fields'
+import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
 
 const config = { migrationsFolder: './drizzle' }
@@ -73,7 +74,7 @@ async function seedPreviousSchema(pool: Pool) {
   const [before] = await database.select(fieldsBefore0025).from(fields).where(eq(fields.id, archived))
   const [after] = await database.update(fields).set({ archived: true, version: 8 }).where(eq(fields.id, archived)).returning(fieldsBefore0025)
   const [state] = await database.update(catalogState).set({ version: sql`${catalogState.version} + 1` }).returning()
-  const [group] = await database.insert(changeGroups).values({
+  const [group] = await database.insert(groupsBefore0031).values({
     clientId: randomUUID(), source: 'Архивирование расчёта', schemaVersion: state!.version, refs: {},
   }).returning()
   await pool.query(`insert into app.journal (group_id, position, kind, before, after)
@@ -118,7 +119,7 @@ it('переносит арифметику, сохраняет результа
 
     const readFields = () => database.select(fieldsBefore0025).from(fields).orderBy(fields.position)
     const readJournal = () => database.select().from(journal).orderBy(journal.groupId, journal.position)
-    const readGroups = () => database.select().from(changeGroups).orderBy(changeGroups.position)
+    const readGroups = () => database.select().from(groupsBefore0031).orderBy(groupsBefore0031.position)
     const readStoredRows = () => Promise.all([refs.items!, refs.lines!].map(async id =>
       (await database.execute(sql`select * from ${table(id)} order by id`)).rows,
     ))

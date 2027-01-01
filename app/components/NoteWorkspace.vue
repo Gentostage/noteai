@@ -44,7 +44,7 @@ const historyOpen = ref(false)
 const historyOpener = shallowRef<HTMLElement>()
 const tabId = ref(overviewTab)
 const pages = usePlannerPages(tabId, plannerTab, plannerDay)
-const { sectionId, help, memory, entry: plannerPage, overlay, users } = pages
+const { sectionId, help, memory, entry: plannerPage, overlay, users, agents: agentsOpen } = pages
 const mobileSidebar = useTemplateRef('mobileSidebar')
 const searchPanel = computed(() => overlay.value === 'sidebar' ? mobileSidebar.value?.$el : undefined)
 const active = useWorkspaceSection(sectionId, tabId)
@@ -59,6 +59,7 @@ const { account, accountLoading, accountError, quotaWarning, chatBlocked, update
 const { wide, reducedMotion, size, keyboardOpen } = useWorkspaceViewport(pages)
 const profileOpen = computed(() => memory.value?.view === 'profile')
 const usersOpen = computed(() => users.value && props.session.account.admin)
+const accountPageOpen = computed(() => usersOpen.value || agentsOpen.value)
 const plannerRevision = ref(0)
 const taskDrafts = computed(() => entryDrafts.drafts.value.filter(d => d.area === 'planner' && !d.expiresAt))
 const transitionName = ref<string>()
@@ -71,18 +72,19 @@ const notesPage = computed(() => isNotebook.value && !help.value && !memory.valu
 const versions = computed(() => plannerPage.value?.versions)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes'
   : isBoards.value ? 'boards' : tableScreen.value ? 'tables' : 'other')
-const chatOpen = computed(() => !usersOpen.value && (wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat'))
+const chatOpen = computed(() => !accountPageOpen.value && (wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat'))
 const chatIcon = computed(() => !!help.value || !!memory.value || (isNotebook.value && !!plannerPage.value))
 const chatLeaving = ref(false)
 watch(chatOpen, (open) => {
-  chatLeaving.value = !open && !wide.value && !usersOpen.value && !reducedMotion.matches
+  chatLeaving.value = !open && !wide.value && !accountPageOpen.value && !reducedMotion.matches
 }, { flush: 'sync' })
-watch([wide, usersOpen], ([isWide, showingUsers]) => {
-  if (isWide || showingUsers) chatLeaving.value = false
+watch([wide, accountPageOpen], ([isWide, showingAccountPage]) => {
+  if (isWide || showingAccountPage) chatLeaving.value = false
 })
 const pageKey = computed(() => {
   if (help.value) return helpPath(help.value)
   if (usersOpen.value) return 'users'
+  if (agentsOpen.value) return 'agents'
   if (memory.value) return `memory:${sectionId.value}:${memory.value.view}:${memory.value.entry?.key ?? ''}`
   if (plannerPage.value) return `entry:${plannerPage.value.key}${versions.value ? ':versions:' + versions.value : ''}`
   if (isHome.value) return 'home'
@@ -111,7 +113,7 @@ const sidebarProps = computed(() => ({
   planner: catalog.value?.planner, notes: catalog.value?.notes,
   notesPage: notesPage.value, boards: boards.value, activeBoardId: boardWorkspace.id.value,
   selected: sectionId.value, entryId: isNotebook.value ? plannerPage.value?.target.id : undefined,
-  profile: profileOpen.value || usersOpen.value, help: !!help.value, tree: tree.value, drafts: panel.drafts.value,
+  profile: profileOpen.value || accountPageOpen.value, help: !!help.value, tree: tree.value, drafts: panel.drafts.value,
   groupNames: groupNames.value, saveGroup: panel.saveGroup, beforeChange: panel.beforeChange,
 }))
 
@@ -141,6 +143,10 @@ function openUsers() {
   if (props.session.account.admin) pages.go({ sectionId: null, users: true })
 }
 
+function openAgents() {
+  pages.go({ sectionId: null, agents: true })
+}
+
 function noteOpened(entry: NonNullable<MemoryPage['entry']>) {
   if (memory.value) pages.go({ sectionId: sectionId.value, memory: { ...memory.value, entry } }, !!memory.value.entry)
 }
@@ -153,9 +159,9 @@ function focusMenu() {
 }
 
 watch(memory, (next, previous) => {
-  if (previous && !next && !plannerPage.value && !usersOpen.value) void nextTick(focusMenu)
+  if (previous && !next && !plannerPage.value && !accountPageOpen.value) void nextTick(focusMenu)
 })
-watch(usersOpen, (next, previous) => {
+watch(accountPageOpen, (next, previous) => {
   if (previous && !next && profileOpen.value) void nextTick(() => notesPane.value?.focusHeading())
 })
 watch(overlay, (next, previous) => {
@@ -353,7 +359,7 @@ watch(plannerPage, (next, previous) => {
 
 function openArea(id: string | null, name?: string) {
   transitionName.value = name
-  if (id === sectionId.value && !help.value && !memory.value && !plannerPage.value && !usersOpen.value) {
+  if (id === sectionId.value && !help.value && !memory.value && !plannerPage.value && !accountPageOpen.value) {
     if (overlay.value) pages.back()
     selectTab(overviewTab)
     return
@@ -449,7 +455,7 @@ async function suggestOverview(text: string) {
 }
 
 async function reveal(focus = false) {
-  if (usersOpen.value) return
+  if (accountPageOpen.value) return
   if (wide.value) layout.chats[chatGroup.value] = true
   else if (!chatOpen.value) pages.showOverlay('chat')
   if (focus) {
@@ -522,7 +528,7 @@ async function openChatTarget(target: ChatTarget) {
 }
 
 function startSection(text = 'Создай раздел ') {
-  if (!isHome.value || help.value || memory.value || plannerPage.value || usersOpen.value) openArea(null)
+  if (!isHome.value || help.value || memory.value || plannerPage.value || accountPageOpen.value) openArea(null)
   if (!area.value.selected) chatStore.create(area.value)
   void reveal()
   void nextTick(() => chat.value?.suggest(text))
@@ -612,7 +618,7 @@ const sidebarEvents = {
           <h1 v-if="section && !help && !memory && !plannerPage && !boardVisible" class="page-title">{{ section.name }}</h1>
         </div>
         <UButton
-          v-if="!wide && isHome && !help && !memory && !usersOpen && !plannerPage" icon="i-lucide-search" variant="ghost" color="neutral"
+          v-if="!wide && isHome && !help && !memory && !accountPageOpen && !plannerPage" icon="i-lucide-search" variant="ghost" color="neutral"
           aria-label="Поиск" title="Поиск" @click="openSearch($event.currentTarget as HTMLElement)"
         />
         <UButton
@@ -628,11 +634,11 @@ const sidebarEvents = {
           @configure-overview="configureOverview"
         />
         <UButton
-          v-if="!usersOpen && !chatOpen && chatIcon && !versions" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
+          v-if="!accountPageOpen && !chatOpen && chatIcon && !versions" ref="chatButton" icon="i-lucide-message-square" color="neutral" variant="ghost"
           title="Чат" aria-label="Чат" @click="openChatFromIcon"
         />
       </header>
-      <div v-if="quotaWarning && !profileOpen && !usersOpen" class="flex shrink-0 flex-wrap items-center gap-x-3 bg-elevated px-[18px] py-1 text-sm lg:px-8" role="status">
+      <div v-if="quotaWarning && !profileOpen && !accountPageOpen" class="flex shrink-0 flex-wrap items-center gap-x-3 bg-elevated px-[18px] py-1 text-sm lg:px-8" role="status">
         <p class="text-warning">{{ quotaWarning }}</p>
         <UButton variant="link" class="min-h-11 px-0" @click="openMemory('profile')">Открыть профиль</UButton>
       </div>
@@ -664,6 +670,10 @@ const sidebarEvents = {
         />
         <LazyHelpPage v-if="help" :page="help" @navigate="openHelp" @try-example="tryExample" />
         <UsersPage v-else-if="usersOpen" @updated="refreshAccount" />
+        <AgentsPage
+          v-else-if="agentsOpen" :time-zone="session.timeZone" :fullscreen="!wide"
+          @back="pages.back" @undone="journalRevision++"
+        />
         <main
           v-else-if="memory" class="min-h-0 min-w-0 flex-1"
           :aria-label="profileOpen ? 'Профиль' : 'Память'"
@@ -674,7 +684,7 @@ const sidebarEvents = {
             :revision="notesRevision" :store="noteDrafts" :notifications="reminders.settings"
             :account="account" :account-error="accountError" :account-loading="accountLoading"
             @opened="noteOpened" @back="pages.back" @journal="openJournal"
-            @users="openUsers" @account-refresh="refreshAccount" @account-updated="updateAccount"
+            @agents="openAgents" @users="openUsers" @account-refresh="refreshAccount" @account-updated="updateAccount"
           />
         </main>
         <HomePage
@@ -708,7 +718,7 @@ const sidebarEvents = {
       @close="pages.back" @open="openEntry" @entries-changed="treeChanged" @deleted="boardsChanged" @moved="boardWorkspace.moved"
     />
     <ChatPane
-      v-if="!usersOpen" v-show="!wide || chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
+      v-if="!accountPageOpen" v-show="!wide || chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
       :class="{ 'chat-icon': chatIcon, 'chat-leaving': chatLeaving }" :inert="!wide && chatIcon && !chatOpen"
       :mobile="!wide" :animate-slide="!wide && !reducedMotion.matches"
       :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory && !help"

@@ -1,5 +1,5 @@
 import type { Pool } from 'pg'
-import type { ChatScope } from '../../shared/chat'
+import type { ToolScope } from '../engine/agent-access'
 import { EngineError, runQuery } from '../engine'
 import type { describeCatalog } from '../engine'
 
@@ -30,7 +30,7 @@ function readableLabel(value: unknown): string | undefined {
   }
 }
 
-export async function smallDirectories(pool: Pool, catalog: Catalog, timeZone: string, scope?: ChatScope) {
+export async function smallDirectories(pool: Pool, catalog: Catalog, timeZone: string, scope?: ToolScope) {
   const activeCollections = new Set(catalog.collections.filter(collection => !collection.archived).map(({ id }) => id))
   const fields = catalog.fields.filter(field => !field.archived && activeCollections.has(field.collectionId))
   const fieldsById = new Map(fields.map(field => [field.id, field]))

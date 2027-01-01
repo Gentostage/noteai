@@ -73,7 +73,7 @@ function setSlotError({ view, name, formula }: Slot, error: unknown, validate: V
     }
     throw new EngineError(error.code, `Виджет «${view.title}», привязка «${slot}». ${message}`, {
       ...error.details, slot, ...(formula && { input: name }),
-    })
+    }, error.validationReason)
   }
   view.errors[slot] = message
 }
@@ -194,10 +194,12 @@ export async function resolveWidgetData(
       for (const block of blocks) {
         if (block.kind !== 'value') continue
         if (block.comparison && (!number || !canCompareNumber(number.number))) {
-          throw new EngineError('VALIDATION', 'Для сравнения выберите одно число за период или последний день с данными.')
+          throw new EngineError('VALIDATION', 'Для сравнения выберите одно число за период или последний день с данными.',
+            {}, 'commands[], для сравнения нужно одно число за период или последний день')
         }
         if (block.view && block.view !== 'number' && !number?.date) {
-          throw new EngineError('VALIDATION', 'Для линии или столбиков нужно одно число и однозначная дата.')
+          throw new EngineError('VALIDATION', 'Для линии или столбиков нужно одно число и однозначная дата.',
+            {}, 'commands[], для графика нужны одно число и однозначная дата')
         }
       }
     }
@@ -207,7 +209,8 @@ export async function resolveWidgetData(
       .map(block => block.slot))
     for (const [slot, binding] of Object.entries(view.bindings)) {
       if (binding.kind !== 'query' && datasetSlots.has(slot)) {
-        setSlotError({ view, name: slot }, new EngineError('VALIDATION', 'Для списка или графика задайте источник с kind:query.'), validate)
+        setSlotError({ view, name: slot }, new EngineError('VALIDATION', 'Для списка или графика задайте источник с kind:query.',
+          {}, 'commands[].bindings, для списка или графика нужен запрос'), validate)
         continue
       }
       const formula: FormulaSlot | undefined = binding.kind === 'formula' ? {
@@ -268,7 +271,8 @@ export async function resolveWidgetData(
       const { view, name, key, formula } = slot
       if (view.errors[formula?.slot ?? name]) continue
       if (key && !result.columns.some(column => column.key === key)) {
-        setSlotError(slot, new EngineError('VALIDATION', `Укажите ключ столбца, который возвращает запрос. Ключ «${key}» отсутствует.`), validate)
+        setSlotError(slot, new EngineError('VALIDATION', `Укажите ключ столбца, который возвращает запрос. Ключ «${key}» отсутствует.`,
+          {}, 'commands[].bindings, ключ столбца отсутствует в результате запроса'), validate)
         continue
       }
       const target = formula ?? view

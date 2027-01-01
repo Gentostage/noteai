@@ -1,10 +1,10 @@
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
-import type { ChatScope } from '../../shared/chat'
 import type { ChartWrite } from '../../shared/charts'
 import type { ChartMeta } from '../../shared/model'
 import { withTransaction, type Tx } from '../db'
 import { sections, widgets, type Change, type Widget } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { checkVersion, getCustomSection } from './catalog'
 import { EngineError } from './errors'
 import { executeQuery } from './query'
@@ -32,7 +32,7 @@ export async function validateChart(tx: Tx, { sectionId, query }: Pick<ChartMeta
   await executeQuery(tx, query, queryCalendar(timeZone, new Date()), local)
 }
 
-export function listCharts({ pool, scope }: { pool: Pool, scope?: ChatScope }) {
+export function listCharts({ pool, scope }: { pool: Pool, scope?: ToolScope }) {
   return withTransaction(pool, async tx => {
     const access = await chatAccess(tx, scope)
     const rows = await tx.select({ widget: widgets }).from(widgets).innerJoin(sections, eq(sections.id, widgets.sectionId))

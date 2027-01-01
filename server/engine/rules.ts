@@ -1,11 +1,11 @@
 import { and, count, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
-import type { NoteItem, NotePreview, noteWriteSchema } from '../../shared/notes'
+import { noteWriteSchema, type NoteItem, type NotePreview } from '../../shared/notes'
 import { rememberRuleSchema, ruleTextSchema, type ruleSchema, type RuleItem } from '../../shared/rules'
 import { withTransaction, type Tx } from '../db'
 import { changeGroups, entries, messages, rules, ruleSuggestions, sections, type Change, type Rule } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { checkVersion, getSection } from './catalog'
 import { EngineError, parse } from './errors'
 import { chatAccess, scopeViolation, type ChatAccess } from './scope'
@@ -25,7 +25,7 @@ const noteMeta = {
 const visible = (access?: ChatAccess) => and(active, or(profile, eq(sections.archived, false)),
   access?.sectionId ? or(profile, eq(rules.sectionId, access.sectionId)) : undefined)
 
-type ReadContext = { pool: Pool, scope?: ChatScope }
+type ReadContext = { pool: Pool, scope?: ToolScope }
 
 export function listRules({ pool, scope, onlyEnabled }: ReadContext & { onlyEnabled?: boolean }): Promise<RuleItem[]> {
   return withTransaction(pool, async tx => {
@@ -90,7 +90,7 @@ async function checkNoteTitle(tx: Tx, sectionId: string | null, name: string, ex
 }
 
 async function checkRuleText(tx: Tx, sectionId: string | null, text: string, exceptId?: string) {
-  parse(ruleTextSchema, text)
+  parse(ruleTextSchema, text, 'text')
   const [duplicate] = await tx.select({ id: rules.id }).from(rules)
     .where(and(ruleArea(sectionId), active, eq(rules.enabled, true), exceptId ? ne(rules.id, exceptId) : undefined,
       sql`lower(${rules.text}) = lower(${text})`)).limit(1)
@@ -154,13 +154,20 @@ function archiveNote(tx: Tx, before: Rule) {
   return updateNote(tx, before, { archived: true })
 }
 
-export async function writeNote(tx: Tx, input: z.infer<typeof noteWriteSchema>, access?: ChatAccess): Promise<Change> {
+export async function writeNote(tx: Tx, input: z.infer<typeof noteWriteSchema>, access?: ChatAccess, append = false): Promise<Change> {
   if (!('id' in input)) {
     access?.rule(input.sectionId)
     return insertNote(tx, input, access ? 'ai' : 'user')
   }
   const before = await writableRule(tx, input.id, input.expectedVersion, access)
-  return 'remove' in input ? archiveNote(tx, before) : editNote(tx, before, input)
+  if ('remove' in input) return archiveNote(tx, before)
+  // Дополняем только после проверки clientId. Повтор возможен и после удаления записи.
+  if (append && input.text) {
+    const join = before.text && !before.text.endsWith('\n') && !input.text.startsWith('\n') ? '\n' : ''
+    input = { ...input, text: before.text + join + input.text }
+    parse(noteWriteSchema, input)
+  }
+  return editNote(tx, before, input)
 }
 
 export async function writeRule(tx: Tx, input: z.infer<typeof ruleSchema>, access?: ChatAccess): Promise<Change> {

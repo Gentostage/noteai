@@ -19,7 +19,7 @@ function rethrowCommandError(error: unknown, command: Command, index: number): n
   }
   throw new EngineError(error.code, `Команда ${index + 1} (${command.op}). ${error.message}`, {
     ...error.details, index, op: command.op,
-  })
+  }, error.validationReason)
 }
 
 export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now: Date, access?: ChatAccess) {
@@ -32,7 +32,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
     return value
   }
   function bind(ref: string, id: string) {
-    if (refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`)
+    if (refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`, {}, 'commands[].ref, имя занято')
     refs.set(ref, id)
   }
   const mayBind = commands.some(c => (access && c.op === 'createCollection') || (c.op === 'setEvent' && c.event?.obligation?.objectFieldId))
@@ -54,7 +54,7 @@ export async function runCommands(tx: Tx, commands: Plan, timeZone: string, now:
   for (const [index, command] of commands.entries()) {
     try {
       const ref = 'ref' in command ? command.ref : undefined
-      if (ref && refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`)
+      if (ref && refs.has(ref)) throw new EngineError('VALIDATION', `Локальная ссылка $${ref} уже занята.`, {}, 'commands[].ref, имя занято')
       const change = await execute(planContext, command).catch(databaseError)
       if (Array.isArray(change)) {
         changes.push(...change)

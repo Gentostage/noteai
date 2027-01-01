@@ -1,5 +1,6 @@
 import type { H3Event } from 'h3'
 import type { Pool } from 'pg'
+import type { DataChange } from '../../shared/live'
 import { createChat } from '../assistant/chat'
 import { openAIProvider } from '../assistant/openai'
 import type { ModelProvider } from '../assistant/provider'
@@ -11,6 +12,7 @@ import { readReminders } from '../engine/reminders'
 import { createApi } from '../http/api'
 import { HttpError } from '../http/errors'
 import { logFailure } from '../log'
+import { purgeAgentCalls } from '../mcp/calls'
 import { createPushScheduler } from '../push/scheduler'
 import type { PushFetch } from '../push/transport'
 import { availableBackups } from '../restore/backups'
@@ -35,16 +37,16 @@ export type ServerOptions = {
 }
 
 // Один выделенный слот PostgreSQL на владельца очереди и ещё четыре на
-// обычные запросы. Отдельно до шести подключений реестра и одно для обхода баз.
+// обычные запросы. У журнала MCP одно своё соединение по мере надобности.
+// Отдельно до шести подключений реестра и одно для обхода баз.
 const maxInstances = 12
 const poolSize = 5
 const idleMs = 5 * 60_000
 const busy = () => new HttpError(503, 'BUSY', 'Сервер сейчас занят. Повторите через несколько секунд.')
 
-function turnSlots() {
-  let available = 3
+function requestSlots(available: number) {
   const queue: (() => void)[] = []
-  return async (run: () => Promise<void>, signal: AbortSignal) => {
+  return async <T>(run: () => Promise<T>, signal: AbortSignal) => {
     if (signal.aborted) return
     if (available) available--
     else {
@@ -63,7 +65,7 @@ function turnSlots() {
       })
       if (!acquired) return
     }
-    try { await run() }
+    try { return await run() }
     finally {
       const next = queue.shift()
       if (next) next()
@@ -78,7 +80,15 @@ function boundPool(registry: Registry, user: Account, max: number) {
   return pool
 }
 
-function openInstance(registry: Registry, user: Account, options: ServerOptions, runTurnSlot: ReturnType<typeof turnSlots>,
+export type AgentAccount = {
+  pool: Pool
+  logPool: Pool
+  timeZone: string
+  onCommit: (change: DataChange) => void
+  runTool: ReturnType<typeof requestSlots>
+}
+
+function openInstance(registry: Registry, user: Account, options: ServerOptions, runTurnSlot: ReturnType<typeof requestSlots>,
   push: ReturnType<typeof createPushScheduler>) {
   const { id, time_zone: timeZone } = user
   const access = requestAccess(registry.pool, id, options)
@@ -95,6 +105,12 @@ function openInstance(registry: Registry, user: Account, options: ServerOptions,
   })
   const api = createApi(pool, chat, timeZone, options.currency, transcriber, event => event.context.revalidateSession())
   const requests = new Map<H3Event, Promise<unknown>>()
+  // Два вызова на всю базу, даже если у неё несколько ключей. Два обычных
+  // соединения остаются доступны чату и окнам пользователя.
+  const agents = new Set<Promise<unknown>>()
+  const runTool = requestSlots(2)
+  // Отказ нужно записать и когда оба места заняты, не забирая соединение у чата.
+  const logPool = openPool(registry.connection(user), 1)
   let started = false
   const ready = indexLegacyLinks(pool).then(() => chat.start()).then(() => { started = true })
   let closing: Promise<void> | undefined
@@ -107,6 +123,16 @@ function openInstance(registry: Registry, user: Account, options: ServerOptions,
       lastUse = Date.now()
     })
     requests.set(event, result)
+    return result
+  }
+
+  function serveAgent<T>(run: (account: AgentAccount) => Promise<T>) {
+    if (closing || !chat.isReady()) throw busy()
+    const result = run({ pool, logPool, timeZone, runTool, onCommit: change => chat.notifyChange(change) }).finally(() => {
+      agents.delete(result)
+      lastUse = Date.now()
+    })
+    agents.add(result)
     return result
   }
 
@@ -130,26 +156,26 @@ function openInstance(registry: Registry, user: Account, options: ServerOptions,
     closing = (async () => {
       await ready.catch(() => {})
       try {
-        await Promise.allSettled(requests.values())
+        await Promise.allSettled([...requests.values(), ...agents])
         if (!revoke) await chat.idle().catch(() => {})
         await chat.close()
       }
-      finally { await pool.end() }
+      finally { await Promise.all([pool.end(), logPool.end()]) }
     })()
     return closing
   }
 
   return {
-    id, pool, timeZone, ready, chat, api, serve, disconnect, close,
+    id, pool, timeZone, ready, chat, api, serve, serveAgent, disconnect, close,
     lost: () => started && !closing && !chat.isReady(),
     closing: () => closing, lastUse: () => lastUse,
-    idle: () => !requests.size && !chat.busy() && !api.busy(),
+    idle: () => !requests.size && !agents.size && !chat.busy() && !api.busy(),
   }
 }
 type Instance = ReturnType<typeof openInstance>
 
 export function userInstances(registry: Registry, options: ServerOptions) {
-  const slots = turnSlots()
+  const slots = requestSlots(3)
   const servers = new Map<string, Instance>()
   const retry = new Set<string>()
   let ending = false
@@ -225,6 +251,7 @@ export function userInstances(registry: Registry, options: ServerOptions) {
         if (rowCount) return true
       }
       await availableBackups(pool)
+      await purgeAgentCalls(pool)
       if (await clearExpiredEntries({ pool, timeZone: user.time_zone })) {
         servers.get(user.id)?.chat.notifyChange({ targets: ['planner'] })
       }
@@ -298,6 +325,10 @@ export function userInstances(registry: Registry, options: ServerOptions) {
       const server = await acquire(user)
       await event.context.revalidateSession()
       return server.serve(event)
+    },
+    async serveAgent<T>(user: Account, run: (account: AgentAccount) => Promise<T>) {
+      const server = await acquire(user)
+      return server.serveAgent(run)
     },
     usage(user: Account) {
       const current = servers.get(user.id)

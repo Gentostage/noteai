@@ -36,6 +36,7 @@ const destinations = {
 
 const clearOnly = [
   app.modelRequests, app.transcriptions, app.changeGroups, app.journal, app.noteEditRequests, app.legacyNoteFolders,
+  app.agentCalls,
 ]
 const replace = [...Object.values(destinations), ...clearOnly]
 

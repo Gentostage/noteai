@@ -14,14 +14,15 @@ import { client, createGuest, testSession, withHttp, type Client } from './users
 
 const publicRoutes = ['GET /health', 'POST /auth/login', 'POST /auth/invite', 'POST /auth/invite/preview']
 const readers = [
-  'GET /auth/session', 'GET /account', 'GET /push', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
+  'GET /agents/calls', 'GET /agents/issues',
+  'GET /auth/session', 'GET /account', 'GET /agents/keys', 'GET /push', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
   'GET /overview', 'GET /boards', 'GET /planner/calendar', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
   'GET /planner/notes', 'GET /planner/links', 'GET /chats', 'GET /messages', 'GET /notes', 'GET /restore',
 ]
 const admins = ['GET /users', 'POST /users', 'POST /users/invite', 'PATCH /users']
 const endpoints = [
-  ...readers, ...admins, 'GET /planner/versions', 'GET /planner/version', 'GET /events',
-  'POST /auth/logout', 'DELETE /account', 'PATCH /account', 'POST /account/cleanup',
+  ...readers, ...admins, 'GET /agents/call', 'GET /planner/versions', 'GET /planner/version', 'GET /events',
+  'POST /auth/logout', 'DELETE /account', 'PATCH /account', 'POST /account/cleanup', 'POST /agents/keys', 'PATCH /agents/keys',
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
@@ -146,12 +147,32 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           expect((await a(real + '?account=' + userB.id)).status, real).toBe(409)
         }
         for (const path of admins) expect((await a(path)).status, path).toBe(403)
+        const remote = await ok(b, 'POST /agents/keys', { name: scope, access: 'write' })
+        expect((await a('PATCH /agents/keys', { id: remote.key.id, revoke: true })).status).toBe(404)
+        expect((await client(address, remote.token)('GET /account')).status).toBe(401)
+        const local = await ok(a, 'POST /agents/keys', { name: 'Пробный', access: 'read' })
+        const mcp = (key: string, name: string, args: unknown) => fetch(address + '/mcp', {
+          method: 'POST', headers: {
+            'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25', 'Authorization': 'Bearer ' + key,
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+        }).then(response => response.json())
+        expect((await mcp(local.token, 'readEntry', { id: entry.id })).result.isError).toBe(true)
+        expect((await mcp(local.token, 'runQuery', query)).result.isError).toBe(true)
+        expect((await mcp(remote.token, 'runQuery', query)).result.content[0].text.includes(scope)).toBe(true)
+        const remoteCalls = await ok(b, 'GET /agents/calls')
+        expect((await a('GET /agents/call?id=' + remoteCalls.items[0].id)).status).toBe(404)
+        expect((await mcp(remote.token, 'reportGap', { wanted: scope, workaround: 'По одному' })).result.isError).toBeFalsy()
+        const issues = await ok(b, 'GET /agents/issues')
+        const gap = issues.items.find((item: { kind: string }) => item.kind === 'gap')
+        expect(await ok(a, 'GET /agents/calls?issue=' + gap.id)).toMatchObject({ items: [] })
         const clean = (data: unknown) => {
           const json = JSON.stringify(data)
           for (const value of [scope, s, r, file.id, entry.id, other.board, other.card, replyId, photoId, download.id, memory.id]) {
             expect(json).not.toContain(value)
           }
         }
+        clean(await mcp(local.token, 'readIssues', {}))
         for (const path of readers) {
           const suffix = path.endsWith('calendar') ? '?from=2021-08-01&to=2021-08-05' : ''
           clean(await ok(a, path + suffix))

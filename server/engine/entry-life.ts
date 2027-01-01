@@ -5,16 +5,16 @@ import { entryLines } from '../../shared/planner'
 import { withTransaction } from '../db'
 import { entries, type PlannerEntry } from '../db/schema'
 import { archiveUntil } from './entry-read'
-import { EngineError } from './errors'
+import { invalidEntry } from './entry-content'
 
-export function entryTime(value: string | null, timeZone: string) {
+export function entryTime(value: string | null, timeZone: string, field: 'startAt' | 'endAt') {
   if (!value) return null
   try {
     const date = /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? new Date(value) : parseDateTime(value).toDate(timeZone, 'reject')
     return date.toISOString()
   }
   catch {
-    throw new EngineError('VALIDATION', 'Проверьте время в своём часовом поясе или укажите точное смещение.')
+    invalidEntry('Проверьте время в своём часовом поясе или укажите точное смещение.', field, 'неверное местное время')
   }
 }
 

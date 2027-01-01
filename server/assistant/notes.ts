@@ -1,9 +1,9 @@
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import { ruleTitleSchema } from '../../shared/rules'
+import type { ToolScope } from '../engine/agent-access'
 import { changeNote, EngineError, listNotes, readNote, type ChangeContext } from '../engine'
 
-type Context = ChangeContext & { scope: ChatScope }
+type Context = ChangeContext & { scope: ToolScope }
 const id = z.uuid().toLowerCase()
 const offset = z.int().nonnegative().optional()
 
@@ -38,15 +38,14 @@ export async function saveNote(args: z.infer<typeof saveNoteSchema>, ctx: Contex
   const { append, ...input } = args
   if (append !== undefined) {
     if (!input.id || !input.expectedVersion || input.text !== undefined || input.remove) {
-      throw new EngineError('VALIDATION', 'Для дополнения укажите id, expectedVersion и append без text и remove.')
+      throw new EngineError('VALIDATION', 'Для дополнения укажите id, expectedVersion и append без text и remove.', {}, 'append, неверное сочетание параметров')
     }
-    const note = await readNote({ ...ctx, id: input.id })
-    input.text = note.text + (note.text && !note.text.endsWith('\n') && !append.startsWith('\n') ? '\n' : '') + append
+    input.text = append
   }
   if (!input.id) {
     if (input.sectionId === undefined) input.sectionId = ctx.scope.sectionId
     input.enabled ??= true
   }
-  const saved = await changeNote(input, ctx)
+  const saved = await changeNote(input, { ...ctx, append: append !== undefined })
   return { saved: true, ...saved }
 }

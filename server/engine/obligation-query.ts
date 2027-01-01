@@ -43,13 +43,16 @@ export async function eventCatalog(tx: Tx, section?: string | string[]) {
   return catalog
 }
 
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
+function invalid(message: string, rule: string, field?: keyof Schedule['event']['obligation']): never {
+  const path = field ? `event.obligation.${field}` : 'event.obligation'
+  throw new EngineError('VALIDATION', message, {}, `${path}, ${rule}`)
 }
 
 function required(table: EventTable, id?: string): Field {
   const field = id && table.fields.get(id)
-  if (!field || field.computed) invalid('Для обязательства и исполнения нужны доступные вводимые столбцы соответствующих таблиц.')
+  if (!field || field.computed) {
+    invalid('Для обязательства и исполнения нужны доступные вводимые столбцы соответствующих таблиц.', 'нужны вводимые столбцы')
+  }
   return field
 }
 
@@ -88,7 +91,7 @@ function sharedMovement(
   const points = catalog.get(ownerId)
   const objects = catalog.get(link.targetCollectionId!)
   if (points?.meta.sectionId !== sectionId || objects?.meta.sectionId !== sectionId) {
-    invalid('Обе стороны перемещения и объект срока должны быть в одном разделе.')
+    invalid('Обе стороны перемещения и объект срока должны быть в одном разделе.', 'разные разделы')
   }
   const receivedUnit = transfer.receivedFieldId ? required(actions, transfer.receivedFieldId).unit : actionValue.unit
   const { joins, rows } = movementSides(transfer, actionValue, receivedUnit, ownerId)
@@ -124,30 +127,33 @@ export function schedulesFrom(catalog: Map<string, EventTable>) {
     const actions = byField.get(linkFieldId)
     if (!event.dateFieldId || !event.valueFieldId || !actions || actions.meta.sectionId !== sectionId
       || actions.meta.event?.obligation || !actions.meta.event?.dateFieldId || !actions.meta.event.valueFieldId) {
-      invalid('Укажите срок и норму. Исполнения должны быть в другой таблице этого раздела со своей датой действия и величиной.')
+      invalid('Укажите срок и норму. Исполнения должны быть в другой таблице этого раздела со своей датой действия и величиной.',
+        'нужна дата и величина в обеих таблицах раздела')
     }
     const link = required(actions, linkFieldId)
     const object = objectFieldId ? required(parent, objectFieldId) : undefined
     if (object) {
       if (object.type !== 'link' || link.type !== 'link' || !object.targetCollectionId ||
         catalog.get(object.targetCollectionId)?.meta.sectionId !== sectionId || object.targetCollectionId !== link.targetCollectionId) {
-        invalid('Срок и исполнение должны ссылаться на одну таблицу объектов в этом разделе.')
+        invalid('Срок и исполнение должны ссылаться на одну таблицу объектов в этом разделе.',
+          'нужна общая таблица объектов', 'objectFieldId')
       }
       if (schedules.some(s => s.shared && s.link.id === link.id)) {
-        invalid('По этой ссылке уже учитываются другие сроки. Используйте одну таблицу сроков для одной ссылки.')
+        invalid('По этой ссылке уже учитываются другие сроки. Используйте одну таблицу сроков для одной ссылки.',
+          'уже используются другие сроки', 'linkFieldId')
       }
     }
     else if (link.type !== 'link' || link.targetCollectionId !== id) {
-      invalid('В linkFieldId нужна ссылка из таблицы исполнений на обязательства.')
+      invalid('В linkFieldId нужна ссылка из таблицы исполнений на обязательства.', 'нужна ссылка на обязательства', 'linkFieldId')
     }
     const actionEvent = actions.meta.event as Dated
     const value = required(parent, event.valueFieldId)
     const actionValue = required(actions, actionEvent.valueFieldId)
     if (!(object ? compatibleNorm(value, actionValue) : sameMeasure(value, actionValue))) {
-      invalid('Норма и величина исполнения должны совпадать по типу и единице.')
+      invalid('Норма и величина исполнения должны совпадать по типу и единице.', 'несовместимые типы или единицы')
     }
     const priority = priorityFieldId ? required(parent, priorityFieldId) : undefined
-    if (priority && priority.type !== 'integer') invalid('Для приоритета выберите целое число.')
+    if (priority && priority.type !== 'integer') invalid('Для приоритета выберите целое число.', 'нужно целое число', 'priorityFieldId')
     const schedule: Schedule = {
       sectionId, collectionId: id, event: event as Schedule['event'], date: required(parent, event.dateFieldId), value,
       link, priority, label: event.labelFieldId ? required(parent, event.labelFieldId) : undefined,
@@ -163,20 +169,22 @@ export function schedulesFrom(catalog: Map<string, EventTable>) {
       const origin = field.targetCollectionId && catalog.get(field.targetCollectionId)
       if (field.type !== 'link' || field.id === link.id || !origin || origin.meta.sectionId !== sectionId
         || !origin.meta.event?.valueFieldId || origin.meta.event.obligation) {
-        invalid('В sourceFieldId нужна отдельная ссылка из исполнений на исходные события со своей величиной в этом разделе.')
+        invalid('В sourceFieldId нужна отдельная ссылка из исполнений на исходные события со своей величиной в этом разделе.',
+          'нужна ссылка на исходные события', 'sourceFieldId')
       }
       const total = required(origin, origin.meta.event.valueFieldId)
       const other = origin.meta.event.transfer?.receivedFieldId
       const received = other ? required(origin, other) : undefined
       if (!sameMeasure(total, value) && !(received && sameMeasure(received, value))) {
-        invalid('Величина источника и норма должны совпадать по типу и единице.')
+        invalid('Величина источника и норма должны совпадать по типу и единице.', 'несовместимые типы или единицы', 'sourceFieldId')
       }
       schedule.source = field
       schedule.origin = { event: origin.meta.event, value: total, received }
     }
     const directions = [actionEvent.transfer?.fromFieldId, actionEvent.transfer?.toFieldId]
     if ((!object && directions.includes(link.id)) || (sourceFieldId && directions.includes(sourceFieldId))) {
-      invalid('Для обязательства и источника нужны отдельные ссылки, отличные от направлений перемещения.')
+      invalid('Для обязательства и источника нужны отдельные ссылки, отличные от направлений перемещения.',
+        'ссылка занята направлением перемещения', !object && directions.includes(link.id) ? 'linkFieldId' : 'sourceFieldId')
     }
     schedules.push(schedule)
   }

@@ -1,11 +1,11 @@
-import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { ChangeDetail, ChatTransition, JournalPage, MessageItem, MessagePage, ProposalPart, StepSummary, TurnOutcome } from '../../shared/chat'
 import type { GoalView } from '../../shared/goals'
 import type { EntryDetail, EntryPage } from '../../shared/planner'
 import { db } from '../db'
-import { changeGroups, chats, collections, journal, messages, photoPlans, proposalDeliveries, ruleSuggestions, sections, type ChatStep } from '../db/schema'
+import { changeGroups, chats, collections, fields, journal, messages, photoPlans, proposalDeliveries, relations, ruleSuggestions, sections, type ChatStep } from '../db/schema'
 import { parse } from '../engine/errors'
 import { isHomeWidgetChange } from '../engine/scope'
 import { isOverviewMaterialization } from '../engine/widgets'
@@ -78,17 +78,32 @@ type Summary = {
   details: ChangeDetail[]
 }
 
-export async function changesByMessage(pool: Pool, ids: string[], timeZone: string, groupId?: string) {
+export function changesByMessage(pool: Pool, ids: string[], timeZone: string, groupId?: string) {
+  return changeSummaries(pool, ids, timeZone, { groupId })
+}
+
+export async function agentChangeDetails(pool: Pool, groupId: string, timeZone: string) {
+  const summaries = await changeSummaries(pool, [groupId], timeZone, { groupId, agentGroupIds: [groupId] })
+  return summaries.get(groupId)?.details ?? []
+}
+
+async function changeSummaries(pool: Pool, ids: string[], timeZone: string, { groupId, agentGroupIds = [] }: {
+  groupId?: string, agentGroupIds?: string[],
+} = {}) {
   const result = new Map<string, Summary>()
   if (!ids.length) return result
   const entries = await db(pool).select({
     groupId: journal.groupId, kind: journal.kind, before: journal.before, after: journal.after,
     parentId: journal.parentId, groupPosition: changeGroups.position, position: journal.position,
     messageId: sql<string>`coalesce(${changeGroups.messageId}, ${changeGroups.id})`, undoOf: changeGroups.undoOf,
+    agentKeyId: changeGroups.agentKeyId,
     undone: sql<boolean>`exists(select 1 from app.change_groups u where u.undo_of = ${changeGroups.id})`,
   }).from(changeGroups).innerJoin(journal, eq(journal.groupId, changeGroups.id))
-    .where(and(or(inArray(changeGroups.messageId, ids), and(isNull(changeGroups.messageId), inArray(changeGroups.id, ids))),
-      groupId ? eq(changeGroups.id, groupId) : undefined))
+    .where(and(or(
+      and(isNull(changeGroups.agentKeyId), or(inArray(changeGroups.messageId, ids),
+        and(isNull(changeGroups.messageId), inArray(changeGroups.id, ids)))),
+      agentGroupIds.length ? and(isNotNull(changeGroups.agentKeyId), inArray(changeGroups.id, agentGroupIds)) : undefined,
+    ), groupId ? eq(changeGroups.id, groupId) : undefined))
     .orderBy(changeGroups.position, journal.position)
   const rows = entries.filter(row => !('setupStep' in row.after) && !isOverviewMaterialization(row))
   const history = await changeHistory(pool, rows)
@@ -104,10 +119,8 @@ export async function changesByMessage(pool: Pool, ids: string[], timeZone: stri
     else if (undone) summary.undo = 'undone'
     const atStep = history(row)
     const details = describeEntry(row, atStep, timeZone)
-    if (details.length) {
-      summary.entries.push(row)
-      summary.details.push(...details)
-    }
+    if (details.length || row.agentKeyId) summary.entries.push(row)
+    summary.details.push(...details)
     // Короткое описание используется также во время обработки и в истории ошибок.
     if (kind !== 'entry') {
       const first = details[0]
@@ -169,8 +182,11 @@ export async function summarizeStep(pool: Pool, messageId: string, step: ChatSte
   return { ok, label: labels[name] ?? 'Готово', ...(report?.length && { report }) }
 }
 
-async function outcomes(pool: Pool, ids: string[], timeZone: string) {
-  const [summaries, usage] = await Promise.all([changesByMessage(pool, ids, timeZone), usageByMessage(pool, ids)])
+async function outcomes(pool: Pool, ids: string[], timeZone: string, agentGroupIds: string[] = []) {
+  const [summaries, usage] = await Promise.all([
+    changeSummaries(pool, ids, timeZone, { agentGroupIds }),
+    usageByMessage(pool, ids.filter(id => !agentGroupIds.includes(id))),
+  ])
   const results = new Map<string, TurnOutcome>()
   for (const id of ids) {
     const summary = summaries.get(id)
@@ -192,20 +208,23 @@ async function turnPage(pool: Pool, { before, limit }: z.infer<typeof page>, cha
 
 export async function journalPage(pool: Pool, input: unknown, timeZone: string, now = new Date()): Promise<JournalPage> {
   const { limit, before } = parse(page, input)
-  // Один курсор для двух независимых последовательностей. Ручную правку
-  // представляет её группа, независимо от количества автосохранений.
+  // Один курсор для ходов чата и групп правок. У агента заголовок берём
+  // из первого шага, который показываем в деталях.
   const { rows } = await db(pool).execute<{
-    id: string, text: string, createdAt: Date | string, sectionName: string | null, cursor: number, manual: boolean
+    id: string, text: string, createdAt: Date | string, sectionName: string | null,
+    cursor: number, groupEdit: boolean, agentName: string | null,
   }>(sql`
     with entries as not materialized (
       select m.id, coalesce(nullif(m.text, ''), 'Фото') as text, m.created_at as "createdAt", s.name as "sectionName",
-        m.position::bigint * 2 as cursor, false as manual
+        m.position::bigint * 2 as cursor, false as "groupEdit", null::text as "agentName"
       from ${messages} m join ${chats} c on c.id = m.chat_id left join ${sections} s on s.id = c.section_id
       where m.role = 'user' and m.status <> 'processing'
       union all
       select g.id, case
           when j.kind = 'record' then t.name
-          when j.kind in ('goal', 'tag') then j.after->>'name'
+          when j.kind in ('goal', 'tag', 'section', 'collection', 'field', 'option', 'relation', 'template') then j.after->>'name'
+          when j.kind = 'edge' then coalesce(r.name, 'Связь записей')
+          when j.kind = 'chart' then j.after->>'title'
           when j.kind = 'widget' then 'Настройка обзора'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
           when j.kind = 'entry' and j.after->>'area' = 'notes' then coalesce(nullif(j.after->>'title', ''), 'Заметка')
@@ -216,11 +235,27 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
           when j.kind = 'entry' and j.after->>'area' = 'notes' then 'Заметки'
           when j.kind = 'entry' and j.after->>'area' = 'boards' then 'Доски'
           when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
-        g.position::bigint * 2 + 1, true
-      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'tag', 'goal', 'record', 'widget')
-        left join ${collections} t on j.kind = 'record' and t.id = j.parent_id
+        g.position::bigint * 2 + 1, true, case when g.agent_key_id is not null then g.agent_name end
+      from ${changeGroups} g
+        join lateral (
+          select j.kind, j.parent_id, j.after from ${journal} j
+          where j.group_id = g.id and case
+            when g.agent_key_id is not null then not (j.after ? 'setupStep')
+              and not (j.kind = 'widget' and j.after @> '{"overviewMaterialization":true}')
+            else j.position = 0 and j.kind in ('rule', 'entry', 'tag', 'goal', 'record', 'widget') end
+          order by j.position limit 1
+        ) j on true
+        left join ${relations} r on j.kind = 'edge' and r.id = j.parent_id
+        left join ${fields} f on j.kind = 'option' and f.id = (j.after->>'fieldId')::uuid
+        left join ${collections} t on t.id = case
+          when j.kind = 'record' then j.parent_id
+          when j.kind = 'field' then (j.after->>'collectionId')::uuid
+          when j.kind = 'option' then f.collection_id
+          when j.kind = 'relation' then (j.after->>'sourceCollectionId')::uuid
+          when j.kind = 'edge' then r.source_collection_id end
         left join ${sections} s on s.id = case
-          when j.kind = 'record' then t.section_id
+          when j.kind in ('record', 'field', 'option', 'relation', 'edge') then t.section_id
+          when j.kind = 'section' then (j.after->>'id')::uuid
           when j.kind in ('entry', 'tag') then j.parent_id else (j.after->>'sectionId')::uuid end
       where g.message_id is null and g.undo_of is null
     )
@@ -231,16 +266,23 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
   const turns = rows.slice(0, limit).map(row => ({ ...row, createdAt: new Date(row.createdAt) }))
   const nextBefore = rows.length > limit ? Number(turns[limit - 1]!.cursor) : null
   const days = turns.map(row => localDay(row.createdAt, timeZone))
+  const agentGroupIds = turns.flatMap(row => row.agentName === null ? [] : [row.id])
   const [{ summaries, results }, totals] = await Promise.all([
-    outcomes(pool, turns.map(row => row.id), timeZone), spending(pool, days, timeZone, now),
+    outcomes(pool, turns.map(row => row.id), timeZone, agentGroupIds), spending(pool, days, timeZone, now),
   ])
   return {
-    items: turns.map((row, i) => ({
-      messageId: row.id, sectionName: row.sectionName,
-      text: row.manual && summaries.get(row.id)?.entries.some(isHomeWidgetChange) ? 'Настройка Главной' : row.text,
-      ...(row.manual && summaries.get(row.id)?.undo === 'available' && { manualGroupId: row.id }),
-      createdAt: row.createdAt.toISOString(), day: days[i]!, outcome: results.get(row.id)!,
-    })),
+    items: turns.map((row, i) => {
+      const summary = summaries.get(row.id)
+      const outcome = results.get(row.id)!
+      const text = row.groupEdit && summary?.entries.some(isHomeWidgetChange) ? 'Настройка Главной' : row.text
+      return {
+        messageId: row.id, sectionName: row.sectionName, text,
+        ...(row.groupEdit && summary?.undo === 'available' && { manualGroupId: row.id }),
+        ...(row.agentName !== null && { agentName: row.agentName }),
+        createdAt: row.createdAt.toISOString(), day: days[i]!,
+        outcome: row.agentName !== null && !outcome.details.length ? { ...outcome, details: [{ label: text }] } : outcome,
+      }
+    }),
     nextBefore, ...totals,
   }
 }

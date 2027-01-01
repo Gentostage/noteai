@@ -7,8 +7,8 @@ function numericColumn(column: QueryColumn) {
   return column.type === 'integer' || column.type === 'decimal' || column.type === 'money'
 }
 
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
+function invalid(message: string, validationReason: string): never {
+  throw new EngineError('VALIDATION', message, {}, validationReason)
 }
 
 function mixedCurrencies(message: string): never {
@@ -30,7 +30,7 @@ function moneyValues(value: CellValue | undefined) {
 function scalarAmount(value: CellValue | undefined) {
   if (value && typeof value === 'object' && 'error' in value) {
     if (value.error === 'MIXED_CURRENCIES') mixedCurrencies('Для шкалы нужно значение в одной валюте.')
-    invalid('Для шкалы нужно значение без ошибки вычисления.')
+    invalid('Для шкалы нужно значение без ошибки вычисления.', 'commands[].bindings, ошибка вычисления значения шкалы')
   }
   const amounts = moneyValues(value)
   if (amounts.length > 1) mixedCurrencies('Для шкалы нужно значение в одной валюте.')
@@ -42,14 +42,14 @@ function checkScale(view: WidgetView, block: Extract<WidgetBlock, { kind: 'progr
   const currentColumn = scalarColumn(view, block.slot)
   const limitColumn = scalarColumn(view, block.limit)
   if (!currentColumn || !limitColumn || !numericColumn(currentColumn) || !numericColumn(limitColumn)) {
-    invalid('Выберите числовой столбец для значения и предела шкалы.')
+    invalid('Выберите числовой столбец для значения и предела шкалы.', 'commands[].bindings, для шкалы нужны числовые столбцы')
   }
   if ((currentColumn.type === 'money') !== (limitColumn.type === 'money') ||
     (currentColumn.unit ?? null) !== (limitColumn.unit ?? null)) {
-    invalid('Значение и предел шкалы должны быть в одних единицах.')
+    invalid('Значение и предел шкалы должны быть в одних единицах.', 'commands[].bindings, у значения и предела разные единицы')
   }
   if (block.kind === 'dots' && currentColumn.type === 'money') {
-    invalid('Для точек выберите количество, для денежных величин используйте progress.')
+    invalid('Для точек выберите количество, для денежных величин используйте progress.', 'commands[].bindings, точки не отображают деньги')
   }
   const current = scalarAmount(view.data[block.slot]!.rows[0]?.[currentColumn.key])
   const limit = scalarAmount(view.data[block.limit]!.rows[0]?.[limitColumn.key])
@@ -57,16 +57,16 @@ function checkScale(view: WidgetView, block: Extract<WidgetBlock, { kind: 'progr
     mixedCurrencies('Значение и предел шкалы должны быть в одной валюте.')
   }
   if (limit && (limit.amount.startsWith('-') || !/[1-9]/.test(limit.amount))) {
-    invalid(`Предел шкалы в привязке «${block.limit}» должен быть больше нуля.`)
+    invalid(`Предел шкалы в привязке «${block.limit}» должен быть больше нуля.`, 'commands[].bindings, предел шкалы неположительный')
   }
   if (block.kind === 'dots') {
     const whole = (value: string) => /^\d+(?:\.0+)?$/.test(value)
     if ((current && !whole(current.amount)) || (limit && !whole(limit.amount))) {
-      invalid('Для точек нужны целые неотрицательные значения.')
+      invalid('Для точек нужны целые неотрицательные значения.', 'commands[].bindings, для точек нужны целые неотрицательные значения')
     }
     // Если лимит вырос после настройки, интерфейс заменит точки полосой.
     if (checkLayout && limit && Number(limit.amount) > 32) {
-      invalid('Для предела больше 32 используйте полосу progress вместо точек dots.')
+      invalid('Для предела больше 32 используйте полосу progress вместо точек dots.', 'commands[].bindings, предел слишком велик для точек')
     }
   }
 }
@@ -81,7 +81,9 @@ function checkPlot(view: WidgetView, slot: string, type: 'number' | 'line' | 'ba
   const chosenKey = key || (type === 'number' ? query?.ratios[0]?.key : undefined)
   const chosen = chosenKey ? measures.find(column => column.key === chosenKey) : measures[0]
   const plotted = type === 'sparkline' || type === 'number' ? (chosen ? [chosen] : []) : measures
-  if (!plotted.length) invalid('Выберите числовой столбец или агрегат для графика.')
+  if (!plotted.length) {
+    invalid('Выберите числовой столбец или агрегат для графика.', 'commands[].bindings, для графика нужен числовой столбец')
+  }
   if (type === 'number') return
 
   const currencies = new Set<string>()
@@ -121,17 +123,21 @@ export function checkWidgetBlocks(
         checkPlot(view, slot, block.chartType)
       }
       else if (block.kind === 'list' || block.kind === 'chart') {
-        if (!result.columns.length && !allowEmptyChart) invalid('Выберите столбцы для списка или таблицы.')
+        if (!result.columns.length && !allowEmptyChart) {
+          invalid('Выберите столбцы для списка или таблицы.', 'commands[].bindings, для списка или таблицы нужны столбцы')
+        }
       }
       else {
         const column = scalarColumn(view, slot)
-        if (!column) invalid('Для этого блока нужен столбец результата запроса.')
-        if (block.kind === 'value' && !numericColumn(column)) invalid('Выберите числовой столбец для значения.')
+        if (!column) invalid('Для этого блока нужен столбец результата запроса.', 'commands[].bindings, в результате нет столбца блока')
+        if (block.kind === 'value' && !numericColumn(column)) {
+          invalid('Выберите числовой столбец для значения.', 'commands[].bindings, для значения нужен числовой столбец')
+        }
         if (narrow && layoutTimeZone) {
           const value = result.rows[0]?.[column.key]
           const length = formatCell(value, column, layoutTimeZone).length
           if (moneyValues(value).length > 1 || length > (numericColumn(column) ? 18 : 64)) {
-            invalid('Значению нужна отдельная строка. Перенесите блок в stack.')
+            invalid('Значению нужна отдельная строка. Перенесите блок в stack.', 'commands[], значению нужна отдельная строка')
           }
         }
       }

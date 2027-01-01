@@ -93,7 +93,13 @@ export async function storageUsage(pool: Pool) {
   return storage ? usage(pool, (await limits(storage)).empty) : 0
 }
 
-export async function checkWriteQuota(pool: Pool) {
+const removals = new Set([
+  'removeGoal', 'archiveSection', 'archiveCollection', 'archiveField', 'archiveOption',
+  'archiveRelation', 'deleteRecord', 'delete', 'archiveQuick', 'remove',
+])
+
+export async function checkWriteQuota(pool: Pool, commands?: readonly { op: string }[]) {
+  if (commands?.every(command => removals.has(command.op))) return
   const storage = bindings.get(pool)
   if (!storage) return
   const { empty, quota } = await limits(storage)

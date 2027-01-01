@@ -33,12 +33,12 @@ export async function changeColumnCards(tx: Tx, section: string, id: string, now
 
 export async function destinationColumn(tx: Tx, board: PlannerEntry, column: PlannerEntry) {
   if (board.area !== 'boards' || !board.folder || board.parentId || board.id === column.parentId) {
-    invalidEntry('Выберите другую доску.')
+    invalidEntry('Выберите другую доску.', 'boardId', 'нужна другая доска')
   }
   const [target] = await tx.select({ id: entries.id }).from(entries).where(and(
     eq(entries.parentId, board.id), eq(entries.area, 'boards'), eq(entries.folder, true), eq(entries.archived, false),
   )).orderBy(desc(eq(entries.title, column.title)), entries.position, entries.id).limit(1)
-  if (!target) invalidEntry('На этой доске нет колонок.')
+  if (!target) invalidEntry('На этой доске нет колонок.', 'boardId', 'нет колонок')
   return target.id
 }
 
@@ -48,7 +48,7 @@ function copyTitle(title: string) {
 }
 
 export async function copyBoardEntry(tx: Tx, section: string, source: PlannerEntry, now: Date, access?: ChatAccess) {
-  if (source.area !== 'boards' || (source.folder && source.parentId)) invalidEntry('Скопировать можно доску или карточку.')
+  if (source.area !== 'boards' || (source.folder && source.parentId)) invalidEntry('Скопировать можно доску или карточку.', 'id', 'нужна доска или карточка')
   const at = now.toISOString()
   const items = [source]
   const changes: Change[] = []

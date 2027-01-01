@@ -9,15 +9,20 @@ import { column, table } from './names'
 type TransferCommand = Extract<Command, { op: 'asTransfer' }>
 const destinationFieldName = 'Куда'
 
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
+function invalid(message: string, reason?: string): never {
+  throw new EngineError('VALIDATION', message, {}, reason)
 }
 
-async function localField(ctx: CommandContext, collectionId: string, fieldId: string, argument: string) {
+async function localField(
+  ctx: CommandContext, collectionId: string, fieldId: string,
+  argument: 'fromFieldId' | 'dateFieldId' | 'valueFieldId' | 'toFieldId' | 'titleFieldId',
+) {
   await ctx.access?.field(fieldId, argument)
   const field = await getField(ctx.tx, fieldId)
   if (field.collectionId !== collectionId || field.computed) {
-    invalid(`Для ${argument} выберите вводимый столбец нужной таблицы.`)
+    const reason = argument === 'titleFieldId' ? 'commands[].newTargetName, нужно вводимое поле названия'
+      : argument === 'toFieldId' ? undefined : `commands[].${argument}, нужен вводимый столбец нужной таблицы`
+    invalid(`Для ${argument} выберите вводимый столбец нужной таблицы.`, reason)
   }
   return field
 }
@@ -31,7 +36,8 @@ async function requireRecord(ctx: CommandContext, collectionId: string, recordId
 
 export async function asTransfer(ctx: CommandContext, cmd: TransferCommand): Promise<Change[]> {
   if ((cmd.targetId === undefined) === (cmd.newTargetName === undefined)) {
-    invalid('Укажите targetId или newTargetName.')
+    invalid('Укажите targetId или newTargetName.', cmd.targetId === undefined
+      ? 'commands[].targetId, не задано назначение' : 'commands[].newTargetName, нельзя указать вместе с targetId')
   }
   const { tx, resolve, access } = ctx
   const collectionId = resolve(cmd.collectionId)
@@ -41,22 +47,36 @@ export async function asTransfer(ctx: CommandContext, cmd: TransferCommand): Pro
   const { event } = collection
   const transfer = event?.transfer
   const from = await localField(ctx, collectionId, resolve(cmd.fromFieldId), 'fromFieldId')
-  if (from.type !== 'link' || !from.targetCollectionId) invalid('Для fromFieldId выберите исходную ссылку.')
+  if (from.type !== 'link' || !from.targetCollectionId) {
+    invalid('Для fromFieldId выберите исходную ссылку.', 'commands[].fromFieldId, нужна ссылка')
+  }
   const ownerId = from.targetCollectionId
   await access?.collection(ownerId, 'fromFieldId')
   const owner = await getCollection(tx, ownerId)
-  if (owner.sectionId !== collection.sectionId) invalid('Обе таблицы должны принадлежать одному разделу.')
+  if (owner.sectionId !== collection.sectionId) {
+    invalid('Обе таблицы должны принадлежать одному разделу.', 'commands[].fromFieldId, ссылка должна вести в тот же раздел')
+  }
 
   const dateFieldId = cmd.dateFieldId ? resolve(cmd.dateFieldId) : event?.dateFieldId
   const valueFieldId = cmd.valueFieldId ? resolve(cmd.valueFieldId) : event?.valueFieldId
-  if (!dateFieldId || !valueFieldId) invalid('Укажите дату в dateFieldId и величину в valueFieldId.')
+  if (!dateFieldId || !valueFieldId) {
+    invalid('Укажите дату в dateFieldId и величину в valueFieldId.',
+      !dateFieldId ? 'commands[].dateFieldId, не задана дата' : 'commands[].valueFieldId, не задана величина')
+  }
   const date = await localField(ctx, collectionId, dateFieldId, 'dateFieldId')
   const value = await localField(ctx, collectionId, valueFieldId, 'valueFieldId')
-  if (date.type !== 'date' && date.type !== 'datetime') invalid('Для dateFieldId выберите дату или дату и время.')
-  if (!['integer', 'decimal', 'money'].includes(value.type)) invalid('Для valueFieldId выберите числовой столбец.')
-  if ((event?.dateFieldId && event.dateFieldId !== date.id) || (event?.valueFieldId && event.valueFieldId !== value.id)
-    || (transfer && transfer.fromFieldId !== from.id)) {
-    invalid('Указанные роли отличаются от действующей настройки события.')
+  if (date.type !== 'date' && date.type !== 'datetime') {
+    invalid('Для dateFieldId выберите дату или дату и время.', 'commands[].dateFieldId, нужна дата или дата и время')
+  }
+  if (!['integer', 'decimal', 'money'].includes(value.type)) {
+    invalid('Для valueFieldId выберите числовой столбец.', 'commands[].valueFieldId, нужен числовой столбец')
+  }
+  const differentRole = event?.dateFieldId && event.dateFieldId !== date.id ? 'dateFieldId'
+    : event?.valueFieldId && event.valueFieldId !== value.id ? 'valueFieldId'
+      : transfer && transfer.fromFieldId !== from.id ? 'fromFieldId' : undefined
+  if (differentRole) {
+    invalid('Указанные роли отличаются от действующей настройки события.',
+      `commands[].${differentRole}, отличается от настройки события`)
   }
   let toFieldId = transfer?.toFieldId
   if (toFieldId) {
@@ -76,16 +96,23 @@ export async function asTransfer(ctx: CommandContext, cmd: TransferCommand): Pro
     FROM ${table(collectionId)} WHERE id = ${recordId} AND NOT deleted
   `)
   if (!row) throw new EngineError('NOT_FOUND', 'Запись не найдена или удалена.')
-  if (!row.source || !row.negative) invalid('Выберите запись с исходной ссылкой и отрицательной величиной.')
+  if (!row.source || !row.negative) {
+    invalid('Выберите запись с исходной ссылкой и отрицательной величиной.',
+      'commands[].recordId, нужна строка с исходной ссылкой и отрицательной величиной')
+  }
   await requireRecord(ctx, ownerId, row.source, 'fromFieldId')
 
   let targetId = cmd.targetId ? resolve(cmd.targetId) : row.destination
   let titleFieldId: string | undefined
   if (targetId) await requireRecord(ctx, ownerId, targetId, 'targetId')
   if (cmd.newTargetName) {
-    if (!owner.titleFieldId) invalid('У таблицы назначения должно быть текстовое поле названия.')
+    if (!owner.titleFieldId) {
+      invalid('У таблицы назначения должно быть текстовое поле названия.', 'commands[].newTargetName, нужно текстовое поле названия')
+    }
     const title = await localField(ctx, ownerId, owner.titleFieldId, 'titleFieldId')
-    if (title.type !== 'text') invalid('У таблицы назначения должно быть текстовое поле названия.')
+    if (title.type !== 'text') {
+      invalid('У таблицы назначения должно быть текстовое поле названия.', 'commands[].newTargetName, нужно текстовое поле названия')
+    }
     titleFieldId = title.id
     const nameMatches = sql`lower(btrim(${column(title.id)})) = lower(${cmd.newTargetName}::text)`
     if (targetId) {
@@ -93,9 +120,14 @@ export async function asTransfer(ctx: CommandContext, cmd: TransferCommand): Pro
         throw new EngineError('CONFLICT', 'У записи уже есть другое назначение.')
       }
     }
-    else if (await inUse(tx, table(ownerId), nameMatches)) invalid('Такое название уже есть. Укажите targetId существующей записи.')
+    else if (await inUse(tx, table(ownerId), nameMatches)) {
+      invalid('Такое название уже есть. Укажите targetId существующей записи.', 'commands[].newTargetName, название уже занято')
+    }
   }
-  if (targetId === row.source) invalid('Исходная запись и назначение должны различаться.')
+  if (targetId === row.source) {
+    invalid('Исходная запись и назначение должны различаться.',
+      cmd.targetId === undefined ? undefined : 'commands[].targetId, назначение совпадает с исходной записью')
+  }
   if (row.destination && row.destination !== targetId) throw new EngineError('CONFLICT', 'У записи уже есть другое назначение.')
 
   let rollupId: string | undefined
@@ -106,7 +138,8 @@ export async function asTransfer(ctx: CommandContext, cmd: TransferCommand): Pro
     const rollup = field.computed
     if (field.collectionId !== ownerId || !rollup || 'op' in rollup || rollup.aggregate !== 'sum'
       || rollup.sourceCollectionId !== collectionId || rollup.linkFieldId !== from.id || rollup.fieldId !== value.id) {
-      invalid('Для totalFieldId выберите свод sum по исходной ссылке и величине этого события.')
+      invalid('Для totalFieldId выберите свод sum по исходной ссылке и величине этого события.',
+        'commands[].totalFieldId, нужен свод суммы по исходной ссылке и величине')
     }
     if (!rollup.movements || rollup.timeline !== 'current') rollupId = id
   }

@@ -63,6 +63,10 @@ async function countAttempt(pool: Pool, event: H3Event, bucket: string, maximum:
   }
 }
 
+export function countInvalidAgentAttempt(pool: Pool, event: H3Event, peer: Peer) {
+  return countAttempt(pool, event, 'agent-ip:' + digest(clientNetwork(peer.address)), 20)
+}
+
 async function passwordAttempt(pool: Pool, event: H3Event, peer: Peer, name: string, password: string, own?: Account) {
   // Строгий предел действует для пары «имя и адрес». Иначе посторонний мог бы
   // держать вход закрытым, зная только имя. Общий предел имени сдерживает перебор с многих адресов.

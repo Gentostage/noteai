@@ -17,14 +17,15 @@ import { writeRecord } from './records'
 type Track = Extract<Command, { op: 'trackValue' }>
 type Parts = NonNullable<EventSpec['parts']>
 
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
+function invalid(message: string, reason: string): never {
+  throw new EngineError('VALIDATION', message, {}, reason)
 }
 
 function trackedRollup(field: Field) {
   const definition = field.computed
   if (!definition || !('aggregate' in definition) || !definition.baseline || !definition.fieldId) {
-    invalid('Для этого столбца сначала настройте вычисление от отметки через trackValue.')
+    invalid('Для этого столбца сначала настройте вычисление от отметки через trackValue.',
+      'commands[].fieldId, не настроено вычисление от отметки')
   }
   return { ...definition, baseline: definition.baseline, fieldId: definition.fieldId }
 }
@@ -36,7 +37,10 @@ export async function markSource(tx: Tx, fieldId: string) {
     ? (await listFields(tx, field.collectionId)).find(f => f.computed
         && 'aggregate' in f.computed && f.computed.technicalFor === field.id && f.computed.baseline)
     : field
-  if (!source) invalid('Значение считается из других данных. Вместо отметки запишите разницу действием.')
+  if (!source) {
+    invalid('Значение считается из других данных. Вместо отметки запишите разницу действием.',
+      'commands[].fieldId, формула не использует отметку')
+  }
   return { source, rollup: trackedRollup(source) }
 }
 
@@ -55,7 +59,9 @@ export async function markValue(ctx: CommandContext, cmd: Extract<Command, { op:
       WHERE NOT deleted AND ${column(rollup.linkFieldId)} = ${recordId}`)
     at = rows[0]!.at
   }
-  else if (new Date(at) > now) invalid('Отметка задаёт уже известное значение. Укажите момент не позже текущего.')
+  else if (new Date(at) > now) {
+    invalid('Отметка задаёт уже известное значение. Укажите момент не позже текущего.', 'commands[].at, момент позже текущего')
+  }
   return writeRecord(tx, {
     collectionId: source.collectionId, recordId, expectedVersion: cmd.expectedVersion,
     values: { [valueFieldId]: cmd.value, [atFieldId]: at },
@@ -75,21 +81,28 @@ export async function trackValue(ctx: CommandContext, cmd: Track) {
   const source = await getCollection(tx, resolve(cmd.sourceCollectionId))
   const link = await getField(tx, resolve(cmd.linkFieldId))
   if (owner.sectionId !== source.sectionId || link.collectionId !== source.id || link.targetCollectionId !== owner.id) {
-    invalid('Укажите ссылку из таблицы событий на владельца значения в том же разделе.')
+    invalid('Укажите ссылку из таблицы событий на владельца значения в том же разделе.',
+      'commands[].linkFieldId, нужна ссылка на владельца значения в том же разделе')
   }
   const old = source.event
   const dateFieldId = cmd.dateFieldId ? resolve(cmd.dateFieldId) : old?.dateFieldId
   const requested = cmd.valueFieldId ? resolve(cmd.valueFieldId) : old?.valueFieldId
-  if (!dateFieldId || !requested) invalid('Укажите dateFieldId и valueFieldId таблицы событий.')
+  if (!dateFieldId || !requested) {
+    invalid('Укажите dateFieldId и valueFieldId таблицы событий.',
+      !dateFieldId ? 'commands[].dateFieldId, не задана дата' : 'commands[].valueFieldId, не задана величина')
+  }
   const existingPart = !cmd.parts && old?.parts?.fieldIds.includes(requested)
   const valueFieldId = existingPart ? old!.valueFieldId! : requested
   if ((old?.dateFieldId && old.dateFieldId !== dateFieldId) || (old?.valueFieldId && old.valueFieldId !== valueFieldId)) {
-    invalid('У таблицы событий уже настроены другие дата или величина. Сначала сверьте их в каталоге.')
+    invalid('У таблицы событий уже настроены другие дата или величина. Сначала сверьте их в каталоге.',
+      old?.dateFieldId && old.dateFieldId !== dateFieldId ? 'commands[].dateFieldId, отличается от настройки события'
+        : 'commands[].valueFieldId, отличается от настройки события')
   }
   const value = await getField(tx, requested)
   if (value.collectionId !== source.id || value.computed || !['decimal', 'integer', 'money'].includes(field.type)
     || value.type !== field.type || value.unit !== field.unit) {
-    invalid('Величина события и исходный столбец должны быть числовыми, одного типа и в одной единице.')
+    invalid('Величина события и исходный столбец должны быть числовыми, одного типа и в одной единице.',
+      'commands[].valueFieldId, нужен числовой столбец того же типа и единицы')
   }
   const changes: Change[] = []
   async function add(collectionId: string, name: string, type: Field['type'], unit?: string | null) {
@@ -100,16 +113,21 @@ export async function trackValue(ctx: CommandContext, cmd: Track) {
   async function partsForTracking(config: NonNullable<Track['parts']>): Promise<Parts> {
     const { names, rateFieldId, divisor, scale } = config
     if (rateFieldId && (!divisor || divisor.startsWith('-') || !/[1-9]/.test(divisor))) {
-      invalid('Для оценки укажите положительный divisor.')
+      invalid('Для оценки укажите положительный divisor.', 'commands[].parts.divisor, нужен положительный делитель')
     }
-    if (!rateFieldId && (divisor !== undefined || scale !== undefined)) invalid('Для оценки укажите rateFieldId.')
-    if (!old?.parts && field.computed) invalid('Столбец уже вычисляется без указанной разбивки.')
+    if (!rateFieldId && (divisor !== undefined || scale !== undefined)) {
+      invalid('Для оценки укажите rateFieldId.', 'commands[].parts.rateFieldId, нужен столбец коэффициента')
+    }
+    if (!old?.parts && field.computed) {
+      invalid('Столбец уже вычисляется без указанной разбивки.', 'commands[].parts, столбец уже вычисляется без разбивки')
+    }
     const parts = old?.parts
     let fieldIds = parts?.fieldIds
     if (fieldIds) {
       const current = new Map((await listFields(tx, source.id)).map(f => [f.id, f.name]))
       if (fieldIds.length !== 2 || fieldIds.some((id, i) => current.get(id) !== names[i])) {
-        invalid('В таблице уже есть другая разбивка. Используйте её названия в исходном порядке.')
+        invalid('В таблице уже есть другая разбивка. Используйте её названия в исходном порядке.',
+          'commands[].parts.names, не совпадают с существующей разбивкой')
       }
     }
     else {
@@ -123,7 +141,8 @@ export async function trackValue(ctx: CommandContext, cmd: Track) {
       linkFieldId: link.id, baseFieldId: field.id, rateFieldId: resolve(rateFieldId), divisor, scale: scale ?? 2,
     } : undefined
     if (parts?.estimate && !isDeepStrictEqual(parts.estimate, estimate)) {
-      invalid('У существующих частей другая оценка. Проверьте столбцы, делитель и точность.')
+      invalid('У существующих частей другая оценка. Проверьте столбцы, делитель и точность.',
+        'commands[].parts, оценка не совпадает с существующей')
     }
     return { ...parts, fieldIds, ...(estimate && { estimate }) }
   }
@@ -147,7 +166,8 @@ export async function trackValue(ctx: CommandContext, cmd: Track) {
     if (!('aggregate' in current) || current.sourceCollectionId !== source.id || current.linkFieldId !== link.id
       || current.fieldId !== member || base.operation !== cmd.operation || !!current.magnitude !== !!cmd.magnitude
       || !isDeepStrictEqual(old, event) || changes.length) {
-      invalid('Столбец уже вычисляется по другим параметрам. Сверьте его описание в каталоге.')
+      invalid('Столбец уже вычисляется по другим параметрам. Сверьте его описание в каталоге.',
+        'commands[].fieldId, столбец уже вычисляется по другим параметрам')
     }
     publish(base.valueFieldId, base.atFieldId)
     return []

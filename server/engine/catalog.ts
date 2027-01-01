@@ -2,12 +2,12 @@ import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import type { EventSpec } from '../../shared/events'
 import type { ComputedField, InsideField } from '../../shared/commands'
 import { withTransaction, type Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
 import type { CatalogObject, Change, Field, Relation } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { checkQueryDependencies } from './query-dependencies'
 import { EngineError, parse } from './errors'
 import { checkEventField, checkEventRemoval, validateEventSpec } from './event-config'
@@ -40,7 +40,7 @@ export async function getSection(tx: Tx, id: string, archived = false) {
 function checkCustomSection(section: Pick<typeof sections.$inferSelect, 'id' | 'builtin'>) {
   if (section.builtin) {
     const name = { planner: 'Ежедневника', notes: 'Заметок', boards: 'Досок' }[section.builtin]
-    throw new EngineError('VALIDATION', `Структура «${name}» задана приложением.`, { sectionId: section.id })
+    throw new EngineError('VALIDATION', `Структура «${name}» задана приложением.`, { sectionId: section.id }, 'sectionId, встроенный раздел')
   }
 }
 
@@ -211,10 +211,12 @@ type CatalogPatch = {
 export function validateCollectionField(collectionId: string, field: Field, role: 'title' | 'exclusion') {
   const invalid = field.collectionId !== collectionId || field.computed
   if (role === 'title' && (invalid || field.type === 'link')) {
-    throw new EngineError('VALIDATION', 'Выберите для названия обычный столбец той же таблицы без связи с другими записями.')
+    throw new EngineError('VALIDATION', 'Выберите для названия обычный столбец той же таблицы без связи с другими записями.', {},
+      'commands[].fieldId, нужен обычный столбец для названия')
   }
   if (role === 'exclusion' && (invalid || field.type !== 'boolean')) {
-    throw new EngineError('VALIDATION', 'Для исключения из итогов выберите столбец «Да/нет» этого справочника.')
+    throw new EngineError('VALIDATION', 'Для исключения из итогов выберите столбец «Да/нет» этого справочника.', {},
+      'commands[].fieldId, нужно логическое поле')
   }
 }
 
@@ -278,7 +280,7 @@ export async function moveSection(tx: Tx, sectionId: string, beforeId: string | 
     const snapshot = before.id === sectionId ? after : { ...after, setupStep: true }
     return [{ kind: 'section', parentId: null, before, after: snapshot } satisfies Change]
   })
-  if (!moved.length) throw new EngineError('VALIDATION', 'Раздел уже находится на этом месте.')
+  if (!moved.length) throw new EngineError('VALIDATION', 'Раздел уже находится на этом месте.', {}, 'commands[].beforeId, порядок не изменился')
   const pairs = moved.map(({ after }) => sql`(${after.id}::uuid, ${after.position}::int)`)
   await tx.execute(sql`update ${sections} s set position = p.pos, version = s.version + 1
     from (values ${sql.join(pairs, sql`, `)}) p(id, pos) where s.id = p.id`)
@@ -329,7 +331,7 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
   }
 }
 
-export function describeCatalog({ pool, scope, sectionId }: { pool: Pool, scope?: ChatScope, sectionId?: string }) {
+export function describeCatalog({ pool, scope, sectionId }: { pool: Pool, scope?: ToolScope, sectionId?: string }) {
   return withTransaction(pool, async (tx, schemaVersion) =>
     readCatalog(tx, schemaVersion, await chatAccess(tx, scope), sectionId), 'read')
 }

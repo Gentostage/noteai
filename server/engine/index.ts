@@ -1,7 +1,6 @@
 import { eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
 import { messageSchema, planSchema, type Message } from '../../shared/commands'
 import type { DataChange } from '../../shared/live'
@@ -12,12 +11,13 @@ import { ruleSchema } from '../../shared/rules'
 import { widgetPlanSchema } from '../../shared/widgets'
 import { withTransaction } from '../db'
 import { messageFiles } from '../db/schema'
+import { isAgent, type ToolScope } from './agent-access'
 import { journalClientId, previousOperationResult, recordOperation } from './change-journal'
 import { executeOperation, operationResult, saveOperationEdit, type Operation, type VerifyPlan } from './change-operation'
 import { EngineError, parse } from './errors'
 import { describeChange } from './live'
 import { chatAccess, scopeViolation } from './scope'
-import { authorizeUndoTarget } from './undo'
+import { authorizeAgentUndo, authorizeUndoTarget } from './undo'
 
 export { listNotes, listRules, readNote } from './rules'
 export { findEntries, readEntry, readNotebookPage, readNotebookTree } from './entry-read'
@@ -40,7 +40,7 @@ export { readRecordParts } from './record-parts'
 export { listWidgets, listWidgetTemplates, previewWidget, readOverview } from './widget-views'
 
 export type ChangeContext = Message & {
-  pool: Pool, messageId?: string, timeZone?: string, now?: Date, scope?: ChatScope, retryGroupIds?: string[],
+  pool: Pool, messageId?: string, timeZone?: string, now?: Date, scope?: ToolScope, retryGroupIds?: string[],
   onCommit?: (change: DataChange) => void,
 }
 
@@ -54,6 +54,12 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
   let notice: DataChange | undefined
   const result = await withTransaction(pool, async (tx, currentVersion) => {
     const access = await chatAccess(tx, scope)
+    const agent = isAgent(scope) ? scope.key : undefined
+    if (agent) {
+      if (agent.access !== 'write' || messageId || 'ruleSuggestionId' in operation || 'rule' in operation
+        || ('editId' in operation && operation.editId) || ('entries' in operation && operation.photoNames)) scopeViolation()
+      if ('undo' in operation) await authorizeAgentUndo(tx, operation.undo, agent.id)
+    }
     if (messageId) await access?.message(messageId)
     if (access && messageId && ('undo' in operation || ('commands' in operation && !operation.verify))) {
       const [photo] = await tx.select({ id: messageFiles.fileId }).from(messageFiles)
@@ -68,10 +74,21 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       return edited.result
     }
     if (access && 'undo' in operation) await authorizeUndoTarget(tx, operation.undo, access)
-    const clientId = journalClientId(operation, { requestId, messageId, access })
-    const request = { clientId, source, messageId }
+    const clientId = journalClientId(operation, { requestId, messageId, access, agent })
+    const request = { clientId, source, messageId, agent }
     const previous = await previousOperationResult(tx, operation, request, access)
     if (previous) return previous
+    if (isAgent(scope) && scope.quotaError) throw scope.quotaError
+    if (agent && 'chart' in operation && operation.chart.chartId && !operation.chart.expectedVersion) {
+      throw new EngineError('VALIDATION', 'Укажите expectedVersion графика из listCharts.', {}, 'expectedVersion, обязательный параметр')
+    }
+    if (agent && 'commands' in operation) {
+      for (const command of operation.commands) {
+        if ('recordId' in command && !command.recordId.startsWith('$') && !command.expectedVersion) {
+          throw new EngineError('VALIDATION', 'Укажите expectedVersion записи из runQuery.', {}, 'commands[].expectedVersion, обязательный параметр')
+        }
+      }
+    }
     if (expectedSchemaVersion !== undefined && expectedSchemaVersion !== currentVersion) {
       throw new EngineError('CONFLICT', 'Схема изменилась. Перечитайте каталог перед применением плана.', {
         expected: expectedSchemaVersion, actual: currentVersion,
@@ -86,7 +103,7 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
       affectsChat: 'undo' in operation && 'messageId' in operation.undo, byMessage: !!messageId,
     })
     return { ...receipt, refs: executed.refs, ...operationResult(changes, operation) }
-  })
+  }, 'write', scope)
   // Только после COMMIT. При повторе запроса квитанция не порождает новое событие.
   if (notice) context.onCommit?.(notice)
   return result
@@ -141,13 +158,13 @@ export async function changeRule(input: unknown, context: ChangeContext) {
   return apply(context, { rule: parse(ruleSchema, input) })
 }
 
-export async function changeNote(input: unknown, context: ChangeContext & { editId?: string }) {
+export async function changeNote(input: unknown, context: ChangeContext & { editId?: string, append?: boolean }) {
   const note = parse(noteWriteSchema, input)
   const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
   if (editId && (context.scope || context.messageId || 'remove' in note)) {
     throw new EngineError('VALIDATION', 'Сессия редактирования доступна для ручного создания и обновления записи в памяти.')
   }
-  const result = await apply(context, { note, editId })
+  const result = await apply(context, { note, editId, append: context.append })
   return { groupId: result.groupId, id: result.note!.id, version: result.note!.version }
 }
 

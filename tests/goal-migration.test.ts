@@ -10,6 +10,7 @@ import { changeGroups, collections, fields, goals, goalTargets, journal, section
 import { createTable } from '../server/engine/ddl'
 import { column, table } from '../server/engine/names'
 import { addInputBefore0025, fieldsBefore0025 } from './legacy-fields'
+import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
 
 const config = { migrationsFolder: './drizzle' }
@@ -62,7 +63,7 @@ it('сохраняет запись и журнал 0015, после обнов�
       await createTable(tx, collectionId)
       await addInputBefore0025(tx, { id: fieldId, collectionId, name: 'Величина', type: 'decimal', aggregates: ['sum'] })
       await tx.execute(sql`insert into ${table(collectionId)} (id, version, ${column(fieldId)}) values (${recordId}, 2, ${value})`)
-      await tx.insert(changeGroups).values({
+      await tx.insert(groupsBefore0031).values({
         id: groupId, clientId: 'legacy-record-update', source: 'Тест миграции', schemaVersion: 0, refs: {},
       })
       await tx.insert(journal).values({
@@ -79,7 +80,7 @@ it('сохраняет запись и журнал 0015, после обнов�
       records: (await database.execute(sql`
         select id, version, deleted, created_at, updated_at, ${column(fieldId)}::text as value from ${table(collectionId)}
       `)).rows,
-      groups: await database.select().from(changeGroups).where(eq(changeGroups.id, groupId)),
+      groups: await database.select().from(groupsBefore0031).where(eq(groupsBefore0031.id, groupId)),
       changes: await database.select().from(journal).where(eq(journal.groupId, groupId)),
     })
     const original = await readPreviousData()

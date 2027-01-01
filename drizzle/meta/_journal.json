@@ -218,6 +218,13 @@
       "when": 1798808357225,
       "tag": "0030_board_depth",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798819346540,
+      "tag": "0031_agent_calls",
+      "breakpoints": true
     }
   ]
 }

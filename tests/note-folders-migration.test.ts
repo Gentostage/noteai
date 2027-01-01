@@ -4,8 +4,9 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { PgDialect, type PgSession } from 'drizzle-orm/pg-core'
 import { expect, it } from 'vitest'
 import { db } from '../server/db'
-import { changeGroups, entries, journal, sections } from '../server/db/schema'
+import { entries, journal, sections } from '../server/db/schema'
 import { changeEntries, readEntry, readNotebookTree, undoGroup } from '../server/engine'
+import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase } from './temp-db'
 
 async function oldDatabase() {
@@ -36,7 +37,7 @@ async function oldDatabase() {
     }
     type Row = Awaited<ReturnType<typeof add>>
     async function group(...edits: [Row, Partial<Row> | null][]) {
-      const [change] = await database.insert(changeGroups).values({
+      const [change] = await database.insert(groupsBefore0031).values({
         clientId: randomUUID(), source: 'Старая группа', schemaVersion: 0, refs: {},
       }).returning()
       for (const [pos, [after, original]] of edits.entries()) {

@@ -99,7 +99,8 @@ async function assignments(
     const field = byId.get(id)
     if (!field) throw new EngineError('NOT_FOUND', 'Столбец отсутствует в таблице или перенесён в архив.', { fieldId: key })
     if (field.computed) {
-      throw new EngineError('VALIDATION', `Столбец «${field.name}» вычисляется автоматически. Измените связанные записи.`, { fieldId: field.id })
+      throw new EngineError('VALIDATION', `Столбец «${field.name}» вычисляется автоматически. Измените связанные записи.`,
+        { fieldId: field.id }, 'commands[].values, вычисляемый столбец')
     }
     byId.delete(field.id)
     let input = raw

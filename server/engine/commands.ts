@@ -103,13 +103,13 @@ async function writeWithExclusion(ctx: CommandContext, cmd: Commands['createReco
     }
     if (flag) {
       if (Object.keys(values).some(key => resolve(key) === flag)) {
-        throw new EngineError('VALIDATION', 'Укажите признак исключения только один раз.')
+        throw new EngineError('VALIDATION', 'Укажите признак исключения только один раз.', {}, 'commands[].excludeFromTotals, уже задан в values')
       }
       values[flag] = cmd.excludeFromTotals
     }
   }
   if (cmd.op === 'updateRecord' && !Object.keys(values).length) {
-    throw new EngineError('VALIDATION', 'Укажите хотя бы одно изменение записи.')
+    throw new EngineError('VALIDATION', 'Укажите хотя бы одно изменение записи.', {}, 'commands[].values, нет изменений')
   }
   const record = await writeRecord(tx, { collectionId, ...target, values }, resolve, access)
   if (!setup.length) return record
@@ -139,7 +139,8 @@ const registry: Registry = {
     if (access?.sectionId === null && ref && sectionId && createdSectionRefs?.has(ref)) {
       const count = createdSectionRefs.get(ref)!
       if (count >= setupRuleLimit || Array.from(text).length > setupRuleTextLimit) {
-        throw new EngineError('VALIDATION', `При настройке нового раздела можно сохранить до ${setupRuleLimit} правил по ${setupRuleTextLimit} знаков.`)
+        throw new EngineError('VALIDATION', `При настройке нового раздела можно сохранить до ${setupRuleLimit} правил по ${setupRuleTextLimit} знаков.`,
+          {}, count >= setupRuleLimit ? 'commands[], слишком много правил' : 'commands[].text, слишком длинное правило')
       }
       const change = await createRule(tx, input, access.publishedIn(sectionId))
       createdSectionRefs.set(ref, count + 1)
@@ -200,9 +201,11 @@ const registry: Registry = {
   async setRollupScope({ tx, resolve, access }, cmd) {
     const field = await getField(tx, resolve(cmd.fieldId))
     if (field.computed && 'baseline' in field.computed && field.computed.baseline) {
-      throw new EngineError('VALIDATION', 'У свода после отметки граница всегда по текущий момент.')
+      throw new EngineError('VALIDATION', 'У свода после отметки граница всегда по текущий момент.', {}, 'commands[].fieldId, свод после отметки')
     }
-    if (!field.computed || 'op' in field.computed) throw new EngineError('VALIDATION', 'Выберите свод по связанным записям.')
+    if (!field.computed || 'op' in field.computed) {
+      throw new EngineError('VALIDATION', 'Выберите свод по связанным записям.', {}, 'commands[].fieldId, нужен свод')
+    }
     const collection = await getCollection(tx, field.collectionId)
     const computed = { ...field.computed, timeline: cmd.timeline, movements: cmd.movements ?? field.computed.movements }
     await validateComputedField(tx, field.collectionId, computed, access?.publishedIn(collection.sectionId))
@@ -215,7 +218,8 @@ const registry: Registry = {
     const { type, name, unit } = cmd
     const collection = await getCollection(tx, resolve(cmd.collectionId))
     if ((type === 'link') !== (cmd.targetCollectionId !== undefined)) {
-      throw new EngineError('VALIDATION', 'Только для поля-ссылки нужно задать targetCollectionId.')
+      throw new EngineError('VALIDATION', 'Только для поля-ссылки нужно задать targetCollectionId.', {},
+        type === 'link' ? 'commands[].targetCollectionId, обязательный параметр' : 'commands[].targetCollectionId, только для ссылки')
     }
     const target = cmd.targetCollectionId && await getCollection(tx, resolve(cmd.targetCollectionId))
     if (target) access?.publishedIn(collection.sectionId).section(target.sectionId, 'targetCollectionId')
@@ -254,7 +258,9 @@ const registry: Registry = {
     if (field.inside) await access?.inside(field, field.inside)
     await access?.inside(field, inside)
     checkVersion(field, cmd.expectedVersion ?? 1)
-    if (field.type !== 'link') throw new EngineError('VALIDATION', 'Выберите столбец-ссылку на запись.')
+    if (field.type !== 'link') {
+      throw new EngineError('VALIDATION', 'Выберите столбец-ссылку на запись.', {}, 'commands[].fieldId, нужна ссылка')
+    }
     if (isDeepStrictEqual(field.inside, inside)) return []
     return changeCatalog(tx, 'field', field.id, { inside })
   },
@@ -263,7 +269,9 @@ const registry: Registry = {
 
   async addOption({ tx, resolve }, cmd) {
     const field = await getField(tx, resolve(cmd.fieldId))
-    if (field.type !== 'choice') throw new EngineError('VALIDATION', 'Варианты доступны только для поля выбора.')
+    if (field.type !== 'choice') {
+      throw new EngineError('VALIDATION', 'Варианты доступны только для поля выбора.', {}, 'commands[].fieldId, нужно поле выбора')
+    }
     const [option] = await tx.insert(options).values({ fieldId: field.id, name: cmd.name }).returning()
     return { kind: 'option', parentId: null, before: null, after: option! }
   },

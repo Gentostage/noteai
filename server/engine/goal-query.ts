@@ -1,12 +1,12 @@
 import { and, inArray, sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import type { Plan } from '../../shared/commands'
 import type { GoalRange } from '../../shared/goal-period'
 import type { GoalDetail, GoalPoint, GoalView } from '../../shared/goals'
 import { withTransaction, type Tx } from '../db'
 import { collections, type Change, type GoalSnapshot } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { EngineError, parse } from './errors'
 import { excludeMarkers, previewColumns, previewLabels, type PreviewRow } from './event-preview'
 import { goalPeriods, lastInstant } from './goal-period'
@@ -22,7 +22,7 @@ import { baseAlias, QuerySource } from './query/source'
 import { compileTableFilter } from './query/table-filter'
 import { chatAccess } from './scope'
 
-type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
+type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ToolScope }
 type Tables = Map<string, EventTable>
 
 // Для значений, детализации и итогов периода действуют одинаковые исключения.
@@ -127,7 +127,7 @@ export async function pageGoals(tx: Tx, sectionIds: string[], calendar: QueryCal
 
 // Сравниваем итог, а не только новую строку. Так учитывается и удаление,
 // и уход из отбора, и изменение значения по ссылке на другую таблицу.
-export async function planGoalFeedback(tx: Tx, commands: Plan, timeZone: string, now: Date, scope?: ChatScope) {
+export async function planGoalFeedback(tx: Tx, commands: Plan, timeZone: string, now: Date, scope?: ToolScope) {
   const sourceIds = commands.flatMap(c => 'collectionId' in c && c.collectionId && !c.collectionId.startsWith('$')
     && ['createRecord', 'updateRecord', 'deleteRecord', 'asTransfer', 'fulfill', 'allocate'].includes(c.op) ? [c.collectionId] : [])
   const settings = commands.some(c => c.op === 'createGoal' || c.op === 'setGoalTarget')

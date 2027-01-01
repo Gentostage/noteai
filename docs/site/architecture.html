@@ -41,7 +41,7 @@
       <div class="layer-wire">HTTP и SSE</div>
       <div class="layer-row">
         <button type="button" disabled class="layer-node" data-layer="http" aria-pressed="false" aria-controls="layer-details">
-          <code data-file="server/http">server/http</code>Маршруты, сессия, поток событий
+          <code data-file="server/http">server/http</code>Сессия сайта, ключ MCP, поток событий
         </button>
       </div>
       <div class="layer-wire">сообщения чата</div>
@@ -90,10 +90,11 @@
       </div>
       <div data-layer-panel="http" hidden>
         <h2>Граница системы</h2>
-        <p>Сессия определяет базу, с которой работает запрос. Ручные правки из API идут прямо в ядро.</p>
+        <p>У приложения и внешних агентов разные входы. Приложение обращается к API по сессии. Агент отправляет команду на <code>POST /mcp</code> с ключом, который определяет аккаунт и доступ.</p>
         <dl>
           <div><dt><code data-file="server/http/accounts.ts">accounts.ts</code></dt><dd>проверка сессии и выбор аккаунта</dd></div>
           <div><dt><code data-file="server/http/api.ts">api.ts</code></dt><dd>маршруты к данным аккаунта</dd></div>
+          <div><dt><code data-file="server/http/mcp.ts">mcp.ts</code></dt><dd>проверка ключа и запись обращения</dd></div>
           <div><dt><code data-file="server/http/events.ts">events.ts</code></dt><dd>поток SSE</dd></div>
           <div><dt><code data-file="server/http/page-policy.ts">page-policy.ts</code></dt><dd>политика CSP</dd></div>
         </dl>
@@ -119,10 +120,11 @@
       </div>
       <div data-layer-panel="engine">
         <h2>Ядро без ИИ и HTTP</h2>
-        <p>Одни и те же команды выполняют записи из чата и ручные правки. Для чата ядро дополнительно проверяет доступ к его области.</p>
+        <p>Чат, интерфейс и внешние агенты используют одни и те же команды ядра. Для чата действует его область, для агента — права ключа. Через MCP нельзя передать SQL или вызвать модель NoteAI.</p>
         <dl>
           <div><dt><code data-file="server/engine/index.ts">index.ts</code></dt><dd>выполнение плана в транзакции</dd></div>
           <div><dt><code data-file="server/engine/scope.ts">scope.ts</code></dt><dd>права чата, ChatAccess</dd></div>
+          <div><dt><code data-file="server/engine/agent-access.ts">agent-access.ts</code></dt><dd>проверка прав агента</dd></div>
           <div><dt><code data-file="server/engine/change-journal.ts">change-journal.ts</code></dt><dd>повторы и журнал</dd></div>
           <div><dt><code data-file="server/engine/query">query/</code></dt><dd>сборка запросов</dd></div>
           <div><dt><code data-file="server/engine/undo.ts">undo.ts</code></dt><dd>отмена группы</dd></div>
@@ -134,6 +136,7 @@
         <dl>
           <div><dt><code>app.collections, app.fields</code></dt><dd>устройство таблиц</dd></div>
           <div><dt><code>app.change_groups, app.journal</code></dt><dd>история и отмена</dd></div>
+          <div><dt><code>app.agent_calls</code></dt><dd>обращения агентов за 30 дней</dd></div>
           <div><dt><code>app.entries</code></dt><dd>заметки, дела и доски</dd></div>
           <div><dt><code data-file="server/db/schema.ts">schema.ts</code></dt><dd>схема базы</dd></div>
         </dl>
@@ -539,9 +542,9 @@
 
   <section class="architecture-section">
     <h2>Изоляция аккаунтов</h2>
-    <p>Общий реестр хранит аккаунты и сессии. По сессии сервер выбирает аккаунт, дальше запрос работает с пулом его базы.</p>
+    <p>Сервер находит аккаунт в общем реестре и выбирает пул его базы. Для проверки доступа по MCP в <code>agent_keys</code> хранятся хеш ключа и его последние четыре знака. Полный ключ показывается только при создании.</p>
     <div class="account-map">
-      <div class="registry-node"><strong>Реестр</strong>Сессия определяет аккаунт</div>
+      <div class="registry-node"><strong>Реестр</strong>Сессия или ключ MCP</div>
       <div class="account-arrow" aria-hidden="true"></div>
       <div class="account-lanes">
         <div class="account-lane"><strong>Аня</strong><span>База</span><span>Роль PostgreSQL</span><span>Папка файлов</span><span>Очередь чата</span></div>

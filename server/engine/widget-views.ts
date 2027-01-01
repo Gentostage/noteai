@@ -1,10 +1,10 @@
 import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import { configureWidgetSchema, type Overview, type WidgetMeta } from '../../shared/widgets'
 import { withTransaction, type Tx } from '../db'
 import { sections, widgetTemplates, widgets, type Widget } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { checkVersion, getSection } from './catalog'
 import { pageGoals } from './goal-query'
 import { EngineError, parse } from './errors'
@@ -15,7 +15,7 @@ import { preloadWidgetPage, resolveWidgetData } from './widget-data'
 import { configureWidget } from './widget-settings'
 import { suggestWidgets } from './widget-suggestions'
 
-type Context = { pool: Pool, scope?: ChatScope, timeZone?: string, now?: Date }
+type Context = { pool: Pool, scope?: ToolScope, timeZone?: string, now?: Date }
 type Section = Context & { sectionId: string }
 type WidgetCalendar = ReturnType<typeof queryCalendar>
 

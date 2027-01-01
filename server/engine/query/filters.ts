@@ -63,13 +63,13 @@ function relativeRange(range: DateRange, now: string, timeZone: string) {
   }
 }
 
-function comparisonOperand(type: FieldType, input: unknown) {
+function comparisonOperand(type: FieldType, input: unknown, list = false) {
   const { schema, sqlType } = fieldTypes[type]
-  return sql`${parse(schema, input)}::${sqlType}`
+  return sql`${parse(schema, input, list ? 'filters[].value[]' : 'filters[].value')}::${sqlType}`
 }
 
-function moneyOperand(input: unknown) {
-  const { amount, currency } = parse(moneySchema, input)
+function moneyOperand(input: unknown, list = false) {
+  const { amount, currency } = parse(moneySchema, input, list ? 'filters[].value[]' : 'filters[].value')
   return sql`(${amount}::numeric, ${currency}::text)`
 }
 
@@ -96,7 +96,7 @@ export function compileFilter(field: SourceField, filter: Filter, now: string, t
       return sql`${value} IS NOT NULL`
     case 'contains': {
       if (type !== 'text') {
-        throw new EngineError('VALIDATION', 'Поиск подстроки доступен для текстового поля', { fieldId: id })
+        throw new EngineError('VALIDATION', 'Поиск подстроки доступен для текстового поля', { fieldId: id }, 'filters[].field, нужен текст')
       }
       return containsText(value, filter.value)
     }
@@ -105,15 +105,15 @@ export function compileFilter(field: SourceField, filter: Filter, now: string, t
         return sql`FALSE`
       }
       if (type === 'money') {
-        const operands = filter.value.map(moneyOperand)
+        const operands = filter.value.map(operand => moneyOperand(operand, true))
         return sql`(${value}, ${currency}) IN (${sql.join(operands, sql`, `)})`
       }
-      const operands = filter.value.map(operand => comparisonOperand(type, operand))
+      const operands = filter.value.map(operand => comparisonOperand(type, operand, true))
       return sql`${value} IN (${sql.join(operands, sql`, `)})`
     }
     case 'inDateRange': {
       if (!isCalendarField(type)) {
-        throw new EngineError('VALIDATION', 'Период применим только к дате или времени', { fieldId: id })
+        throw new EngineError('VALIDATION', 'Период применим только к дате или времени', { fieldId: id }, 'filters[].field, нужна дата или время')
       }
       // «Всё время» сохраняет выбранную ось карточки, включая связь. Строки без даты входят в итог.
       const range = relativeRange(filter.value, now, timeZone)
@@ -137,11 +137,11 @@ export function compileFilter(field: SourceField, filter: Filter, now: string, t
         if (equality) {
           return sql`(${value}, ${currency}) ${operator} ${moneyOperand(filter.value)}`
         }
-        const operand = parse(moneySchema, filter.value)
+        const operand = parse(moneySchema, filter.value, 'filters[].value')
         return sql`${currency} = ${operand.currency}::text AND ${value} ${operator} ${operand.amount}::numeric`
       }
       if (!equality && (type === 'boolean' || type === 'choice' || type === 'link')) {
-        throw new EngineError('VALIDATION', 'Поле поддерживает только сравнение на равенство', { fieldId: id })
+        throw new EngineError('VALIDATION', 'Поле поддерживает только сравнение на равенство', { fieldId: id }, 'filters[].op, только сравнение на равенство')
       }
       return sql`${value} ${operator} ${comparisonOperand(type, filter.value)}`
     }
@@ -158,7 +158,7 @@ export function groupField(
   }
   const { metadata: { id, type }, value } = field
   if (!isCalendarField(type)) {
-    throw new EngineError('VALIDATION', 'Группировка по периоду применима только к дате или времени', { fieldId: id })
+    throw new EngineError('VALIDATION', 'Группировка по периоду применима только к дате или времени', { fieldId: id }, 'groupBy[].period, нужна дата или время')
   }
   const calendarTime = type === 'datetime' ? sql`${value} AT TIME ZONE ${timeZone}` : sql`${value}::timestamp`
   return {

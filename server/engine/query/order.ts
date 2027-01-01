@@ -24,10 +24,10 @@ export function compileOrder(query: Query, projections: Projection[], dimensions
     }
     const projection = byKey.get(key)
     if (!projection) {
-      throw new EngineError('VALIDATION', 'Для сортировки нужен ключ поля результата', { key })
+      throw new EngineError('VALIDATION', 'Для сортировки нужен ключ поля результата', { key }, 'orderBy[].key, нет в результате')
     }
     if (projection.computed) {
-      throw new EngineError('VALIDATION', 'Сортировка по вычисляемому столбцу не поддерживается.', { key })
+      throw new EngineError('VALIDATION', 'Сортировка по вычисляемому столбцу не поддерживается.', { key }, 'orderBy[].key, вычисляемый столбец')
     }
     return sortValues(projection).map(value => sql`${value} ${order} NULLS LAST`)
   })

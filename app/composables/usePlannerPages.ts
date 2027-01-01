@@ -16,6 +16,7 @@ type Page = {
   entry?: { key: string, back: string, target: EntryTarget, versions?: 'list' | number }
   memory?: MemoryPage
   users?: boolean
+  agents?: boolean
 }
 type Overlay = 'sidebar' | 'chat' | 'archive' | `widget:${string}` | `record:${string}`
 type Address = Page & { tab: string, plannerTab: string, day: string, overlay?: Overlay }
@@ -49,6 +50,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   const memory = computed(() => page.value.memory)
   const entry = computed(() => page.value.entry)
   const users = computed(() => page.value.users === true)
+  const agents = computed(() => page.value.agents === true)
   const leaveGuard = shallowRef<() => boolean>()
   provide(beforeLeavingEntry, leaveGuard)
   const recordGuard = shallowRef<() => boolean>()
@@ -135,7 +137,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
     if (next.entry && child?.parentId && next.entry.target.id === child.parentId) {
       next.entry.target.focusChildId = child.id
     }
-    page.value = { sectionId: next.sectionId, help: next.help, entry: next.entry, board: next.board, memory: next.memory, users: next.users }
+    page.value = { sectionId: next.sectionId, help: next.help, entry: next.entry, board: next.board, memory: next.memory, users: next.users, agents: next.agents }
     overlay.value = next.overlay
     tab.value = next.tab
     plannerTab.value = next.plannerTab
@@ -148,7 +150,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   })
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
-  return { sectionId, help, memory, entry, board, users, overlay, go, moveCard, showOverlay, showVersions, closeVersions, identify, registerNotebook,
+  return { sectionId, help, memory, entry, board, users, agents, overlay, go, moveCard, showOverlay, showVersions, closeVersions, identify, registerNotebook,
     back: () => window.history.back() }
 }
 

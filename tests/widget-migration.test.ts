@@ -10,6 +10,7 @@ import { column, table } from '../server/engine/names'
 import type { ChartMeta } from '../shared/model'
 import { querySchema } from '../shared/query'
 import { addInputBefore0025 } from './legacy-fields'
+import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase } from './temp-db'
 
 it('переносит графики из 0008 и отменяет их старые правки по исходному журналу', async () => {
@@ -49,7 +50,7 @@ it('переносит графики из 0008 и отменяет их ста�
         overriding system value values ($1, $2, $3, $4, $5, $6, $7, $8)
       `, [chart.id, chart.sectionId, chart.title, chart.type, chart.query, chart.version, chart.position, chart.archived])
     }
-    const [legacyGroup] = await db(pool).insert(changeGroups).values({
+    const [legacyGroup] = await db(pool).insert(groupsBefore0031).values({
       clientId: 'old-chart-edit', source: 'Только длинные пробежки', schemaVersion: 0, refs: { chart: after.id },
     }).returning()
     await db(pool).insert(journal).values({ groupId: legacyGroup!.id, position: 0, kind: 'chart', before, after })

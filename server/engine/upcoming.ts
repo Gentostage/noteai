@@ -1,8 +1,8 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
-import type { ChatScope } from '../../shared/chat'
 import { upcomingSchema, type UpcomingItem, type UpcomingResult } from '../../shared/upcoming'
 import { withTransaction, type Tx } from '../db'
+import type { ToolScope } from './agent-access'
 import { excludeMarkers, previewColumns, previewLabels, type PreviewRow } from './event-preview'
 import { getSection } from './catalog'
 import { parse } from './errors'
@@ -69,7 +69,7 @@ function eventRows(collection: Collection, catalog: Map<string, Collection>, cal
 
 export async function upcoming(input: unknown, {
   pool, timeZone, now = new Date(), scope,
-}: { pool: Pool, timeZone: string, now?: Date, scope?: ChatScope }): Promise<UpcomingResult> {
+}: { pool: Pool, timeZone: string, now?: Date, scope?: ToolScope }): Promise<UpcomingResult> {
   const { sectionId, limit, includeCompleted } = parse(upcomingSchema, input)
   const calendar = queryCalendar(timeZone, now)
   return withTransaction(pool, async (tx) => {

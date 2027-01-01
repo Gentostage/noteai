@@ -27,7 +27,7 @@ export async function reposition(tx: Tx, section: string, area: EntryArea, row: 
   )).orderBy(entries.position, entries.id)
   const others = rows.filter(r => r.id !== row.id)
   let index = others.findIndex(r => r.id === neighbor)
-  if (index < 0) invalidEntry('Укажите соседнюю запись у выбранного родителя.')
+  if (index < 0) invalidEntry('Укажите соседнюю запись у выбранного родителя.', 'beforeId', 'другой родитель')
   if ('afterId' in anchor) index++
   // Берём существующие позиции, не меняя относительный порядок остальных записей.
   const places = [...others.map(r => r.position), row.position].sort((a, b) => a - b)

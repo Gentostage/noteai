@@ -19,6 +19,7 @@ const emit = defineEmits<{
   back: []
   journal: [opener: HTMLElement]
   opened: [entry: { key: string, id?: string }]
+  agents: []
   users: []
   accountRefresh: []
   accountUpdated: [account: AccountInfo]
@@ -361,7 +362,7 @@ async function undoEdit() {
           </section>
           <AccountSettings
             v-if="profile" :info="account" :error="accountError" :loading="accountLoading"
-            @users="emit('users')" @refresh="emit('accountRefresh')" @updated="emit('accountUpdated', $event)"
+            @agents="emit('agents')" @users="emit('users')" @refresh="emit('accountRefresh')" @updated="emit('accountUpdated', $event)"
           />
         </div>
       </div>

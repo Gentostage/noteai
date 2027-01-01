@@ -30,7 +30,8 @@ export async function setupNewEvents(context: CommandContext, changes: Change[],
     const to = actions?.meta.event?.transfer?.toFieldId
     if (to && changes.some(c => c.kind === 'record' && c.parentId === actions.meta.id && 'values' in c.after && c.after.values[to])) {
       throw new EngineError('VALIDATION',
-        'Сохраните прежний direction срока. У получателя перемещение положительно, у отправителя отрицательно. Меняйте направление всех сроков отдельным планом.')
+        'Сохраните прежний direction срока. У получателя перемещение положительно, у отправителя отрицательно. Меняйте направление всех сроков отдельным планом.',
+        {}, 'commands[].event.obligation.direction, измените направление отдельным планом')
     }
   }
   const used = new Set([...catalog.values()].flatMap(({ meta }) => meta.event?.obligation?.linkFieldId ?? []))

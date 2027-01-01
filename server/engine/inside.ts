@@ -8,7 +8,8 @@ export function validateInside(field: Field, inside: InsideField, source: Collec
   siblings: ReadonlyMap<string, Field>) {
   if (field.type !== 'link' || field.computed || field.archived || !target || target.archived
     || target.id === source.id || target.sectionId !== source.sectionId) {
-    throw new EngineError('VALIDATION', 'Для строк внутри записи нужна действующая ссылка на другую таблицу того же раздела.')
+    throw new EngineError('VALIDATION', 'Для строк внутри записи нужна действующая ссылка на другую таблицу того же раздела.', {},
+      'commands[].fieldId, нужна ссылка внутри раздела')
   }
   const configured = [...siblings.values()].find(sibling => !sibling.archived && sibling.id !== field.id && sibling.inside)
   if (configured) {
@@ -17,13 +18,15 @@ export function validateInside(field: Field, inside: InsideField, source: Collec
   if (inside.groupFieldId) {
     const group = siblings.get(inside.groupFieldId)
     if (!group || group.archived || group.id === field.id || group.computed || (group.type !== 'link' && group.type !== 'choice')) {
-      throw new EngineError('VALIDATION', 'Для группы выберите другой действующий столбец-ссылку или столбец с вариантами в таблице строк.')
+      throw new EngineError('VALIDATION', 'Для группы выберите другой действующий столбец-ссылку или столбец с вариантами в таблице строк.', {},
+        'commands[].inside.groupFieldId, нужна другая ссылка или поле выбора')
     }
   }
   if (inside.orderFieldId) {
     const order = siblings.get(inside.orderFieldId)
     if (!order || order.archived || order.type !== 'integer' || order.computed) {
-      throw new EngineError('VALIDATION', 'Для порядка выберите действующий вводимый столбец с целым числом в таблице строк.')
+      throw new EngineError('VALIDATION', 'Для порядка выберите действующий вводимый столбец с целым числом в таблице строк.', {},
+        'commands[].inside.orderFieldId, нужен вводимый целочисленный столбец')
     }
   }
 }

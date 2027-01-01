@@ -73,3 +73,4 @@
 ## Аккаунт
 
 - [Вход и профиль](help/account.md)
+- [Агенты](help/agents.md)

@@ -1,5 +1,4 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm'
-import type { ChatScope } from '../../shared/chat'
 import type { EntryArea } from '../../shared/planner'
 import type { Command, ComputedField, InsideField } from '../../shared/commands'
 import { formulaFields } from '../../shared/formula'
@@ -8,6 +7,7 @@ import { widgetInputs, type WidgetMeta } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { chats, collections, entries, fields, goals, messages, options, relations, rules, sections, widgets, widgetTemplates } from '../db/schema'
 import type { Change } from '../db/schema'
+import { checkAgentScope, isAgent, type ToolScope } from './agent-access'
 import type { CatalogKind } from './catalog'
 import { EngineError } from './errors'
 import { RejectedId } from './rejected-id'
@@ -28,8 +28,9 @@ export function isScopeViolation(error: unknown) {
   return error instanceof EngineError && error.code === 'SCOPE_VIOLATION'
 }
 
-export async function chatAccess(tx: Tx, scope?: ChatScope) {
-  if (!scope) return undefined
+export async function chatAccess(tx: Tx, scope?: ToolScope) {
+  checkAgentScope(scope)
+  if (!scope || isAgent(scope)) return undefined
   const [chat] = await tx.select({ id: chats.id, sectionId: chats.sectionId }).from(chats)
     .where(and(eq(chats.id, scope.chatId), eq(chats.archived, false))).for('share')
   if (!chat || chat.sectionId !== scope.sectionId) scopeViolation()

@@ -5,9 +5,10 @@ import { PgDialect, type PgSession } from 'drizzle-orm/pg-core'
 import { beforeEach, expect, it } from 'vitest'
 import type { DataChange } from '../shared/live'
 import { db } from '../server/db'
-import { changeGroups, chats, entries, journal, sections } from '../server/db/schema'
+import { chats, entries, journal, sections } from '../server/db/schema'
 import { applyPlan, changeEntries, describeCatalog, readEntry, readReminders, respondToReminders, undoGroup } from '../server/engine'
 import { useTestDatabase } from './database'
+import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase } from './temp-db'
 
 const pool = useTestDatabase()
@@ -310,7 +311,7 @@ it('миграция с 0021 не поднимает старые сигналы
     } = getTableColumns(entries)
     const [old] = await database.select(legacy).from(entries).where(eq(entries.title, 'Ранее 2'))
     const [planner] = await database.select().from(sections).where(eq(sections.builtin, 'planner'))
-    const [edit] = await database.insert(changeGroups).values({
+    const [edit] = await database.insert(groupsBefore0031).values({
       clientId: randomUUID(), source: 'Прежняя правка', schemaVersion: 0, refs: {},
     }).returning()
     await temp.pool.query(`insert into app.journal (group_id, position, kind, parent_id, before, after)

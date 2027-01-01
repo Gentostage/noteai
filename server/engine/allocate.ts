@@ -19,8 +19,8 @@ type Share = {
   compatible: boolean, future: boolean, positive: boolean, quantity: string, allocated: string, remaining: string,
 }
 
-function invalid(message: string): never {
-  throw new EngineError('VALIDATION', message)
+function invalid(message: string, reason: string): never {
+  throw new EngineError('VALIDATION', message, {}, reason)
 }
 
 function plannedDate({ date, actionDate }: Schedule, calendar: QueryCalendar) {
@@ -60,14 +60,17 @@ async function extraValues(ctx: CommandContext, fields: Map<string, Field>, inpu
     const id = ctx.resolve(key)
     await ctx.access?.field(id, 'targets.values')
     const field = fields.get(id)
-    if (!field || field.computed) invalid('Выберите вводимый столбец исполнения.')
+    if (!field || field.computed) {
+      invalid('Выберите вводимый столбец исполнения.', 'commands[].targets[].values, нужен вводимый столбец исполнения')
+    }
     const link = field.type === 'link' || field.type === 'choice'
     const value = link && typeof raw === 'string' ? ctx.resolve(raw) : raw
     await ctx.access?.value(field, value, 'targets.values')
     if (Object.hasOwn(auto, id) && (!link || auto[id] !== value)) {
-      invalid('Срок, величину, объект и источник сервер берёт из обязательства и исходной строки. Не переопределяйте их в values.')
+      invalid('Срок, величину, объект и источник сервер берёт из обязательства и исходной строки. Не переопределяйте их в values.',
+        'commands[].targets[].values, нельзя менять автоматически заполненный столбец')
     }
-    if (Object.hasOwn(values, id)) invalid('Один столбец указан дважды.')
+    if (Object.hasOwn(values, id)) invalid('Один столбец указан дважды.', 'commands[].targets[].values, столбец указан дважды')
     values[id] = value
   }
   return { ...values, ...auto }
@@ -80,16 +83,27 @@ export async function allocate(ctx: CommandContext, cmd: Allocate): Promise<Chan
   const goals = await getCollection(tx, collectionId)
   const schedules = await loadSchedules(tx, goals.sectionId)
   const schedule = schedules.find(s => s.collectionId === collectionId)
-  if (!schedule || !funded(schedule)) invalid('Выберите таблицу обязательств и настройте ссылку на источник в sourceFieldId.')
+  if (!schedule || !funded(schedule)) {
+    invalid('Выберите таблицу обязательств и настройте ссылку на источник в sourceFieldId.',
+      'commands[].collectionId, нужна таблица обязательств со ссылкой на источник')
+  }
   const { link, source, actionEvent, actionDate, actionValue, origin } = schedule
   const targets = new Map(cmd.targets.map(target => [resolve(target.recordId), target]))
-  if (targets.size !== cmd.targets.length) invalid('Укажите каждое обязательство только один раз.')
+  if (targets.size !== cmd.targets.length) {
+    invalid('Укажите каждое обязательство только один раз.', 'commands[].targets[].recordId, обязательство указано дважды')
+  }
   await access?.record(origin.value.collectionId, sourceId, 'sourceId')
   for (const id of targets.keys()) await access?.record(collectionId, id, 'targets.recordId')
   const { rows } = await tx.execute<Share>(distribution(schedule, schedules, sourceId, [...targets.keys()], queryCalendar(timeZone, now)))
   if (rows.length !== targets.size) throw new EngineError('NOT_FOUND', 'Источник или одно из обязательств недоступно. Уточните ID строк.')
-  if (rows.some(row => !row.compatible)) invalid('У источника и всех выбранных обязательств должны совпадать единицы и валюта.')
-  if (rows.some(row => !row.future)) invalid('Для распределения выберите будущие сроки. Уже выполненное запишите отдельным фактом со ссылкой на обязательство.')
+  if (rows.some(row => !row.compatible)) {
+    invalid('У источника и всех выбранных обязательств должны совпадать единицы и валюта.',
+      'commands[].targets[].recordId, единица или валюта отличается от источника')
+  }
+  if (rows.some(row => !row.future)) {
+    invalid('Для распределения выберите будущие сроки. Уже выполненное запишите отдельным фактом со ссылкой на обязательство.',
+      'commands[].targets[].recordId, нужен будущий срок')
+  }
   const label = commonLabel(schedule)
   const fields = new Map((await listFields(tx, link.collectionId)).map(f => [f.id, f]))
   const changes: Change[] = []

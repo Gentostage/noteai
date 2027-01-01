@@ -1,15 +1,17 @@
 import { eq } from 'drizzle-orm'
 import type { Tx } from '../db'
 import { catalogState, changeGroups, journal, type Change } from '../db/schema'
+import type { AgentScope } from './agent-access'
 import { operationResult, type Operation, type OperationChanges } from './change-operation'
 import { EngineError } from './errors'
 import { scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
 
-type ChangeRequest = { clientId: string, source: string, messageId?: string }
+type ChangeRequest = { clientId: string, source: string, messageId?: string, agent?: AgentScope['key'] }
 
-export function journalClientId(operation: Operation, { requestId, messageId, access }: {
-  requestId: string, messageId?: string, access?: ChatAccess,
+export function journalClientId(operation: Operation, { requestId, messageId, access, agent }: {
+  requestId: string, messageId?: string, access?: ChatAccess, agent?: AgentScope['key'],
 }) {
+  if (agent) return `agent:${agent.id}:${requestId}`
   const scopedId = access && !messageId ? `scope:${access.chatId}:${requestId}` : requestId
   if ('ruleSuggestionId' in operation) return `rule-suggestion:${operation.ruleSuggestionId}:${requestId}`
   if ('note' in operation) return `notes:${scopedId}`
@@ -17,9 +19,10 @@ export function journalClientId(operation: Operation, { requestId, messageId, ac
   return scopedId
 }
 
-export async function previousOperationResult(tx: Tx, operation: Operation, { clientId, source, messageId }: ChangeRequest, access?: ChatAccess) {
+export async function previousOperationResult(tx: Tx, operation: Operation, { clientId, source, messageId, agent }: ChangeRequest, access?: ChatAccess) {
   const [previous] = await tx.select().from(changeGroups).where(eq(changeGroups.clientId, clientId))
   if (!previous) return
+  if (previous.agentKeyId !== (agent?.id ?? null)) scopeViolation()
   if (access && previous.messageId !== (messageId ?? null)) scopeViolation()
   if (previous.source !== source || previous.messageId !== (messageId ?? null)
     || Boolean(previous.undoOf) !== ('undo' in operation)
@@ -28,7 +31,7 @@ export async function previousOperationResult(tx: Tx, operation: Operation, { cl
   }
   const entries = await tx.select().from(journal).where(eq(journal.groupId, previous.id)).orderBy(journal.position)
   if (access) await authorizePreviousChanges(tx, operation, previous, entries, access)
-  return { groupId: previous.id, schemaVersion: previous.schemaVersion, refs: previous.refs, ...operationResult(entries, operation) }
+  return { groupId: entries.length ? previous.id : '', schemaVersion: previous.schemaVersion, refs: previous.refs, ...operationResult(entries, operation) }
 }
 
 async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, undoOf }: Pick<typeof changeGroups.$inferSelect, 'refs' | 'undoOf'>,
@@ -57,7 +60,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
   }
 }
 
-export async function recordOperation(tx: Tx, { refs, batches }: OperationChanges, { clientId, source, messageId, currentVersion }: ChangeRequest & {
+export async function recordOperation(tx: Tx, { refs, batches }: OperationChanges, { clientId, source, messageId, agent, currentVersion }: ChangeRequest & {
   currentVersion: number,
 }) {
   const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'tag', 'goal'].includes(c.kind)))
@@ -68,13 +71,20 @@ export async function recordOperation(tx: Tx, { refs, batches }: OperationChange
     if (!batch.changes.length) continue
     const [group] = await tx.insert(changeGroups).values({
       clientId: groupId ? `undo:${groupId}:${batch.undoOf}` : clientId,
-      source, messageId, schemaVersion, refs, undoOf: batch.undoOf,
+      source, messageId, agentKeyId: agent?.id, agentName: agent?.name, schemaVersion, refs, undoOf: batch.undoOf,
     }).returning()
     groupId ||= group!.id
     for (let start = 0; start < batch.changes.length; start += 1000) {
       await tx.insert(journal).values(batch.changes.slice(start, start + 1000)
         .map((change, i) => ({ ...change, groupId: group!.id, position: start + i })))
     }
+  }
+  // Квитанция без строк журнала не показывается как правка. Иначе повтор
+  // пустого плана после чужих изменений мог бы изменить данные.
+  if (agent && !groupId) {
+    await tx.insert(changeGroups).values({
+      clientId, source, agentKeyId: agent.id, agentName: agent.name, schemaVersion, refs,
+    })
   }
   return { groupId, schemaVersion }
 }

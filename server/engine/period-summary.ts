@@ -2,10 +2,10 @@ import { fromDate, parseDate, toCalendarDate } from '@internationalized/date'
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import type { QueryTotals } from '../../shared/model'
 import { withTransaction, type Tx } from '../db'
 import { entries, sections } from '../db/schema'
+import type { ToolScope } from './agent-access'
 import { getSection } from './catalog'
 import { activeEntry } from './entry-read'
 import { EngineError, parse } from './errors'
@@ -45,7 +45,8 @@ const steps = { day: { days: 1 }, week: { weeks: 1 }, month: { months: 1 }, year
 export function comparison({ period, previous, on }: Input, timeZone: string, now: Date): Comparison {
   const today = localDay(timeZone, now)
   if (on && (on > today || on.startsWith('0000-') || previous)) {
-    throw new EngineError('VALIDATION', 'Укажите дату прошедшего или текущего периода без previous.')
+    throw new EngineError('VALIDATION', 'Укажите дату прошедшего или текущего периода без previous.', {},
+      previous ? 'on, несовместимо с previous' : 'on, нужна дата прошедшего или текущего периода')
   }
   const anchor = on ? parseDate(on).toDate(timeZone) : now
   const windows = goalPeriods(period, timeZone, anchor, previous ? 3 : 2)
@@ -120,7 +121,7 @@ async function completed(tx: Tx, calendar: QueryCalendar, windows: Comparison, s
 
 export async function periodSummary(input: unknown, {
   pool, timeZone = 'UTC', now = new Date(), scope,
-}: { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }) {
+}: { pool: Pool, timeZone?: string, now?: Date, scope?: ToolScope }) {
   const request = parse(periodSummarySchema, input)
   const windows = comparison(request, timeZone, now)
   return withTransaction(pool, async tx => {

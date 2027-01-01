@@ -30,15 +30,16 @@ type RowRequest = { tx: Tx, query: RowQuery, calendar: QueryCalendar, options: R
 function validateShape(query: RowQuery) {
   const grouped = query.groupBy.length > 0 || query.aggregates.length > 0 || query.ratios.length > 0
   if (grouped && query.select.length > 0) {
-    throw new EngineError('VALIDATION', 'Поля агрегированного запроса нужно перечислить в groupBy')
+    throw new EngineError('VALIDATION', 'Поля агрегированного запроса нужно перечислить в groupBy', {}, 'select, несовместим с группировкой')
   }
   const keys = new Set<string>()
-  const requested = [...query.select, ...query.groupBy, ...query.aggregates, ...query.ratios]
-  for (const { key } of requested) {
-    if (keys.has(key)) {
-      throw new EngineError('VALIDATION', 'Ключ результата должен быть уникальным', { key })
+  for (const part of ['select', 'groupBy', 'aggregates', 'ratios'] as const) {
+    for (const { key } of query[part]) {
+      if (keys.has(key)) {
+        throw new EngineError('VALIDATION', 'Ключ результата должен быть уникальным', { key }, `${part}[].key, повтор ключа`)
+      }
+      keys.add(key)
     }
-    keys.add(key)
   }
   return grouped
 }

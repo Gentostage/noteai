@@ -99,11 +99,11 @@ export class QuerySource {
     if (cached && (formula || !cached.ambiguous)) return cached
     const link = formula ? this.catalog?.field(via) ?? await getField(this.tx, via) : await this.field(from.collectionId, via)
     if (link.type !== 'link' || !link.targetCollectionId) {
-      throw new EngineError('VALIDATION', 'Переход возможен только по полю-ссылке', { fieldId: via })
+      throw new EngineError('VALIDATION', 'Переход возможен только по полю-ссылке', { fieldId: via }, 'via, нужна ссылка')
     }
     const reverse = link.collectionId !== from.collectionId
     if (reverse && (!formula || link.targetCollectionId !== from.collectionId)) {
-      throw new EngineError('VALIDATION', 'Ссылка должна соединять таблицы формулы.', { fieldId: via })
+      throw new EngineError('VALIDATION', 'Ссылка должна соединять таблицы формулы.', { fieldId: via }, 'via, нет связи между таблицами')
     }
     const collectionId = reverse ? link.collectionId : link.targetCollectionId
     if (formula && (await this.collection(collectionId)).sectionId !== (await this.collection(from.collectionId)).sectionId) {
@@ -139,7 +139,8 @@ export class QuerySource {
     const metadata = await this.field(collectionId, fieldId)
     if (metadata.computed) {
       if (purpose !== 'select') {
-        throw new EngineError('VALIDATION', 'Вычисляемый столбец доступен только в select. Фильтры, группировка и агрегаты по нему не поддерживаются.', { fieldId: metadata.id })
+        throw new EngineError('VALIDATION', 'Вычисляемый столбец доступен только в select. Фильтры, группировка и агрегаты по нему не поддерживаются.',
+          { fieldId: metadata.id }, 'fieldId, вычисляемый столбец доступен только в select')
       }
       // Пока страница не выбрана, проецируем только идентификатор владельца значения.
       return { metadata, value: sql`${alias}.id`, ambiguous }
@@ -192,7 +193,8 @@ export class QuerySource {
     if ('linkFieldId' in link) {
       const field = this.catalog?.field(link.linkFieldId) ?? await getField(this.tx, link.linkFieldId)
       if (field.type !== 'link' || field.targetCollectionId !== this.base.id) {
-        throw new EngineError('VALIDATION', 'Поле должно ссылаться на коллекцию запроса', { fieldId: field.id })
+        throw new EngineError('VALIDATION', 'Поле должно ссылаться на коллекцию запроса', { fieldId: field.id },
+          'aggregates[].linkFieldId, нужна ссылка на таблицу запроса')
       }
       return sql`(
         SELECT count(*)
@@ -204,7 +206,8 @@ export class QuerySource {
     const relation = this.catalog?.relation(link.relationId) ?? await getRelation(this.tx, link.relationId)
     const outgoing = relation.sourceCollectionId === this.base.id
     if (!outgoing && relation.targetCollectionId !== this.base.id) {
-      throw new EngineError('VALIDATION', 'Связь должна включать коллекцию запроса', { relationId: relation.id })
+      throw new EngineError('VALIDATION', 'Связь должна включать коллекцию запроса', { relationId: relation.id },
+        'aggregates[].relationId, нет связи с таблицей запроса')
     }
     const relatedId = outgoing ? relation.targetCollectionId : relation.sourceCollectionId
     const baseIdColumn = sql.identifier(outgoing ? 'source_id' : 'target_id')

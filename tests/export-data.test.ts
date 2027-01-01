@@ -9,13 +9,14 @@ import type { Pool } from 'pg'
 import { afterEach, expect, it, vi } from 'vitest'
 import { db } from '../server/db'
 import {
-  chats, credentials, entries, entryLinks, files, messageFiles, messages, modelRequests, photoPlans, rules, sessions, sidebarGroups, transcriptions,
+  changeGroups, chats, credentials, entries, entryLinks, files, messageFiles, messages, modelRequests, photoPlans, rules, sessions, sidebarGroups, transcriptions,
 } from '../server/db/schema'
 import { applyPlan, changeEntries, changeWidgets, readReminders, respondToReminders, runQuery } from '../server/engine'
 import { prepareExport } from '../server/export'
 import { Staging } from '../server/export/staging'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
+import { recordAgentCall } from '../server/mcp/calls'
 import { unpack } from './export-archive'
 import { withTemporaryDatabase } from './temp-db'
 
@@ -65,6 +66,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
   const excluded = [
     'credentials', 'sessions', 'model_requests', 'transcriptions', 'restorations', // доступ, тарификация и локальные копии
     'journal', 'change_groups', 'note_edit_requests', 'legacy_note_folders', // история, квитанции и совместимость отмены
+    'agent_calls', // служебный журнал обращений
   ]
   const { rows } = await pool.query<{ tablename: string }>("select tablename from pg_tables where schemaname = 'app'")
   expect(rows.map(r => r.tablename).sort()).toEqual([...Object.keys(included), ...excluded].sort())
@@ -292,9 +294,20 @@ it('переносит переписку, память и имена групп
       { title: 'Язык', text: 'Два варианта', enabled: false },
       { title: 'Удалённое', text: secret + '-memory', archived: true },
     ])
-    await applyPlan([{ op: 'createSection', name: 'Предметы' }], { ...context(pool), source: secret + '-journal' })
+    const { groupId } = await applyPlan([{ op: 'createSection', name: 'Предметы' }], { ...context(pool), source: secret + '-journal' })
+    const keyId = randomUUID()
+    await database.update(changeGroups).set({ agentKeyId: keyId, agentName: secret + '-agent' }).where(eq(changeGroups.id, groupId))
+    await recordAgentCall(pool, {
+      keyId, keyName: secret + '-key', tool: 'applyPlan', startedAt: new Date(),
+      durationMs: 42, responseBytes: 64, outcome: 'ok', groupId,
+    })
+    await recordAgentCall(pool, {
+      keyId, keyName: secret + '-key', tool: 'reportGap', startedAt: new Date(),
+      durationMs: 10, responseBytes: 20, outcome: 'ok', gap: { wanted: secret + '-gap', workaround: 'Открыть список' },
+    })
     const { bytes, data, json } = await capture(pool)
     expect(bytes.includes(secret)).toBe(false)
+    expect(json).not.toContain(keyId)
     expect(json).not.toMatch(/passwordHash|tokenHash|clientId|steps|requests|pricing|session|\/tmp\//i)
     expect(data.chats).toMatchObject([{ title: 'Вопросы', id: chatId }])
     expect(data.messageFiles).toEqual([{ messageId, fileId, position: 0 }])

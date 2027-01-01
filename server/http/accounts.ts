@@ -1,4 +1,5 @@
-import { defineEventHandler, getRequestHeader, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
+import { defineEventHandler, getRequestHeader, getRequestURL, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
+import { createAgentKey, listAgentKeys, updateAgentKey } from '../accounts/agent-keys'
 import { acceptInvitation, identify, revalidate, showInvitation, signIn, signOut, type Identity } from '../accounts/auth'
 import { userInstances, type ServerOptions } from '../accounts/instances'
 import type { Registry } from '../accounts/registry'
@@ -8,6 +9,7 @@ import { pushStatus, subscribe, unsubscribe } from '../push/subscriptions'
 import { failure, route } from './api'
 import { readJson } from './body'
 import { HttpError } from './errors'
+import { mcpEndpoint } from './mcp'
 
 const authRoutes = new Set(['POST /api/auth/login', 'POST /api/auth/invite', 'POST /api/auth/invite/preview'])
 
@@ -15,11 +17,13 @@ export function usersApi(registry: Registry, options: ServerOptions, instances =
   const { pool } = registry
   const settings = accountSettings(registry, instances, options)
   const resolvePeer = peerResolver(options.trustedProxy)
+  const mcp = mcpEndpoint(pool, instances)
   const sessions = new WeakMap<H3Event, { session: Identity, peer: Peer }>()
 
   const guard = defineEventHandler(async event => {
     setResponseHeader(event, 'Cache-Control', 'no-store')
     try {
+      if (getRequestURL(event).pathname === '/mcp') return await mcp(event, await resolvePeer(event))
       const path = route(event)
       if (path === 'GET /api/health' || authRoutes.has(path)) return
       const peer = await resolvePeer(event)
@@ -82,6 +86,9 @@ export function usersApi(registry: Registry, options: ServerOptions, instances =
           if (path === 'POST /api/users/invite') return await settings.reissue(input)
           return await settings.invite(input)
         }
+        case 'GET /api/agents/keys': return await listAgentKeys(pool, user.id)
+        case 'POST /api/agents/keys': return await createAgentKey(pool, session, await readJson(event, 1))
+        case 'PATCH /api/agents/keys': return await updateAgentKey(pool, session, await readJson(event, 1))
         case 'GET /api/account': return await settings.info(user)
         case 'PATCH /api/account': return await settings.change(event, peer, session, await readJson(event, 16))
         case 'DELETE /api/account': return await settings.remove(event, peer, session, await readJson(event, 8))

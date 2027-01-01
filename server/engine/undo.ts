@@ -101,6 +101,13 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
 
 export type UndoTarget = { groupId: string } | { messageId?: string }
 
+export async function authorizeAgentUndo(tx: Tx, target: UndoTarget, keyId: string) {
+  if (!('groupId' in target)) scopeViolation()
+  const [own] = await tx.select({ id: changeGroups.id }).from(changeGroups)
+    .where(and(eq(changeGroups.id, target.groupId), eq(changeGroups.agentKeyId, keyId)))
+  if (!own) throw new EngineError('SCOPE_VIOLATION', 'Агент может отменить только правку своего ключа.')
+}
+
 export async function authorizeUndoTarget(tx: Tx, target: UndoTarget, access: ChatAccess) {
   let messageId: string | null | undefined
   if ('groupId' in target) {
@@ -153,7 +160,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
   const sectionAccess = access?.sectionId ? access : undefined
   const batches: { changes: Change[], undoOf: string }[] = []
   const versions = new Map<string, number>()
-  for (const { id, position } of groups) {
+  for (const { id, position, agentKeyId } of groups) {
     const [undone] = await tx.select().from(changeGroups).where(eq(changeGroups.undoOf, id))
     if (undone) throw new EngineError('CONFLICT', 'Группа уже отменена.', { groupId: id })
     const entries = await tx.select().from(journal).where(eq(journal.groupId, id)).orderBy(desc(journal.position))
@@ -173,7 +180,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
       if (next !== undefined && next !== entry.after.version) {
         throw new EngineError('CONFLICT', 'Между шагами сообщения объект изменён отдельно.', { id: entry.after.id })
       }
-      if (entry.kind === 'section' && !entry.before && setupSections.has(entry.after.id)) {
+      if (entry.kind === 'section' && !entry.before && (agentKeyId || setupSections.has(entry.after.id))) {
         const [note] = await tx.select({ id: rules.id }).from(rules)
           .where(and(eq(rules.sectionId, entry.after.id), eq(rules.archived, false))).limit(1)
         if (note) throw new EngineError('CONFLICT', 'После создания раздела в его памяти появились записи.', { sectionId: entry.after.id })

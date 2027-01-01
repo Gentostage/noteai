@@ -55,6 +55,7 @@ const identityFiles = new Set([
   'server/push/subscriptions.ts', 'server/push/scheduler.ts', 'server/push/transport.ts',
   'app/composables/useReminders.ts', 'app/utils/reminderAddress.ts',
   'server/accounts/auth.ts', 'server/accounts/databases.ts', 'server/accounts/instances.ts', 'server/accounts/keys.ts',
+  'server/accounts/agent-keys.ts', 'server/http/mcp.ts', 'server/mcp/tools.ts',
   'server/accounts/model.ts', 'server/accounts/quota.ts', 'server/accounts/registry.ts', 'server/accounts/settings.ts',
   'server/accounts/spend.ts', 'server/runtime.ts', 'server/http/accounts.ts', 'server/http/events.ts', 'server/http/api.ts',
   'server/files/index.ts', 'server/restore/index.ts', 'shared/accounts.ts', 'shared/model.ts',

@@ -2,7 +2,7 @@
 import type { AccountInfo } from '#shared/accounts'
 
 const props = defineProps<{ info?: AccountInfo, error: string, loading: boolean }>()
-const emit = defineEmits<{ users: [], refresh: [], updated: [info: AccountInfo] }>()
+const emit = defineEmits<{ agents: [], users: [], refresh: [], updated: [info: AccountInfo] }>()
 const api = useNoteApi()
 const session = useSession().value!
 const storage = useAccountStorage()
@@ -110,10 +110,11 @@ async function submit(removeKey = false) {
       <UButton variant="ghost" color="neutral" class="account-setting justify-between" @click="show('key')">
         Ключ модели <span class="text-end text-sm text-muted">{{ accountModelKey(info) }}</span>
       </UButton>
-      <UButton variant="ghost" color="neutral" class="account-setting justify-between" @click="show('zone')">
-        Часовой пояс <span class="text-end text-sm wrap-anywhere text-muted">{{ info.timeZone }}</span>
-      </UButton>
     </template>
+    <UButton variant="ghost" color="neutral" class="account-setting" @click="emit('agents')">Агенты</UButton>
+    <UButton v-if="info" variant="ghost" color="neutral" class="account-setting justify-between" @click="show('zone')">
+      Часовой пояс <span class="text-end text-sm wrap-anywhere text-muted">{{ info.timeZone }}</span>
+    </UButton>
     <UButton variant="ghost" color="neutral" class="account-setting" @click="show('password')">Сменить пароль</UButton>
     <UButton v-if="session.account.admin" variant="ghost" color="neutral" class="account-setting" @click="emit('users')">
       Пользователи

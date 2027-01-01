@@ -1,6 +1,5 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import type { ChartWrite } from '../../shared/charts'
 import type { Plan } from '../../shared/commands'
 import type { ExpectedParts } from '../../shared/record-parts'
@@ -10,6 +9,7 @@ import type { ruleSchema } from '../../shared/rules'
 import type { WidgetPlan } from '../../shared/widgets'
 import type { Tx } from '../db'
 import { fields, journal, type Change } from '../db/schema'
+import { isAgent, type ToolScope } from './agent-access'
 import { writeChart } from './charts'
 import { writeEntries } from './entry-write'
 import { EngineError } from './errors'
@@ -26,7 +26,7 @@ import { reverseGroups, type UndoTarget } from './undo'
 import { setupOverview, writeWidgets } from './widgets'
 
 export type VerifyPlan = (tx: Tx, phase: 'before' | 'after', changes: Change[]) => Promise<void>
-type EditOperation = { note: NoteWrite, editId?: string }
+type EditOperation = { note: NoteWrite, editId?: string, append?: boolean }
   | { entries: EntryCommand[] | [NotebookRestoreCommand], editId?: string, windowId?: string, photoNames?: string[] }
 export type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan, expectedParts?: ExpectedParts } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | EditOperation
@@ -55,7 +55,7 @@ export async function saveOperationEdit(tx: Tx, operation: EditOperation, editId
 }
 
 type OperationContext = {
-  timeZone: string, now: Date, scope?: ChatScope, access?: ChatAccess, messageId?: string, retryGroupIds?: string[],
+  timeZone: string, now: Date, scope?: ToolScope, access?: ChatAccess, messageId?: string, retryGroupIds?: string[],
 }
 
 export async function executeOperation(tx: Tx, operation: Operation, context: OperationContext): Promise<OperationChanges> {
@@ -73,11 +73,11 @@ export async function executeOperation(tx: Tx, operation: Operation, context: Op
     return { refs: { rule: change.after.id }, batches: [{ changes: [change] }] }
   }
   if ('note' in operation) {
-    const change = await writeNote(tx, operation.note, access)
+    const change = await writeNote(tx, operation.note, access, operation.append)
     return { refs: { rule: change.after.id }, batches: [{ changes: [change] }] }
   }
   if ('entries' in operation) {
-    const plan = await writeEntries(tx, operation.entries, { timeZone, now, photoNames: operation.photoNames }, access)
+    const plan = await writeEntries(tx, operation.entries, { timeZone, now, agent: isAgent(scope), photoNames: operation.photoNames }, access)
     return { refs: plan.refs, batches: [plan] }
   }
   if ('chart' in operation) {

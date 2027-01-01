@@ -11,6 +11,7 @@ import { EngineError, homeReader } from '../engine'
 import { parse, type ErrorCode } from '../engine/errors'
 import { logFailure } from '../log'
 import { currentGeneration } from '../restore/backups'
+import { agentRoutes } from './agents'
 import { readJson } from './body'
 import { chatRoutes } from './chat'
 import { HttpError } from './errors'
@@ -58,16 +59,11 @@ export type ApiContext = {
   checkQuota: (commands?: readonly { op: string }[]) => Promise<void>
 }
 
-const removals = new Set([
-  'removeGoal', 'archiveSection', 'archiveCollection', 'archiveField', 'archiveOption',
-  'archiveRelation', 'deleteRecord', 'delete', 'archiveQuick', 'remove',
-])
-
 export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: string, transcriber: Transcriber,
   validate: (event: H3Event) => Promise<void>) {
   const context: ApiContext = {
     pool, timeZone,
-    checkQuota: commands => commands?.every(command => removals.has(command.op)) ? Promise.resolve() : checkWriteQuota(pool),
+    checkQuota: commands => checkWriteQuota(pool, commands),
   }
   const streams = eventStreams(chat, validate)
   let home = homeReader(pool, timeZone)
@@ -83,6 +79,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
   const notes = noteRoutes(context)
   const planner = plannerRoutes(context)
   const workspace = workspaceRoutes(context)
+  const agents = agentRoutes(context)
 
   function dispatch(path: string, session: Session, generation: string, request: ApiRequest) {
     const { event, windowId } = request
@@ -92,6 +89,9 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
         account: event.context.publicAccount,
       }
       case 'GET /api/events': return streams.connect(event, session.tokenHash, generation)
+      case 'GET /api/agents/calls': return agents.calls(event)
+      case 'GET /api/agents/call': return agents.detail(event)
+      case 'GET /api/agents/issues': return agents.issues(event)
       case 'POST /api/account/cleanup': return cleanup(event)
       case 'POST /api/export': return prepareExport(event, session.tokenHash)
       case 'GET /api/restore':

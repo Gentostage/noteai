@@ -4,6 +4,7 @@ import type { AccountInfo } from '../../shared/accounts'
 import { hashPassword, passwordSchema } from '../auth/password'
 import type { Peer } from '../auth/peer'
 import { HttpError } from '../http/errors'
+import { revokeAccountAgentKeys } from './agent-keys'
 import { checkCurrentPassword, digest, expired, inRegistry, newPassword, privateToken, signOut, type Identity } from './auth'
 import type { ServerOptions, UserInstances } from './instances'
 import { canStoreKey, encryptKey } from './keys'
@@ -78,6 +79,7 @@ export function accountSettings(registry: Registry, instances: UserInstances, op
         where id=$1 and not admin and enabled and status='ready' returning name`, [data.id, digest(token)])
       if (!user) throw new HttpError(403, 'FORBIDDEN', 'Нельзя создать ссылку для этого аккаунта.')
       await client.query('delete from sessions where account_id=$1', [data.id])
+      await revokeAccountAgentKeys(client, data.id)
       return user.name
     })
     await instances.stop(data.id)

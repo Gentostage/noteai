@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../http/errors'
 import { logFailure } from '../log'
+import { revokeAccountAgentKeys } from './agent-keys'
+import { inRegistry } from './auth'
 import {
   accountConnection, checkNewDatabaseName, databaseLocations, ensureRegistryDatabase, migrateDatabase,
   newDatabaseCredentials, openPool, provisionDatabase, removeAccountFiles, removeDatabase,
@@ -56,6 +58,18 @@ create table if not exists public.sessions (
   expires_at timestamptz not null
 );
 create index if not exists account_sessions on public.sessions(account_id);
+create table if not exists public.agent_keys (
+  id uuid primary key default gen_random_uuid(),
+  account_id uuid not null references public.accounts(id) on delete cascade,
+  name text not null,
+  access text not null check (access in ('read', 'write')),
+  token_hash text not null unique,
+  suffix text not null check (length(suffix) = 4),
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz,
+  revoked_at timestamptz
+);
+create index if not exists account_agent_keys on public.agent_keys(account_id);
 create table if not exists public.push_vapid (
   singleton boolean primary key default true check (singleton),
   public_key text not null,
@@ -299,13 +313,14 @@ export async function openRegistry(config: RegistryConfig, { recoverFiles = true
       return await lifecycle(async (client) => {
         const administrator = await getAdmin()
         if (!administrator) return await enrollAdmin(client, hash, await databaseBytes(admin))
-        const { rows: [result] } = await pool.query<Account>(`
-          with changed as (
-            update public.accounts set password_hash = $1 where admin returning *
-          ), revoked as (
-            delete from public.sessions using changed where sessions.account_id = changed.id
-          ) select * from changed`, [hash])
-        return result!
+        return await inRegistry(pool, async registryClient => {
+          // После блокировки аккаунта отзыв видит ключи и сеансы, созданные до её получения.
+          const { rows: [result] } = await registryClient.query<Account>(`
+            update public.accounts set password_hash=$1 where admin returning *`, [hash])
+          await registryClient.query('delete from public.sessions where account_id=$1', [result!.id])
+          await revokeAccountAgentKeys(registryClient, result!.id)
+          return result!
+        })
       })
     }
     catch {

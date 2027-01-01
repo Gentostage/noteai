@@ -4,9 +4,11 @@ import type { PlannerEntry as Row } from '../db/schema'
 import { EngineError } from './errors'
 
 type Content = Extract<EntryCommand, { op: 'create' | 'update' }>
+type EntryParameter<T = EntryCommand> = T extends EntryCommand ? keyof T : never
 
-export function invalidEntry(message: string): never {
-  throw new EngineError('VALIDATION', message)
+export function invalidEntry(message: string, field: EntryParameter | null, rule: string): never {
+  const path = field ? `commands[].${field}` : 'commands[]'
+  throw new EngineError('VALIDATION', message, {}, `${path}, ${rule}`)
 }
 
 export function checkAttachments(before: string, after: string, photoNames: string[] = []) {
@@ -15,14 +17,16 @@ export function checkAttachments(before: string, after: string, photoNames: stri
   for (const { name } of entryFileTokens(after)) available.set(name, (available.get(name) ?? 0) + 1)
   for (const { name } of entryFileTokens(before)) {
     const count = available.get(name)
-    if (!count) invalidEntry('Сохраните вложения ![[…]] без изменений. Убрать файл можно в самой записи.')
+    if (!count) invalidEntry('Сохраните вложения ![[…]] без изменений. Убрать файл можно в самой записи.', 'body', 'изменены вложения')
     available.set(name, count - 1)
   }
   for (const name of photoNames) {
-    if (available.get(name) !== 1) invalidEntry('Не удалось вставить фото. Проверьте разметку в конце записи.')
+    if (available.get(name) !== 1) invalidEntry('Не удалось вставить фото. Проверьте разметку в конце записи.', 'body', 'неверная разметка фото')
     available.delete(name)
   }
-  if ([...available.values()].some(count => count > 0)) invalidEntry('Добавляйте только фото сообщения через photos:true, без имён файлов.')
+  if ([...available.values()].some(count => count > 0)) {
+    invalidEntry('Добавляйте только фото сообщения через photos:true, без имён файлов.', 'body', 'изменены вложения')
+  }
 }
 
 export function entryValues(cmd: Content, before: Row | null) {
@@ -33,7 +37,8 @@ export function entryValues(cmd: Content, before: Row | null) {
       const { from, to } = cmd.replace
       const start = body.indexOf(from)
       if (start < 0 || body.indexOf(from, start + 1) !== -1) {
-        invalidEntry('Нужен один точный фрагмент. Перечитайте запись и укажите текст вместе с соседними словами.')
+        invalidEntry('Нужен один точный фрагмент. Перечитайте запись и укажите текст вместе с соседними словами.',
+          'replace', 'нет единственного совпадения')
       }
       body = body.slice(0, start) + to + body.slice(start + from.length)
     }
@@ -41,9 +46,11 @@ export function entryValues(cmd: Content, before: Row | null) {
       const lineBreak = body.match(/\r\n?|\n/)?.[0] ?? '\n'
       body += (body && !/[\r\n]$/.test(body) && !/^[\r\n]/.test(cmd.append!) ? lineBreak : '') + cmd.append
     }
-    if (Array.from(body).length > 100000) invalidEntry('Текст записи должен содержать не более 100 000 символов.')
+    if (Array.from(body).length > 100000) {
+      invalidEntry('Текст записи должен содержать не более 100 000 символов.', 'body', 'слишком длинный текст')
+    }
   }
-  if (!title && !body.trim()) invalidEntry('Укажите заголовок или текст записи.')
+  if (!title && !body.trim()) invalidEntry('Укажите заголовок или текст записи.', 'title', 'нет заголовка и текста')
   const done = cmd.done === undefined ? before?.done ?? null : cmd.done
   const lines = entryLines(body)
   const quick = cmd.op === 'create' ? cmd.quick : !!before?.expiresAt
@@ -53,23 +60,30 @@ export function entryValues(cmd: Content, before: Row | null) {
   }
   if (quick && lines.length > 1 && checkedLines === null) checkedLines = []
   if (checkedLines && (checkedLines.some(index => index >= lines.length) || new Set(checkedLines).size !== checkedLines.length)) {
-    invalidEntry('В списке нет такого пункта или галочка указана дважды.')
+    invalidEntry('В списке нет такого пункта или галочка указана дважды.', 'checkedLines', 'неверный пункт или повтор')
   }
   return { title, body, done, checkedLines }
 }
 
 export function checkArea(area: EntryArea, row: Partial<Row>) {
-  if (row.folder && area === 'planner') invalidEntry('Папка доступна в «Заметках» и «Досках». В ежедневник можно перенести отдельную заметку.')
-  if (row.folder && (!row.title?.trim() || row.body)) invalidEntry('Для папки нужно название без текста и ссылок.')
+  if (row.folder && area === 'planner') {
+    invalidEntry('Папка доступна в «Заметках» и «Досках». В ежедневник можно перенести отдельную заметку.',
+      'folder', 'недоступно в этой области')
+  }
+  if (row.folder && (!row.title?.trim() || row.body)) {
+    invalidEntry('Для папки нужно название без текста и ссылок.', 'folder', 'нужно название без текста')
+  }
   if (area === 'notes' && (row.startDate || row.startAt || row.endDate || row.endAt
     || row.done != null || row.checkedLines || row.expiresAt)) {
-    invalidEntry('В заметках нет дат, дел и сроков хранения. Сначала уберите их у записи и её подзаписей или оставьте ветку в ежедневнике.')
+    invalidEntry('В заметках нет дат, дел и сроков хранения. Сначала уберите их у записи и её подзаписей или оставьте ветку в ежедневнике.',
+      'area', 'несовместимые поля заметки')
   }
   if (area === 'boards') {
-    if (!row.title?.trim()) invalidEntry('Укажите название карточки.')
+    if (!row.title?.trim()) invalidEntry('Укажите название карточки.', 'title', 'обязательный параметр')
     if (row.labelSectionId || row.startDate || row.startAt || row.endDate || row.endAt || row.done != null || row.doneAt
       || row.reminder || row.reminderSetAt || row.checkedLines || row.expiresAt || row.pinned) {
-      invalidEntry('На доске нельзя указать метку раздела, период ежедневника, статус дела, напоминание, срок хранения и закрепление. Для срока карточки используйте dueDate.')
+      invalidEntry('На доске нельзя указать метку раздела, период ежедневника, статус дела, напоминание, срок хранения и закрепление. Для срока карточки используйте dueDate.',
+        'area', 'несовместимые поля доски')
     }
   }
 }
@@ -90,7 +104,9 @@ export function keptNote(before: Row): Partial<Row> {
     let line = 0
     patch.body = before.body.replace(/[^\r\n]+/g, text =>
       text.trim() ? `- [${checked.has(line++) ? 'x' : ' '}] ${text}` : text)
-    if (Array.from(patch.body).length > 100000) invalidEntry('После добавления галочек текст длиннее 100 000 знаков. Разделите список.')
+    if (Array.from(patch.body).length > 100000) {
+      invalidEntry('После добавления галочек текст длиннее 100 000 знаков. Разделите список.', 'body', 'слишком длинный текст')
+    }
     patch.checkedLines = null
   }
   return patch

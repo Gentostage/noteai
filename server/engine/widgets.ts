@@ -89,10 +89,11 @@ export async function setupOverview(tx: Tx, changes: Change[], timeZone: string,
   }
 }
 
-async function update(tx: Tx, before: Widget, patch: Partial<Widget>) {
+async function update(tx: Tx, before: Widget, patch: Partial<Widget>, validationPath?: 'commands[].patches' | 'commands[].size') {
   const homeSize = patch.homeSize === undefined ? before.homeSize : patch.homeSize
   if (homeSize && widgetBlocks(patch.root ?? before.root).length > widgetLimits[homeSize]) {
-    invalid('Виджет не помещается на Главной. Увеличьте его ширину или уберите лишние блоки.')
+    invalid('Виджет не помещается на Главной. Увеличьте его ширину или уберите лишние блоки.',
+      validationPath && `${validationPath}, слишком много блоков для ширины на Главной`)
   }
   const [after] = await tx.update(widgets).set({ ...patch, version: before.version + 1 })
     .where(eq(widgets.id, before.id)).returning()
@@ -107,7 +108,7 @@ async function reorder(tx: Tx, rows: Widget[], source: Widget, beforeId: string 
   // Переставляем существующие позиции, в том числе старые с пропусками после миграции.
   const positions = new Map(order.map((row, i) => [row.id, rows[i]!.position]))
   const moved = rows.filter(row => row.position !== positions.get(row.id))
-  if (!moved.length) invalid('Виджет уже находится на этом месте.')
+  if (!moved.length) invalid('Виджет уже находится на этом месте.', 'commands[].beforeId, порядок не изменился')
   const pairs = moved.map(row => sql`(${row.id}::uuid, ${positions.get(row.id)}::int)`)
   await tx.execute(sql`update ${widgets} w set position = p.pos, version = w.version + 1
     from (values ${sql.join(pairs, sql`, `)}) p(id, pos) where w.id = p.id`)
@@ -119,8 +120,10 @@ async function reorder(tx: Tx, rows: Widget[], source: Widget, beforeId: string 
 async function reorderHome(tx: Tx, rows: Widget[], source: Widget, beforeId: string | null, changes: Change[]) {
   const order = orderWidgetsForHome(rows)
   const pinned = order.filter(row => row.pinned)
-  if (pinned.length && !source.pinned) invalid('Закрепите виджет, чтобы переместить его на Главной.')
-  if (beforeId === source.id) invalid('Виджет уже находится на этом месте.')
+  if (pinned.length && !source.pinned) {
+    invalid('Закрепите виджет, чтобы переместить его на Главной.', 'commands[].widgetId, виджет не закреплён на Главной')
+  }
+  if (beforeId === source.id) invalid('Виджет уже находится на этом месте.', 'commands[].beforeId, выбран перемещаемый виджет')
   const target = (pinned.length ? pinned : order).filter(row => row.id !== source.id)
   // Без закреплений конец видимой группы означает вторую карточку.
   const end = pinned.length ? target.length : Math.min(target.length, 1)
@@ -129,7 +132,9 @@ async function reorderHome(tx: Tx, rows: Widget[], source: Widget, beforeId: str
   target.splice(index, 0, source)
   let next = 0
   const reordered = pinned.length ? order.map(row => row.pinned ? target[next++]! : row) : target
-  if (order.every((row, i) => row.id === reordered[i]!.id)) invalid('Виджет уже находится на этом месте.')
+  if (order.every((row, i) => row.id === reordered[i]!.id)) {
+    invalid('Виджет уже находится на этом месте.', 'commands[].beforeId, порядок не изменился')
+  }
   // После настройки Главная сохраняет свой порядок при перестановках в обзоре раздела.
   const moved = reordered.flatMap((before, i) => {
     const homePosition = i + 1
@@ -146,8 +151,10 @@ async function reorderHome(tx: Tx, rows: Widget[], source: Widget, beforeId: str
 
 async function removeHome(tx: Tx, rows: Widget[], source: Widget) {
   const visible = widgetsForHome(rows)
-  if (!visible.some(row => row.id === source.id)) invalid('Виджет уже убран с Главной.')
-  if (visible.length === 1) invalid('Последнюю карточку раздела нельзя убрать с Главной.')
+  if (!visible.some(row => row.id === source.id)) invalid('Виджет уже убран с Главной.', 'commands[].widgetId, виджет уже убран с Главной')
+  if (visible.length === 1) {
+    invalid('Последнюю карточку раздела нельзя убрать с Главной.', 'commands[].widgetId, это последний видимый виджет раздела')
+  }
   // Без закреплений видны ровно две карточки. Закрепляем оставшуюся, чтобы подборка не вернула убранную.
   const before = source.pinned ? source : visible.find(row => row.id !== source.id)!
   const after = await update(tx, before, { pinned: !source.pinned })
@@ -170,15 +177,19 @@ async function edit(tx: Tx, row: Widget, command: Extract<WidgetCommand, { op: '
   switch (command.op) {
     case 'remove': return update(tx, row, { archived: true, dismissed: true, pinned: false })
     case 'pin': {
-      if (row.pinned === command.pinned) invalid(command.pinned ? 'Виджет уже закреплён.' : 'Виджет уже откреплён.')
+      if (row.pinned === command.pinned) {
+        invalid(command.pinned ? 'Виджет уже закреплён.' : 'Виджет уже откреплён.', 'commands[].pinned, закрепление не изменилось')
+      }
       return update(tx, row, { pinned: command.pinned })
     }
     case 'resize': {
-      if (row.style.size === command.size) invalid('У виджета уже такой размер.')
+      if (row.style.size === command.size) invalid('У виджета уже такой размер.', 'commands[].size, размер не изменился')
       const { root, bindings, style } = row
       return update(tx, row, parse(widgetDefinitionSchema, { root, bindings, style: { ...style, size: command.size } }))
     }
-    case 'edit': return update(tx, row, { title: command.title ?? row.title, ...editDefinition(row, command) })
+    case 'edit':
+      return update(tx, row, { title: command.title ?? row.title, ...editDefinition(row, command) },
+        command.patches?.length ? 'commands[].patches' : undefined)
   }
 }
 
@@ -255,8 +266,10 @@ export async function writeWidgets(tx: Tx, commands: WidgetPlan, timeZone: strin
       await reorderHome(tx, rows, current, command.beforeId, changes)
     }
     else if (command.op === 'resizeHome') {
-      if (current.homeSize === command.size) invalid('У виджета уже такая ширина на Главной.')
-      const after = await update(tx, current, { homeSize: command.size })
+      if (current.homeSize === command.size) {
+        invalid('У виджета уже такая ширина на Главной.', 'commands[].size, ширина на Главной не изменилась')
+      }
+      const after = await update(tx, current, { homeSize: command.size }, 'commands[].size')
       changes.push(changedHome(current, after, { homeResize: true }))
     }
     else if (command.op === 'removeHome') {

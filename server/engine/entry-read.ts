@@ -2,7 +2,6 @@ import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { ChatScope } from '../../shared/chat'
 import { entryFileTokens, entryPreview } from '../../shared/entry-links'
 import {
   entryLines, findEntriesSchema, type CardDetails, type EntryDetail, type EntryPage, type EntryPreview, type NotebookPage, type NotebookPageItem, type NotebookTree,
@@ -10,11 +9,12 @@ import {
 import { db, withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
 import { resolveFiles } from '../files'
+import type { ToolScope } from './agent-access'
 import { EngineError, parse } from './errors'
 import { entryRelations, readRelatedEntries } from './entry-links'
 import { chatAccess, scopeViolation } from './scope'
 
-type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
+type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ToolScope }
 
 export function activeEntry(t: { archived: AnyPgColumn, expiresAt: AnyPgColumn }, now: string) {
   return and(eq(t.archived, false), or(isNull(t.expiresAt), gt(t.expiresAt, now)))!
@@ -125,7 +125,7 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
     const access = await chatAccess(tx, scope)
     const area = filter.area ?? (tag ? 'boards' : filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
     if (area) access?.requireArea(area)
-    if (tag && area !== 'boards') throw new EngineError('VALIDATION', 'По тегу можно искать только карточки досок.')
+    if (tag && area !== 'boards') throw new EngineError('VALIDATION', 'По тегу можно искать только карточки досок.', {}, 'tag, только для досок')
     if (filter.folder && area !== 'boards') access?.requireArea('notes')
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
