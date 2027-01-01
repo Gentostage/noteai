@@ -116,6 +116,8 @@ test('Ключ агента показывается один раз, смена
   await page.getByRole('menuitem', { name: 'Отозвать', exact: true }).click()
   const confirmation = dialog(page, `Отозвать ключ «${name}»?`)
   await button(confirmation, 'Отозвать').click()
+  // Открытое окно прячет список от getByRole. Ждём ответа сервера, после него окно закрывается.
+  await expect(confirmation).toBeHidden()
   await expect(row).toBeHidden()
   expect((await callAgent(app.origin, token, 'describeCatalog')).status).toBe(401)
 })
