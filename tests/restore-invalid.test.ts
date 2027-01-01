@@ -86,6 +86,8 @@ it('не меняет базу и убирает файлы при неверн�
       ['Новая версия', doc => doc.formatVersion = 999],
       ['Нет версии', doc => delete doc.formatVersion],
       ['Нет раздела данных', doc => delete doc.entries],
+      ['Нет каталога тегов', doc => delete doc.tags],
+      ['Нет сведений об архиве карточки', doc => delete doc.entries[0].shelvedAt],
       ['Неверный SHA', doc => doc.files[0].sha256 = 'f'.repeat(64)],
       ['Подменён тип', doc => doc.files[0].type = 'image/png'],
       ['Неверное имя', doc => doc.files[0].name = '../Лист.bin'],

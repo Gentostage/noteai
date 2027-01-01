@@ -11,8 +11,7 @@ const fieldReferenceSchema = fieldReference(idSchema)
 
 const relativeDateSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['all', 'today', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth', 'thisYear']) }),
-  z.strictObject({ kind: z.literal('lastDays'), days: z.int32().positive() }),
-  z.strictObject({ kind: z.literal('nextDays'), days: z.int32().positive() }),
+  z.strictObject({ kind: z.enum(['lastDays', 'nextDays']), days: z.int32().positive() }),
 ])
 
 const comparisonValueSchema = z.union([z.string(), z.int32(), z.boolean(), moneySchema])

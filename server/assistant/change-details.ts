@@ -15,7 +15,7 @@ type Action = ReturnType<typeof changeAction>
 const object = {
   section: 'раздел', collection: 'таблицу', field: 'столбец', option: 'вариант',
   relation: 'тип связи', edge: 'связь', chart: 'график', rule: 'запись в памяти', record: 'запись',
-  widget: 'виджет', template: 'шаблон', entry: 'запись в ежедневнике', goal: 'цель',
+  widget: 'виджет', template: 'шаблон', entry: 'запись в ежедневнике', goal: 'цель', tag: 'тег',
 }
 const chartNames = { number: 'Число', line: 'Линия', bar: 'Столбцы', table: 'Таблица' }
 const sizes = { small: 'Маленький', medium: 'Средний', wide: 'Широкий', full: 'Во всю ширину' }
@@ -131,6 +131,12 @@ function eventFields(event: EventSpec, history: History, inferred: string[] = []
 
 function describeStructure(after: Extract<Snapshot, { name: string }>, before: Snapshot | null,
   action: Action, kind: Entry['kind'], history: History): ChangeDetail[] {
+  if (kind === 'tag' && action === 'edit' && before && 'name' in before && 'color' in before && 'color' in after) {
+    const details: ChangeDetail[] = []
+    if (before.name !== after.name) details.push({ label: 'Название тега', value: transition(before.name, after.name) })
+    if (before.color !== after.color) details.push({ label: `Изменил цвет тега «${after.name}»` })
+    return details
+  }
   if (action === 'edit' && before && 'name' in before) {
     if ('formulaChange' in after && after.formulaChange) {
       const { name, rows } = after.formulaChange

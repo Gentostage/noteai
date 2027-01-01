@@ -98,7 +98,9 @@ export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', time
     if (kind !== 'entry' || !('body' in after) || (before && !('body' in before))) continue
     const location = !before || before.parentId !== after.parentId || before.area !== after.area || before.archived !== after.archived
     const time = !before || newBounds(before, after)
-    if (location || time || before?.labelSectionId !== after.labelSectionId || before?.expiresAt !== after.expiresAt) roots.add(after.id)
+    if (location || time || before?.labelSectionId !== after.labelSectionId || before?.expiresAt !== after.expiresAt
+      || before?.dueDate !== after.dueDate || before?.shelvedAt !== after.shelvedAt || before?.color !== after.color
+      || before?.tags?.join() !== after.tags?.join()) roots.add(after.id)
     if (location) relocated.add(after.id)
     if (time) resized.add(after.id)
     if (before && time && (before.startAt || before.startDate) && (after.startAt || after.startDate)) {
@@ -111,6 +113,9 @@ export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', time
   const rows = await tx.select({
     id: entries.id, area: entries.area, folder: entries.folder, parentId: entries.parentId,
     version: entries.version, labelSectionId: entries.labelSectionId,
+    dueDate: entries.dueDate, shelvedAt: entries.shelvedAt, color: entries.color, tags: entries.tags,
+    knownTags: sql<boolean>`cardinality(${entries.tags}) = 0 or cardinality(${entries.tags}) =
+      (select count(*) from app.tags t where t.id = any(${entries.tags}))`,
     startDate: entries.startDate, endDate: entries.endDate, startAt: entries.startAt, endAt: entries.endAt,
     expiresAt: entries.expiresAt, title: sql<string>`coalesce(nullif(${entries.title}, ''), left(${entries.body}, 80))`,
   }).from(entries).where(and(eq(entries.archived, false), all ? undefined : sql`${entries.id} in (
@@ -127,6 +132,12 @@ export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', time
   const byId = new Map(rows.map(row => [row.id, row]))
   const invalid = new Map<Node, Node[]>()
   for (const row of rows) {
+    if (!row.knownTags || ((row.dueDate || row.shelvedAt || row.tags.length) && (row.area !== 'boards' || row.folder))) {
+      throw new EngineError('DEPENDENCY', 'Проверьте теги, срок и архив карточки доски.')
+    }
+    if (row.color && (row.area !== 'boards' || !row.folder || !row.parentId)) {
+      throw new EngineError('DEPENDENCY', 'Цвет можно выбрать только у колонки доски.')
+    }
     if (row.area === 'boards' && !validBoardParent(row.folder, byId.get(row.parentId ?? '') ?? null)) {
       throw new EngineError('DEPENDENCY', boardParentMessage)
     }

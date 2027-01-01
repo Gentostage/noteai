@@ -2,8 +2,10 @@ import { parseDate } from '@internationalized/date'
 import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
-import { entryTitle } from '../../shared/planner'
-import { plannerCalendarSchema, type PlannerCalendar, type PlannerCalendarEntry } from '../../shared/planner-calendar'
+import { entryTitle, type EntryPreview } from '../../shared/planner'
+import {
+  plannerCalendarSchema, type PlannerCalendar, type PlannerCalendarBoardCard, type PlannerCalendarEntry, type PlannerCalendarItem,
+} from '../../shared/planner-calendar'
 import type { PlannerUpcomingItem } from '../../shared/upcoming'
 import { withTransaction, type Tx } from '../db'
 import { entries, sections } from '../db/schema'
@@ -81,7 +83,26 @@ export async function readPlannerUpcoming(
   })
 }
 
-function entryTime({ entry }: PlannerCalendarEntry) {
+function readCalendarCards(tx: Tx, { from, to }: { from: string, to: string }) {
+  return tx.execute<Omit<PlannerCalendarBoardCard, 'kind'> & { date: string }>(sql`
+    select card.id as "cardId", card.title, board.id as "boardId", board.title as "boardTitle",
+      to_char(card.due_date, 'YYYY-MM-DD') as date
+    from app.entries card
+    join app.entries col on col.id = card.parent_id and col.area = 'boards' and col.folder and not col.archived
+    join app.entries board on board.id = col.parent_id and board.area = 'boards' and board.folder
+      and board.parent_id is null and not board.archived
+    where card.area = 'boards' and not card.folder and not card.archived and card.shelved_at is null
+      and card.due_date between ${from}::date and ${to}::date
+      and exists (
+        select 1 from app.entries later where later.parent_id = board.id
+          and later.area = 'boards' and later.folder and not later.archived
+          and (later.position, later.id) > (col.position, col.id)
+      )
+    order by card.due_date, board.position, board.id, col.position, col.id, card.position, card.id
+  `)
+}
+
+function entryTime(entry: EntryPreview) {
   return entry.startAt ?? entry.endAt ?? ''
 }
 
@@ -103,30 +124,34 @@ export async function plannerCalendar(input: unknown, {
       isNotNull(entries.done), isNull(entries.startDate), isNull(entries.startAt),
     )).orderBy(entries.position, entries.id) : []
 
-    const days = new Map<string, PlannerCalendarEntry[]>()
+    const days = new Map<string, PlannerCalendarItem[]>()
+    function addToDay(date: string, item: PlannerCalendarItem) {
+      const items = days.get(date)
+      if (items) items.push(item)
+      else days.set(date, [item])
+    }
     const overdue = rows.filter(row => row.done === false && row.passed)
       .sort((a, b) => a.endDay.localeCompare(b.endDay)
         || (a.endAt ?? a.startAt ?? '').localeCompare(b.endAt ?? b.startAt ?? '') || a.id.localeCompare(b.id))
+    rows.sort((a, b) => entryTime(a).localeCompare(entryTime(b)) || a.id.localeCompare(b.id))
     for (const { startDay, endDay, passed, future: _future, contextLabel, ...entry } of rows) {
       if (entry.done === false && passed) continue
       let day = startDay < range.from ? range.from : startDay
       const last = endDay > range.to ? range.to : endDay
       const item: PlannerCalendarEntry = { kind: 'entry', contextLabel, entry }
       while (day <= last) {
-        const items = days.get(day)
-        if (items) items.push(item)
-        else days.set(day, [item])
+        addToDay(day, item)
         if (day === last) break
         day = parseDate(day).add({ days: 1 }).toString()
       }
     }
+    const { rows: cards } = await readCalendarCards(tx, range)
+    for (const { date, ...card } of cards) addToDay(date, { kind: 'boardCard', ...card })
     return {
       undatedTasks,
       overdue: overdue.map(({ startDay: _startDay, endDay: _endDay, passed: _passed, future: _future, contextLabel, ...entry }) =>
         ({ kind: 'entry', contextLabel, entry })),
-      days: [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, items]) => ({
-        date, items: items.sort((a, b) => entryTime(a).localeCompare(entryTime(b)) || a.entry.id.localeCompare(b.entry.id)),
-      })),
+      days: [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, items]) => ({ date, items })),
     }
   }, 'read')
 }

@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { expect, it } from 'vitest'
-import type { PlannerCalendarEntry } from '../shared/planner-calendar'
+import type { PlannerCalendarItem } from '../shared/planner-calendar'
 import { db } from '../server/db'
-import { entries } from '../server/db/schema'
-import { applyPlan, changeEntries } from '../server/engine'
+import { chats, entries } from '../server/db/schema'
+import { applyPlan, changeEntries, describeCatalog, findEntries, periodSummary, readReminders } from '../server/engine'
 import { homeReader } from '../server/engine/home'
 import { plannerCalendar } from '../server/engine/planner-calendar'
 import { withTemporaryDatabase } from './temp-db'
@@ -12,7 +13,7 @@ import { withTemporaryDatabase } from './temp-db'
 const timeZone = 'Europe/Moscow'
 const now = new Date('2030-07-14T20:59:59Z')
 const context = (pool: Pool) => ({ pool, timeZone, now, source: 'Тест ежедневника', clientId: randomUUID() })
-const itemId = (item: PlannerCalendarEntry) => item.entry.id
+const itemId = (item: PlannerCalendarItem) => item.kind === 'entry' ? item.entry.id : item.cardId
 
 it('показывает каждый местный день периода, метку, родителя и состояние прямых подзаписей', () =>
   withTemporaryDatabase(async (pool) => {
@@ -70,6 +71,55 @@ it('показывает под периодом прямые дела без с
       { id: refs.c, parentId: refs.a, done: false },
     ])
     expect(result.days.map(day => day.items.length)).toEqual([1, 1, 1, 2])
+  }))
+
+it('показывает сроки действующих карточек только в датах календаря и учитывает текущую последнюю колонку', () =>
+  withTemporaryDatabase(async (pool) => {
+    const ctx = context(pool)
+    const database = db(pool)
+    const boardId = randomUUID()
+    const columnIds = [randomUUID(), randomUUID()].sort()
+    const working = columnIds[0]!
+    const last = columnIds[1]!
+    const id = { past: randomUUID(), future: randomUUID(), finished: randomUUID() }
+    const range = { from: '2030-07-13', to: '2030-07-15' }
+    const area = 'boards' as const
+    await database.insert(entries).values([
+      { area, id: boardId, title: 'Выставка керамики', folder: true },
+      { area, id: working, title: 'В работе', folder: true, parentId: boardId, position: 1 },
+      { area, id: last, title: 'Готово', folder: true, parentId: boardId, position: 1 },
+      { area, title: 'Удалённая колонка', folder: true, parentId: boardId, position: 3, archived: true },
+      { area, id: id.past, title: 'Обжечь чашки', parentId: working, dueDate: range.from, body: 'Описание карточки' },
+      { area, id: id.future, title: 'Подобрать полку', parentId: working, dueDate: range.to },
+      { area, id: id.finished, title: 'Разметить витрину', parentId: last, dueDate: range.to },
+      { area, title: 'Пробный эскиз', parentId: working, dueDate: range.to, shelvedAt: now.toISOString() },
+      { area, title: 'Старая витрина', parentId: working, dueDate: range.to, archived: true },
+      { area, title: 'Заказать бумагу', parentId: working, dueDate: '2030-07-16' },
+      { area, title: 'Найти материалы', parentId: working },
+    ])
+
+    const item = (cardId: string, title: string) => ({ kind: 'boardCard', boardId, boardTitle: 'Выставка керамики', cardId, title })
+    expect(await plannerCalendar(range, ctx)).toEqual({
+      overdue: [], undatedTasks: [], days: [
+        { date: range.from, items: [item(id.past, 'Обжечь чашки')] },
+        { date: range.to, items: [item(id.future, 'Подобрать полку')] },
+      ],
+    })
+    expect((await homeReader(pool, timeZone)(now)).upcoming).toEqual([])
+    expect(await readReminders(ctx)).toMatchObject({ items: [], nextAt: null })
+
+    const { planner } = await describeCatalog(ctx)
+    const sectionId = planner!.id
+    const [chat] = await database.insert(chats).values({ sectionId, title: 'Тестовый чат' }).returning({ chatId: chats.id })
+    const chatContext = { ...ctx, scope: { sectionId, chatId: chat!.chatId } }
+    expect(await findEntries(range, chatContext)).toEqual({ items: [], more: false })
+    await expect(findEntries({ ...range, area }, chatContext)).rejects.toMatchObject({ code: 'SCOPE_VIOLATION' })
+    expect(await periodSummary({ period: 'day' }, chatContext)).toMatchObject({ upcoming: [], planner: { overdue: [] } })
+
+    await database.update(entries).set({ position: 2 }).where(eq(entries.id, working))
+    expect((await plannerCalendar(range, ctx)).days).toEqual([
+      { date: range.to, items: [item(id.finished, 'Разметить витрину')] },
+    ])
   }))
 
 it('показывает будущее событие и обязательство из таблиц только в «Ближайшем» на Главной', () =>

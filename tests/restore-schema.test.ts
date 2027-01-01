@@ -23,6 +23,7 @@ it('для каждой таблицы и каждого столбца живо
     saved(app.collections, 'collections')
     saved(app.fields, 'fields')
     saved(app.options, 'options')
+    saved(app.tags, 'tags')
     saved(app.relations, 'relations')
     saved(app.goals, 'goals', ['archived'])
     saved(app.goalTargets, 'goalTargets')

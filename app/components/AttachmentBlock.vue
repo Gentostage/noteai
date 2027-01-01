@@ -30,7 +30,8 @@ const picture = computed(() => {
   return {
     id: image.id,
     src: attachmentUrl(image.id),
-    style: { width: `min(100%, max(64px, ${width}px))`, aspectRatio: `${image.width} / ${image.height}` },
+    // У маленькой картинки оставляем место для нажатия рядом с кнопкой меню.
+    style: { width: `min(100%, max(104px, ${width}px))`, aspectRatio: `${image.width} / ${image.height}` },
   }
 })
 const size = computed(() => {

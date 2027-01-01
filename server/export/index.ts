@@ -7,7 +7,7 @@ import type { Pool } from 'pg'
 import { db, type Tx } from '../db'
 import {
   catalogState, chats, files, goals, goalTargets, messageFiles, messages, options, photoPlans, proposalDeliveries, rules,
-  ruleSuggestions, sidebarGroups, widgets, widgetTemplates,
+  ruleSuggestions, sidebarGroups, tags, widgets, widgetTemplates,
 } from '../db/schema'
 import { filesFor } from '../files/storage'
 import { exportDocuments } from './documents'
@@ -55,11 +55,12 @@ async function* attachments(tx: Tx, stage: Staging, pool: Pool, backup: boolean)
 async function* manifest(tx: Tx, stage: Staging, settings: ExportSettings, now: Date, schemaVersion: number, backup: boolean) {
   const { timeZone, currency } = settings
   const list = (name: string, query: SQL, size?: number) => array(name, pages(tx, stage.signal, query, size))
-  yield JSON.stringify({ formatVersion: 2, exportedAt: now, timeZone, currency, schemaVersion }).slice(0, -1)
+  yield JSON.stringify({ formatVersion: 3, exportedAt: now, timeZone, currency, schemaVersion }).slice(0, -1)
 
   yield* list('sidebarGroups', sql`${selectColumns(sidebarGroups, ['id', 'name', 'version'])} order by ${sidebarGroups.id}`)
   yield* exportTables(tx, stage, now, timeZone)
   yield* list('options', sql`${selectColumns(options, ['id', 'fieldId', 'name', 'position', 'version', 'archived'])} order by ${options.position}, ${options.id}`)
+  yield* list('tags', sql`${selectColumns(tags, ['id', 'name', 'color', 'version', 'archived'])} order by ${tags.id}`)
   yield* list('goals', sql`${selectColumns(goals, [
     'id', 'sectionId', 'name', 'position', 'version', 'query', 'period', 'direction', 'currency', 'unit',
   ])} where not archived order by ${goals.id}`)

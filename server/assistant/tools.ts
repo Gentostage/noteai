@@ -130,11 +130,28 @@ function entrySearchTool(modelSchema: z.ZodType) {
     modelSchema)
 }
 
+function entryChangeTool(withBoards: boolean) {
+  const ops = ['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore', 'pin'] as const
+  return tool('changeEntries', 'create: area, ref, title, body, parentId, labelSectionId, quick, folder. Правка: id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId. mark: done. pin: pinned. keep без срока, restore из архива. reminder (planner): off выключить, null обычный. С временем start или 5m/15m/30m/1h/1d до (обычно 15m). Без времени morning в 9:00, eve накануне в 18:00.',
+    z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
+      if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
+      if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
+      const first = commands[0]
+      if (first?.op === 'create') first.area ??= ctx.builtin ?? 'notes'
+      return ctx.photos.attach(commands, ctx)
+    },
+    z.strictObject({ reply: writeReply.optional(), photos: z.literal(true).optional(), commands: z.array(z.looseObject({
+      op: z.enum(withBoards ? [...ops, 'shelve', 'copy'] : ops),
+      pinned: z.boolean().optional(),
+      reminder: reminderSchema.nullable().optional(),
+    })) }))
+}
+
 const tools = [
   tool('readHelp', 'О функциях NoteAI. Кратко с targets. Нет — скажи, дай обход. «Намечено» без обещаний.',
     z.strictObject({ query: z.string().trim().min(1).max(300) }), false, async ({ query }) => readHelp(query),
     z.strictObject({ query: z.string() })),
-  entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional() })),
+  entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional(), tag: z.string().optional() })),
   tool('readEntry', 'Запись, путь, дети. Продолжение по nextOffset и nextChildOffset.',
     z.strictObject({ id: z.uuid(), offset: cursor, childOffset: cursor }), false, async ({ id, offset = 0, childOffset = 0 }, ctx) => {
       const { entry, path, children, related } = await readEntry(id, ctx)
@@ -147,19 +164,7 @@ const tools = [
         ...(children.length > childOffset + 20 && { nextChildOffset: childOffset + 20 }),
       }
     }),
-  tool('changeEntries', 'create: area, ref, title, body, parentId, labelSectionId, quick, folder. Правка: id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId. mark: done. pin: pinned. keep без срока, restore из архива. reminder (planner): off выключить, null обычный. С временем start или 5m/15m/30m/1h/1d до (обычно 15m). Без времени morning в 9:00, eve накануне в 18:00.',
-    z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
-      if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
-      if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
-      const first = commands[0]
-      if (first?.op === 'create') first.area ??= ctx.builtin ?? 'notes'
-      return ctx.photos.attach(commands, ctx)
-    },
-    z.strictObject({ reply: writeReply.optional(), photos: z.literal(true).optional(), commands: z.array(z.looseObject({
-      op: z.enum(['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore', 'pin']),
-      pinned: z.boolean().optional(),
-      reminder: reminderSchema.nullable().optional(),
-    })) })),
+  entryChangeTool(true),
   tool('readRecipe', 'Справка о командах.',
     z.strictObject({ mechanics: z.enum(['tracking', 'obligations', 'formula', 'goals']) }), false,
     async ({ mechanics }, ctx) => mechanics === 'goals'
@@ -259,15 +264,16 @@ const tools = [
 
 export const specs: ToolSpec[] = tools.map(t => t.spec)
 const entrySearchSpec = entrySearchTool(entrySearchModel).spec
-const withoutBoardSearch = specs.map(tool => tool.name === 'findEntries' ? entrySearchSpec : tool)
+const entryChangeSpec = entryChangeTool(false).spec
+const withoutBoards = specs.map(tool => tool.name === 'findEntries' ? entrySearchSpec : tool.name === 'changeEntries' ? entryChangeSpec : tool)
 const plannerNames = new Set([
   'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule', 'readHelp',
 ])
-const plannerSpecs = withoutBoardSearch.filter(tool => plannerNames.has(tool.name))
+const plannerSpecs = withoutBoards.filter(tool => plannerNames.has(tool.name))
 export const areaSpecs: Record<ChatArea, ToolSpec[]> = {
   home: specs,
   // Предложения пересылки бывают только на Главной.
-  section: withoutBoardSearch.filter(tool => tool.name !== 'confirmProposal'),
+  section: withoutBoards.filter(tool => tool.name !== 'confirmProposal'),
   planner: plannerSpecs,
   notes: plannerSpecs.filter(tool => tool.name !== 'periodSummary'),
   boards: specs.filter(tool => plannerNames.has(tool.name) && tool.name !== 'periodSummary'),

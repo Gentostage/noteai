@@ -91,11 +91,18 @@ export function quickMarkdown(entry: Entry): string {
   return title ? '## ' + title + (body ? '\n\n' + body : '') : body
 }
 
-export function boardCardMarkdown(body: string, relatedTitles: string[]): string {
-  if (!relatedTitles.length) return body
-  const items = relatedTitles.map((title) => {
-    const line = title.replace(/[\r\n]+/gu, ' ').trim() || 'Без названия'
-    return '- ' + line.replace(/[\\`*_[\]<>#.!~&()+-]/gu, '\\$&')
-  })
-  return (body ? body + '\n\n' : '') + '## Связано\n\n' + items.join('\n') + '\n'
+function markdownLabel(title: string) {
+  const line = title.replace(/[\r\n]+/gu, ' ').trim() || 'Без названия'
+  return line.replace(/[\\`*_[\]<>#.!~&()+-]/gu, '\\$&')
+}
+
+export function boardCardMarkdown({ body, dueDate }: Pick<Entry, 'body' | 'dueDate'>, {
+  tagNames, relatedTitles,
+}: { tagNames: string[], relatedTitles: string[] }): string {
+  return [
+    body,
+    tagNames.length && '**Теги** ' + tagNames.map(markdownLabel).join(', '),
+    dueDate && '**Срок** ' + dueDate,
+    relatedTitles.length && '## Связано\n\n' + relatedTitles.map(title => '- ' + markdownLabel(title)).join('\n') + '\n',
+  ].filter(Boolean).join('\n\n')
 }

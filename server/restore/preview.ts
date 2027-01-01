@@ -7,7 +7,7 @@ import type { RestorePreview } from '../../shared/restore'
 import { EngineError } from '../engine/errors'
 import { queryCalendar } from '../engine/query/filters'
 import { filesDirectory, localFiles } from '../files/storage'
-import { header, invalid, rows, type Attachment, type Kind } from './format'
+import { header, invalid, latestFormatVersion, rows, type Attachment, type Kind } from './format'
 import { readManifest } from './manifest'
 import { unpackArchive } from './zip'
 
@@ -48,10 +48,11 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     const counts = { tables: 0, records: 0, links: 0, notes: 0, tasks: 0, files: 0, chats: 0 }
     let attachmentBytes = 0
     let oldFields = false
+    let missingBoardFields = false
     for await (const part of readManifest(manifest, signal)) {
       const key = part.key
       if ('value' in part) {
-        if (key === 'formatVersion' && typeof part.value === 'number' && part.value > 2) {
+        if (key === 'formatVersion' && typeof part.value === 'number' && part.value > latestFormatVersion) {
           invalid('Эта версия архива новее приложения. Обновите NoteAI.')
         }
         props[key] = part.value
@@ -85,6 +86,7 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
             if (row.area === 'planner') counts.tasks++
             else if (row.area === 'notes' && !row.folder) counts.notes++
             oldFields ||= !('reminderVersion' in row && 'reminder' in row && 'reminderSetAt' in row)
+            missingBoardFields ||= !('tags' in row && 'dueDate' in row && 'shelvedAt' in row && 'color' in row)
             break
           case 'messages': oldFields ||= !('needsNewChat' in row); break
           case 'photoPlans':
@@ -101,9 +103,13 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     const info = parsed.data
     if (files.size) invalid('В архиве есть вложения без описания в noteai.json.')
     for (const name of Object.keys(rows)) {
-      if (!found.has(name) && name !== 'sidebarGroups' && !(info.formatVersion === 1 && oldOptional.has(name))) invalid()
+      if (found.has(name) || name === 'sidebarGroups') continue
+      if (info.formatVersion === 1 && oldOptional.has(name)) continue
+      if (info.formatVersion < 3 && name === 'tags') continue
+      invalid()
     }
     if (oldFields && info.formatVersion !== 1) invalid()
+    if (missingBoardFields && info.formatVersion >= 3) invalid('Проверьте теги, сроки, архив и цвета записей в noteai.json.')
     queryCalendar(info.timeZone, new Date(info.exportedAt))
     signal.throwIfAborted()
     const preview: RestorePreview = { id: randomUUID(), exportedAt: info.exportedAt, counts }

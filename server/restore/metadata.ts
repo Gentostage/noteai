@@ -15,6 +15,7 @@ const destinations = {
   collections: app.collections,
   fields: app.fields,
   options: app.options,
+  tags: app.tags,
   relations: app.relations,
   goals: app.goals,
   goalTargets: app.goalTargets,
@@ -74,6 +75,7 @@ const overrides: Partial<Record<keyof typeof destinations, Record<string, SQL | 
     pinned: sql`coalesce(item->'pinned', 'false'::jsonb)`,
     editedAt: sql`coalesce(item->'editedAt', item->'updatedAt')`,
     related: sql`coalesce(item->'related', '[]'::jsonb)`,
+    tags: sql`coalesce(item->'tags', '[]'::jsonb)`,
   },
   reminders: { reminderVersion: sql`(select reminder_version from app.entries where id = (item->>'entryId')::uuid)` },
   messages: {

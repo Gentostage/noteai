@@ -1,6 +1,6 @@
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { Tx } from '../db'
-import { entries, entryLinks } from '../db/schema'
+import { entries, entryLinks, tags } from '../db/schema'
 import { readRelatedEntries } from '../engine/entry-links'
 import { activeEntry, archiveUntil } from '../engine/entry-read'
 import { boardCardMarkdown, plannerMarkdown, quickMarkdown } from './markdown'
@@ -10,16 +10,20 @@ import { array, pages, selectColumns, type Staging } from './staging'
 async function documentPaths(tx: Tx, stage: Staging) {
   const tree = await tx.select({
     id: entries.id, parentId: entries.parentId, area: entries.area, title: entries.title, folder: entries.folder,
+    shelvedAt: entries.shelvedAt,
   }).from(entries).where(and(eq(entries.archived, false), isNull(entries.expiresAt))).orderBy(entries.position, entries.id)
   const children = Map.groupBy(tree, entry => entry.parentId)
   const paths = new Map<string, string>()
-  function visit(parentId: string | null, directory?: string) {
+  function visit(parentId: string | null, directory?: string, archive?: string) {
     for (const entry of children.get(parentId) ?? []) {
-      const parent = directory ?? documentDirectories[entry.area]
+      const parent = (entry.shelvedAt ? archive : directory) ?? documentDirectories[entry.area]
       if (entry.folder) {
         const path = stage.directory(stage.paths.allocate(parent, entry.title))
         paths.set(entry.id, path + '/')
-        visit(entry.id, path)
+        // Резервируем имя архива перед колонками, в том числе когда колонка называется «Архив».
+        const hasArchive = entry.area === 'boards' && parentId === null
+          && children.get(entry.id)?.some(column => children.get(column.id)?.some(card => card.shelvedAt))
+        visit(entry.id, path, hasArchive ? stage.directory(stage.paths.allocate(path, 'Архив')) : archive)
       }
       else {
         const path = stage.paths.allocate(parent, entry.title, '.md')
@@ -46,6 +50,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
     'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
     'startDate', 'endDate', 'startAt', 'endAt', 'reminder', 'reminderSetAt', 'reminderVersion',
     'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'editedAt', 'related',
+    'tags', 'dueDate', 'shelvedAt', 'color',
   ])
   async function* documents() {
     const query = sql`${columns} where ${keep} order by ${entries.position}, ${entries.id}`
@@ -53,13 +58,19 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
       const targetIds = [...new Set(batch.flatMap(entry => entry.related))]
       const targets = await readRelatedEntries(tx, targetIds, at)
       const titles = new Map(targets.map(({ id, title }) => [id, title]))
+      const tagIds = [...new Set(batch.flatMap(entry => entry.tags))]
+      const activeTags = tagIds.length ? await tx.select({ id: tags.id, name: tags.name }).from(tags)
+        .where(and(inArray(tags.id, tagIds), eq(tags.archived, false))) : []
+      const tagNames = new Map(activeTags.map(({ id, name }) => [id, name]))
       const rows = []
       for (const entry of batch) {
         const quick = entry.expiresAt !== null
         const path = quick ? (new Date(entry.expiresAt!) > now ? quickPath : null) : paths.get(entry.id)!
         if (path && !quick && !entry.folder) {
-          const contents = entry.area === 'boards' ? boardCardMarkdown(entry.body,
-            entry.related.map(id => titles.get(id)).filter(title => title !== undefined))
+          const contents = entry.area === 'boards' ? boardCardMarkdown(entry, {
+            tagNames: entry.tags.map(id => tagNames.get(id)).filter(name => name !== undefined),
+            relatedTitles: entry.related.map(id => titles.get(id)).filter(title => title !== undefined),
+          })
             : entry.area === 'planner' ? plannerMarkdown(entry, timeZone) : entry.body
           await stage.write(path, contents)
         }

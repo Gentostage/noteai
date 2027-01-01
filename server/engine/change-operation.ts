@@ -133,7 +133,7 @@ async function preventDuplicateRows(tx: Tx, changes: Change[], previous: string[
 
 // Итог возвращается также при повторе clientId, даже если позже записи изменились.
 export function operationResult(changes: Pick<Change, 'kind' | 'after'>[], operation: Operation) {
-  if ('entries' in operation && changes.some(c => c.kind !== 'entry')) {
+  if ('entries' in operation && changes.some(c => c.kind !== 'entry' && c.kind !== 'tag')) {
     throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
   }
   const allocations = changes.flatMap(({ after }) => 'values' in after && after.allocation ? [after.allocation] : [])
@@ -158,7 +158,7 @@ export function operationResult(changes: Pick<Change, 'kind' | 'after'>[], opera
     ...(inferredRoles.length ? { inferredRoles } : {}),
     ...(deadlines.length ? { deadlines } : {}),
     ...(note ? { note } : {}),
-    ...('entries' in operation ? { entries: changes.flatMap(({ after }) =>
-      'setupStep' in after ? [] : [{ id: after.id, version: after.version }]) } : {}),
+    ...('entries' in operation ? { entries: changes.flatMap(({ kind, after }) =>
+      kind !== 'entry' || 'setupStep' in after ? [] : [{ id: after.id, version: after.version }]) } : {}),
   }
 }

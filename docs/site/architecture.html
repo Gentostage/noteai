@@ -457,6 +457,7 @@
   <section class="architecture-section">
     <h2>Как хранятся таблицы</h2>
     <p>Название живёт в каталоге, физическое имя строится из ID. Переименование меняет только метаданные.</p>
+    <p>У встроенных разделов общая таблица <code>app.entries</code>. Карточка доски хранит срок без времени, дату отправки в архив и упорядоченные ID тегов из <code>app.tags</code>. Название и цвет тега меняются сразу на всех досках аккаунта.</p>
     <div class="storage-pair">
       <figure class="code-card">
         <figcaption>Таблица «Траты», SQL сокращён</figcaption>
@@ -554,9 +555,9 @@
     <p>У каждой области свой набор инструментов. Размер постоянных инструкций и схем включает <code>readHelp</code>. Один килобайт равен 1 000 байт. Пределы проверяет <code data-file="tests/recipes.test.ts">recipes.test.ts</code>.</p>
     <dl class="instruction-sizes">
       <div><dt>Главная</dt><dd data-area="home"><span class="size-bar" aria-hidden="true"></span>34,9</dd></div>
-      <div><dt>Раздел</dt><dd data-area="section"><span class="size-bar" aria-hidden="true"></span>34,5</dd></div>
+      <div><dt>Раздел</dt><dd data-area="section"><span class="size-bar" aria-hidden="true"></span>34,1</dd></div>
       <div><dt>Ежедневник</dt><dd data-area="planner"><span class="size-bar" aria-hidden="true"></span>8,2</dd></div>
-      <div><dt>Доски</dt><dd data-area="boards"><span class="size-bar" aria-hidden="true"></span>7,6</dd></div>
+      <div><dt>Доски</dt><dd data-area="boards"><span class="size-bar" aria-hidden="true"></span>8,0</dd></div>
       <div><dt>Заметки</dt><dd data-area="notes"><span class="size-bar" aria-hidden="true"></span>7,6</dd></div>
     </dl>
   </section>

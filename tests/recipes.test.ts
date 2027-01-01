@@ -36,11 +36,20 @@ it('показывает новые механики модели и держи�
 })
 
 it('добавляет справку во все области с приростом постоянной части до 350 байт', () => {
-  const before = { home: 34_561, section: 34_183, planner: 7904, notes: 7294, boards: 7349 } as const
-  for (const [area, baseline] of Object.entries(before)) {
-    const key = area as keyof typeof before
-    expect(areaSpecs[key].filter(({ name }) => name === 'readHelp')).toHaveLength(1)
-    expect(Buffer.byteLength(instructions[key]) + Buffer.byteLength(JSON.stringify(areaSpecs[key]))).toBeLessThanOrEqual(baseline + 350)
+  for (const tools of Object.values(areaSpecs)) {
+    const ordinary = tools.filter(({ name }) => name !== 'readHelp')
+    expect(tools.length - ordinary.length).toBe(1)
+    expect(Buffer.byteLength(JSON.stringify(tools)) - Buffer.byteLength(JSON.stringify(ordinary))).toBeLessThanOrEqual(350)
+  }
+})
+
+it('добавляет теги, срок и архив только Главной и доскам, не более 600 байт', () => {
+  const before = { home: 34_860, section: 34_482, planner: 8203, notes: 7593, boards: 7648 }
+  for (const key of Object.keys(before) as (keyof typeof before)[]) {
+    const boards = key === 'home' || key === 'boards'
+    const tools = JSON.stringify(areaSpecs[key])
+    expect(tools.includes('"shelve"')).toBe(boards)
+    expect(Buffer.byteLength(instructions[key]) + Buffer.byteLength(tools)).toBeLessThanOrEqual(before[key] + (boards ? 600 : 0))
   }
 })
 

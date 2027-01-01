@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { boardColorNames } from '../../shared/boards'
 import type { ChangeDetail } from '../../shared/chat'
 import type { FieldValue } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
@@ -77,6 +78,15 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
     ? reminderLabels[effectiveReminder(item.reminder, !!item.startAt)] : '—'
   const relations: ChangeDetail[] = []
   if (boardKind === 'card') {
+    if ((after.dueDate ?? null) !== (before?.dueDate ?? null)) {
+      relations.push({ label: `Срок ${subject}`, value: transition(date(before?.dueDate ?? null, null), date(after.dueDate ?? null, null)) })
+    }
+    const tags = (ids: string[] = [], except: string[] = []) => ids.filter(id => !except.includes(id))
+      .map(id => history.name(id) ?? 'Тег').join(', ')
+    const attached = tags(after.tags, before?.tags)
+    const detached = tags(before?.tags, after.tags)
+    if (attached) relations.push({ label: `Добавил теги для ${subject}`, value: attached })
+    if (detached) relations.push({ label: `Убрал теги у ${subject}`, value: detached })
     const previous = new Set(before?.related ?? [])
     const current = new Set(after.related ?? [])
     const relatedTitles = (ids: Iterable<string>, other: Set<string>) => [...ids].filter(id => !other.has(id)).map(id => {
@@ -100,6 +110,16 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
   }
 
   const details: ChangeDetail[] = []
+  if (boardKind === 'column') {
+    if ('columnSort' in after) {
+      details.push({ label: `Отсортировал ${caption}`, value: after.columnSort === 'dueDate' ? 'Сначала ближайший срок' : 'По названию' })
+    }
+    if ((before.color ?? null) !== (after.color ?? null)) {
+      details.push({ label: `Цвет ${subject}`, value: transition(
+        before.color ? boardColorNames[before.color] : 'Без цвета', after.color ? boardColorNames[after.color] : 'Без цвета',
+      ) })
+    }
+  }
   if (before.title !== after.title) {
     details.push({ label: `Название ${noun}`, value: noteTransition(before.title || '—', after.title || '—') })
   }

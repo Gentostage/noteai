@@ -45,49 +45,48 @@ watch(image, (value) => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <dialog
-      ref="dialog" class="attachment-viewer" role="dialog" :aria-labelledby="titleId"
-      @cancel.prevent="close" @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)"
-    >
-      <header class="attachment-viewer-header" @click.self="close">
-        <span :id="titleId" class="attachment-viewer-name" :title="image?.name" aria-live="polite">
-          {{ image?.name ?? 'Просмотр изображения' }}
-        </span>
-        <a
-          v-if="image" class="attachment-viewer-control" :href="attachmentUrl(image.id, true)"
-          :download="image.name" aria-label="Скачать" title="Скачать"
-        >
-          <UIcon name="i-lucide-download" class="size-5" aria-hidden="true" />
-        </a>
-        <button
-          ref="closeButton" type="button" class="attachment-viewer-control" aria-label="Закрыть" title="Закрыть"
-          autofocus @click="close"
-        >
-          <UIcon name="i-lucide-x" class="size-5" aria-hidden="true" />
-        </button>
-      </header>
-      <div class="attachment-viewer-stage" @click.self="close">
-        <img
-          v-if="image && failed !== image.id" :key="image.id" :src="attachmentUrl(image.id)"
-          :alt="image.name" draggable="false" @error="markImageFailed"
-        >
-        <p v-else-if="image" role="status">Изображение не открылось</p>
-        <button
-          v-if="index > 0" ref="previous" type="button" class="attachment-viewer-control attachment-viewer-prev"
-          aria-label="Предыдущее изображение" title="Предыдущее изображение" @click="move(-1)"
-        >
-          <UIcon name="i-lucide-chevron-left" class="size-5" aria-hidden="true" />
-        </button>
-        <button
-          v-if="index < images.length - 1" ref="next" type="button" class="attachment-viewer-control attachment-viewer-next"
-          aria-label="Следующее изображение" title="Следующее изображение" @click="move(1)"
-        >
-          <UIcon name="i-lucide-chevron-right" class="size-5" aria-hidden="true" />
-        </button>
-      </div>
-    </dialog>
-  </Teleport>
+  <!-- showModal выводит изображение поверх страницы. В DOM оно остаётся внутри окна карточки. -->
+  <dialog
+    ref="dialog" class="attachment-viewer" role="dialog" :aria-labelledby="titleId"
+    @cancel.prevent="close" @keydown.esc.stop @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)"
+  >
+    <header class="attachment-viewer-header" @click.self="close">
+      <span :id="titleId" class="attachment-viewer-name" :title="image?.name" aria-live="polite">
+        {{ image?.name ?? 'Просмотр изображения' }}
+      </span>
+      <a
+        v-if="image" class="attachment-viewer-control" :href="attachmentUrl(image.id, true)"
+        :download="image.name" aria-label="Скачать" title="Скачать"
+      >
+        <UIcon name="i-lucide-download" class="size-5" aria-hidden="true" />
+      </a>
+      <button
+        ref="closeButton" type="button" class="attachment-viewer-control" aria-label="Закрыть" title="Закрыть"
+        autofocus @click="close"
+      >
+        <UIcon name="i-lucide-x" class="size-5" aria-hidden="true" />
+      </button>
+    </header>
+    <div class="attachment-viewer-stage" @click.self="close">
+      <img
+        v-if="image && failed !== image.id" :key="image.id" :src="attachmentUrl(image.id)"
+        :alt="image.name" draggable="false" @error="markImageFailed"
+      >
+      <p v-else-if="image" role="status">Изображение не открылось</p>
+      <button
+        v-if="index > 0" ref="previous" type="button" class="attachment-viewer-control attachment-viewer-prev"
+        aria-label="Предыдущее изображение" title="Предыдущее изображение" @click="move(-1)"
+      >
+        <UIcon name="i-lucide-chevron-left" class="size-5" aria-hidden="true" />
+      </button>
+      <button
+        v-if="index < images.length - 1" ref="next" type="button" class="attachment-viewer-control attachment-viewer-next"
+        aria-label="Следующее изображение" title="Следующее изображение" @click="move(1)"
+      >
+        <UIcon name="i-lucide-chevron-right" class="size-5" aria-hidden="true" />
+      </button>
+    </div>
+  </dialog>
 </template>
 
 <style scoped>

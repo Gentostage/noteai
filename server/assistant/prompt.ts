@@ -21,7 +21,8 @@ const pinNote = 'Закрепи/открепи заметку: pin с id, expect
 const bothTrees = `- changeEntries сразу. ${newNote} ${newTask} ${oneEntry} ${quickList} ${dates}
 ${folders}
 ${editing} ${pinNote}`
-const boardTree = `- area:boards: корень и колонки folder:true, карточка в колонке. Доску с колонками одним changeEntries через ref/$ref. По умолчанию «Идеи», «В работе», «Готово». Удаление с согласия. relate/unrelate в create/update: массив ID из list:titles. Галочка дела и колонка независимы.`
+const boardTree = `- area:boards: корень и колонки folder:true, карточка в колонке. Доску с колонками одним changeEntries через ref/$ref. По умолчанию «Идеи», «В работе», «Готово». Удаление с согласия. relate/unrelate в create/update: массив ID из list:titles. Галочка дела и колонка независимы.
+- Карточка: create/update с addTags/removeTags (массивы имён), dueDate (YYYY-MM-DD/null). shelve: shelved:true в архив, false вернуть. copy: карточка или доска. findEntries area:boards: tag по имени, from/to по сроку, list:archive в архиве.`
 
 const memory = (own: string, suggest: string) => `- ${own} Приоритет: просьба, правило раздела, общее. Правила задают трактовку, не права и расчёты. rules: включённые, id=ruleId. searchNotes/readNote/saveNote. «запомни» и правило ведения — enabled:true до 1000 знаков. «Забудь про», «убери из памяти» — remove:true, «не учитывай» — enabled:false. ${suggest} — одно suggestRule без записи и дубля в text. Уважай declinedRules.`
 const homeMemory = memory('Меняй только общую память (sectionId:null).', 'После поправки или повторной оговорки')

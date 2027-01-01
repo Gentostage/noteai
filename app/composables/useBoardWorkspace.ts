@@ -1,5 +1,5 @@
 import type { Board } from '#shared/boards'
-import type { EntryCommand, EntryDetail } from '#shared/planner'
+import type { EntryCommand, EntryDetail, EntryResult } from '#shared/planner'
 import { RequestError } from './useNoteApi'
 
 export function useBoardWorkspace(
@@ -8,12 +8,17 @@ export function useBoardWorkspace(
 ) {
   const api = useNoteApi()
   const toast = useToast()
+  const offerUndo = useEntryUndo(() => {
+    void panel.loadBoards()
+    void load()
+  }, 'Вернуть')
   const id = computed(() => active.isBoards.value ? pages.board.value?.id : undefined)
   const cardId = computed(() => pages.board.value?.cardId)
   const board = shallowRef<Board>()
   const visible = computed(() => !!id.value && board.value?.id === id.value)
   const failed = ref(false)
   let request: AbortController | undefined
+  let latestLoad: Promise<void> | undefined
   let opener: HTMLElement | undefined
 
   function open(boardId: string, card?: string, replace?: boolean) {
@@ -34,10 +39,28 @@ export function useBoardWorkspace(
     if (board.value?.id === boardId) void load()
   }
 
+  function fromCalendar({ boardId, cardId }: { boardId: string, cardId: string }) {
+    const sectionId = active.catalog.value?.boards?.id
+    if (sectionId) pages.go({ sectionId, board: { id: boardId, cardId } })
+  }
+
   function showCard(card: string, button: HTMLElement) {
     if (!id.value) return
     opener = button
     open(id.value, card)
+  }
+
+  function copiedCard(card: string) {
+    // Окно карточки уже запросило содержимое доски. Список для панели обновляем отдельно.
+    void panel.loadBoards()
+    if (!id.value) return
+    opener = undefined
+    pages.moveCard(id.value, card)
+  }
+
+  function undoable(groupId: string, title: string) {
+    void panel.loadBoards()
+    offerUndo(groupId, title)
   }
 
   watch(cardId, (current, previous) => {
@@ -67,7 +90,7 @@ export function useBoardWorkspace(
     if (boardId === id.value) pages.go({ sectionId: null }, true)
   }
 
-  async function load() {
+  async function fetchBoard() {
     request?.abort()
     const boardId = id.value
     if (!boardId) return
@@ -91,12 +114,23 @@ export function useBoardWorkspace(
     }
   }
 
+  async function load() {
+    // Собственное событие SSE может заменить запрос после сохранения. Следующую
+    // правку разрешаем по версии последнего снимка, а не отменённого запроса.
+    let pending = latestLoad = fetchBoard()
+    await pending
+    while (pending !== latestLoad) {
+      pending = latestLoad
+      await pending
+    }
+  }
+
   async function save(commands: EntryCommand[], clientId = newClientId()) {
     try {
-      await api('/planner/entries', { method: 'POST', body: { clientId, commands } })
+      return await api<EntryResult>('/planner/entries', { method: 'POST', body: { clientId, commands } })
     }
     finally {
-      if (commands.some(command => command.op === 'create' || command.op === 'delete')) void panel.loadBoards()
+      if (commands.some(command => ['create', 'delete', 'copy', 'shelve'].includes(command.op))) void panel.loadBoards()
       await load()
     }
   }
@@ -107,5 +141,5 @@ export function useBoardWorkspace(
     void load()
   }, { immediate: true })
   onBeforeUnmount(() => request?.abort())
-  return { id, board, cardId, visible, failed, open, moved, showCard, fromChat, deleted, load, save }
+  return { id, board, cardId, visible, failed, open, moved, showCard, copiedCard, undoable, fromChat, fromCalendar, deleted, load, save }
 }

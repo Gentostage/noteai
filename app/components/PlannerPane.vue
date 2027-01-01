@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { SectionMeta } from '#shared/model'
+import type { PlannerCalendarBoardTarget } from '#shared/planner-calendar'
 import type { EntryDraft } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
 
@@ -13,6 +14,7 @@ defineProps<{
 }>()
 const emit = defineEmits<{
   open: [target: EntryTarget]
+  openBoardCard: [target: PlannerCalendarBoardTarget]
   changed: []
 }>()
 const tab = defineModel<string>('tab', { required: true })
@@ -49,7 +51,8 @@ function closeSearch() {
           <template #content="{ item }">
             <PlannerCalendar
               v-if="item.value === 'calendar' && tab === 'calendar'" v-model:day="day" :time-zone="timeZone" :desktop="desktop" :revision="revision"
-              @open="emit('open', { id: $event })" @create="emit('open', $event)" @changed="emit('changed')"
+              @open="emit('open', { id: $event })" @open-board-card="emit('openBoardCard', $event)"
+              @create="emit('open', $event)" @changed="emit('changed')"
             />
             <PlannerNotes
               v-if="item.value === 'tasks' && tab === 'tasks'" v-model:search-open="searchOpen" :search-id="searchId"

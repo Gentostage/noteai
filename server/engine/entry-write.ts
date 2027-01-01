@@ -1,5 +1,5 @@
-import { and, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
-import { maxEntryRelations, type EntryArea, type EntryCommand, type NotebookRestoreCommand } from '../../shared/planner'
+import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm'
+import { maxEntryRelations, type EntryCommand, type NotebookRestoreCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
@@ -9,10 +9,13 @@ import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
 import { entryLinkTargets, linkTitle, syncEntryLinks } from './entry-links'
 import { entryPeriod, reminderFor, rescheduled, shiftedPeriod, type EntryShift } from './entry-time'
 import { checkEntryTree } from './entry-tree'
-import { activeEntry, archiveUntil } from './entry-read'
+import { archiveUntil } from './entry-read'
+import { journalRow, nextPosition, reposition } from './entry-order'
+import { changeColumnCards, copyBoardEntry, destinationColumn } from './board-write'
 import { savedNotebookContent } from './entry-versions'
 import { EngineError } from './errors'
 import { scopeViolation, type ChatAccess } from './scope'
+import { cardTags, writeTag } from './tags'
 
 type Clock = { now: Date, timeZone: string, photoNames?: string[] }
 type Row = PlannerEntry
@@ -88,10 +91,6 @@ async function changeRelations(tx: Tx, before: string[], relate: string[], unrel
   return next
 }
 
-function journalRow(parentId: string, before: Row | null, after: Row, technical = false): Change {
-  return { kind: 'entry', parentId, before, after: technical ? Object.assign({}, after, { setupStep: true }) : after }
-}
-
 async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<Partial<Row>, 'labelSectionId' | 'archived' | 'area'>,
   { now, timeZone }: Clock, access?: ChatAccess, shift?: EntryShift) {
   if (!ids.length) return []
@@ -125,41 +124,6 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
   return after.map(row => journalRow(section, originals.get(row.id)!, row))
 }
 
-async function reposition(tx: Tx, section: string, area: EntryArea, row: Row, parentId: string | null, beforeId: string | null,
-  now: Date, access?: ChatAccess) {
-  const changes: Change[] = []
-  if (!beforeId) {
-    const result = await tx.execute<{ position: number }>(sql`select nextval('app.entries_position_seq')::int as position`)
-    return { position: result.rows[0]!.position, changes }
-  }
-  await access?.entry(beforeId, 'beforeId')
-  const rows = await tx.select({ id: entries.id, position: entries.position }).from(entries).where(and(
-    activeEntry(entries, now.toISOString()), parentId ? eq(entries.parentId, parentId) : isNull(entries.parentId),
-    eq(entries.area, area), access?.entryFilter(),
-  )).orderBy(entries.position, entries.id)
-  const others = rows.filter(r => r.id !== row.id)
-  const index = others.findIndex(r => r.id === beforeId)
-  if (index < 0) invalidEntry('Укажите соседнюю запись у выбранного родителя.')
-  // Берём существующие позиции, не меняя относительный порядок остальных записей.
-  const places = [...others.map(r => r.position), row.position].sort((a, b) => a - b)
-  const shifted = others.flatMap((item, i) => {
-    const position = places[i < index ? i : i + 1]!
-    return position === item.position ? [] : [{ entry_id: item.id, new_position: position }]
-  })
-  if (shifted.length) {
-    const ids = shifted.map(item => item.entry_id)
-    const old = await tx.select().from(entries).where(inArray(entries.id, ids))
-    const previous = new Map(old.map(item => [item.id, item]))
-    const next = await tx.update(entries).set({
-      position: sql`p.new_position`,
-      version: sql`version + 1`, updatedAt: now.toISOString(),
-    }).from(sql`jsonb_to_recordset(${JSON.stringify(shifted)}::jsonb) as p(entry_id uuid, new_position int)`)
-      .where(sql`${entries.id} = p.entry_id`).returning(getTableColumns(entries))
-    for (const item of next) changes.push(journalRow(section, previous.get(item.id)!, item, true))
-  }
-  return { position: places[index]!, changes }
-}
-
 export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookRestoreCommand], clock: Clock, access?: ChatAccess) {
   const { now, timeZone } = clock
   const at = now.toISOString()
@@ -173,6 +137,14 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     return id
   }
   async function run(cmd: EntryCommand | NotebookRestoreCommand) {
+    if (cmd.op === 'updateTag' || cmd.op === 'deleteTag') {
+      // Чаты меняют теги на карточках. Переименование и удаление во всём аккаунте — вручную.
+      if (access) scopeViolation()
+      const section = builtin.find(row => row.area === 'boards')
+      if (!section) throw new EngineError('NOT_FOUND', 'Раздел «Доски» не найден.')
+      changes.push(await writeTag(tx, section.id, cmd))
+      return
+    }
     const before = cmd.op === 'create' ? null : await writable(tx, resolve(cmd.id), clock, access, cmd.op === 'restore')
     if (before && 'expectedVersion' in cmd) checkVersion(before, cmd.expectedVersion)
     const parentId = cmd.op === 'create' || cmd.op === 'move'
@@ -221,10 +193,19 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     if (parent?.expiresAt) invalidEntry('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)
-    let related: string[] | undefined
+    const metadata: Partial<Pick<Row, 'tags' | 'dueDate' | 'related' | 'color'>> = {}
+    if ((cmd.op === 'create' || cmd.op === 'update') && cmd.color !== undefined) {
+      if (area !== 'boards' || !folder || !parent) invalidEntry('Цвет можно выбрать только у колонки доски.')
+      metadata.color = cmd.color
+    }
+    if ((cmd.op === 'create' || cmd.op === 'update') && (cmd.addTags || cmd.removeTags || cmd.dueDate !== undefined)) {
+      if (area !== 'boards' || folder) invalidEntry('Теги и срок доступны только в карточке доски.')
+      if (cmd.dueDate !== undefined) metadata.dueDate = cmd.dueDate
+      if (cmd.addTags || cmd.removeTags) metadata.tags = await cardTags(tx, section, before?.tags ?? [], cmd, changes)
+    }
     if ((cmd.op === 'create' || cmd.op === 'update') && (cmd.relate || cmd.unrelate)) {
       if (area !== 'boards' || folder) invalidEntry('Связь с заметкой или делом доступна только в карточке доски.')
-      related = await changeRelations(tx, before?.related ?? [], cmd.relate?.map(resolve) ?? [], cmd.unrelate?.map(resolve) ?? [], at)
+      metadata.related = await changeRelations(tx, before?.related ?? [], cmd.relate?.map(resolve) ?? [], cmd.unrelate?.map(resolve) ?? [], at)
     }
     let links = 'links' in cmd ? cmd.links?.map(link => ({ ...link, targetId: resolve(link.targetId) })) : undefined
     if (cmd.op === 'create') {
@@ -235,7 +216,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       checkArea(area, { ...data, labelSectionId: label })
       const [after] = await tx.insert(entries).values({
         ...data, area, parentId, labelSectionId: label, createdAt: at, updatedAt: at, createdBy: access ? 'ai' : 'user',
-        related, editedAt: at,
+        ...metadata, editedAt: at,
         reminder: reminderFor(cmd, data, area),
         reminderSetAt: data.startAt || data.startDate ? at : null,
         expiresAt: cmd.quick && !parentId ? quickExpiry(data, now, timeZone) : null, doneAt: data.done ? at : null,
@@ -246,9 +227,37 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       return
     }
     if (!before) invalidEntry('Выберите запись.')
+    if (cmd.op === 'sortColumn' || cmd.op === 'shelveColumn') {
+      if (area !== 'boards' || !folder || !parent) invalidEntry('Выберите колонку доски.')
+      const cards = await changeColumnCards(tx, section, before.id, now, cmd)
+      // Версия колонки защищает от повторной команды из другого окна даже при прежнем порядке.
+      const column = journalRow(section, before, await save(tx, before, {}, now), cmd.op === 'shelveColumn')
+      if (cmd.op === 'sortColumn') Object.assign(column.after, { columnSort: cmd.by })
+      changes.push(column, ...cards)
+      return
+    }
+    if (cmd.op === 'copy') {
+      if (cmd.ref && refs.has(cmd.ref)) invalidEntry('Имя локальной ссылки уже занято.')
+      const copy = await copyBoardEntry(tx, section, before, now, access)
+      if (cmd.ref) refs.set(cmd.ref, copy.id)
+      changes.push(...copy.changes)
+      return
+    }
     let patch: Partial<Row> = {}
     let shift: EntryShift | undefined
     const extra: Change[] = []
+    if (cmd.op === 'shelve' || cmd.op === 'moveToBoard') {
+      if (area !== 'boards' || folder || !parent) invalidEntry('Выберите карточку доски.')
+      if (cmd.op === 'moveToBoard') {
+        const board = await writable(tx, resolve(cmd.boardId), clock, access)
+        patch.parentId = await destinationColumn(tx, board, parent)
+      }
+      else if (cmd.shelved === Boolean(before.shelvedAt)) {
+        invalidEntry(cmd.shelved ? 'Карточка уже в архиве.' : 'Карточка не в архиве.')
+      }
+      patch.shelvedAt = cmd.op === 'shelve' && cmd.shelved ? at : null
+      if (!patch.shelvedAt) patch.position = await nextPosition(tx)
+    }
     if (cmd.op === 'pin') {
       if (area !== 'notes' || folder) invalidEntry('Закрепить можно только заметку.')
       patch.pinned = cmd.pinned
@@ -264,7 +273,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       }
       patch = { area, parentId, labelSectionId: label }
       if (area !== 'notes') {
-        const moved = await reposition(tx, section, area, before, parentId, cmd.beforeId ? resolve(cmd.beforeId) : null, now, access)
+        const moved = await reposition(tx, section, area, before, parentId, cmd.beforeId ? { beforeId: resolve(cmd.beforeId) } : null, now, access)
         extra.push(...moved.changes)
         patch.position = moved.position
       }
@@ -287,7 +296,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
       }
       const timing = entryPeriod(cmd, before, timeZone)
       shift = timing.shift
-      patch = { ...entryValues(data, before), ...timing.period, labelSectionId: label, ...(related && { related }),
+      patch = { ...entryValues(data, before), ...timing.period, labelSectionId: label, ...metadata,
         reminder: reminderFor(cmd, timing.period, area, before) }
       if (access && patch.body !== undefined) checkAttachments(before.body, patch.body, clock.photoNames)
     }

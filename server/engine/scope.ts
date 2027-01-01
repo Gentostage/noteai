@@ -359,6 +359,7 @@ export class ChatAccess {
   }
 
   async changeOwner({ kind, parentId, before, after }: Change, setupRules?: ReadonlyMap<string, string>) {
+    if (kind === 'tag') return this.requireArea('boards')
     if (kind === 'entry') {
       if (!('labelSectionId' in after) || (before && !('labelSectionId' in before))) scopeViolation()
       if (after.area) this.requireArea(after.area)

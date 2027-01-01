@@ -8,7 +8,7 @@ import { searchSchema, type SearchPage, type SearchRecord, type SearchResult } f
 import { withTransaction, type Tx } from '../db'
 import { entries, type Field } from '../db/schema'
 import { readHelpContent } from '../help/content'
-import { activeEntry } from './entry-read'
+import { listedEntry } from './entry-read'
 import { parse } from './errors'
 import { previewFieldLabel } from './event-preview'
 import { table } from './names'
@@ -90,7 +90,7 @@ async function searchEntries(tx: Tx, area: EntryArea, filter: Filter, timeZone: 
     headline: sql<string | null>`case when ${titleMatch} = 0 and ${combinedMatch} = 0 and ${entries.body} <> ''
       then ts_headline('russian', ${bodyAfterTitle}, ${anyWord}, ${headlineOptions}) end`,
     date: sql<string | null>`${formatDate(date, 'date')}`, done: sql<boolean>`${entries.done} is true`,
-  }).from(entries).where(and(eq(entries.area, area), eq(entries.folder, false), activeEntry(entries, now.toISOString()),
+  }).from(entries).where(and(eq(entries.area, area), eq(entries.folder, false), listedEntry(now.toISOString()),
     or(sql`${combinedMatch} > 0`, sql`to_tsvector('russian', ${text}) @@ ${words}`)))
     .orderBy(sql`${entries.done} is true`, desc(rank), desc(entries.updatedAt), entries.id)
     .offset(filter.offset).limit(filter.limit + 1)

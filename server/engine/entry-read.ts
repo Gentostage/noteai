@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { ChatScope } from '../../shared/chat'
 import { entryFileTokens, entryPreview } from '../../shared/entry-links'
 import {
-  entryLines, findEntriesSchema, type EntryDetail, type EntryPage, type EntryPreview, type NotebookPage, type NotebookPageItem, type NotebookTree,
+  entryLines, findEntriesSchema, type CardDetails, type EntryDetail, type EntryPage, type EntryPreview, type NotebookPage, type NotebookPageItem, type NotebookTree,
 } from '../../shared/planner'
 import { db, withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
@@ -18,6 +18,10 @@ type Context = { pool: Pool, timeZone?: string, now?: Date, scope?: ChatScope }
 
 export function activeEntry(t: { archived: AnyPgColumn, expiresAt: AnyPgColumn }, now: string) {
   return and(eq(t.archived, false), or(isNull(t.expiresAt), gt(t.expiresAt, now)))!
+}
+
+export function listedEntry(now: string) {
+  return and(activeEntry(entries, now), isNull(entries.shelvedAt))!
 }
 
 export function archiveUntil(timeZone: string) {
@@ -44,7 +48,7 @@ export function countedEntries(tx: Tx, now: string) {
     childCount: sql<number>`count(*)::int`.as('child_count'),
     taskCount: sql<number>`count(${entries.done})::int`.as('task_count'),
     doneCount: sql<number>`count(*) filter (where ${entries.done})::int`.as('done_count'),
-  }).from(entries).where(and(isNotNull(entries.parentId), activeEntry(entries, now)))
+  }).from(entries).where(and(isNotNull(entries.parentId), listedEntry(now)))
     .groupBy(entries.parentId).as('child_totals')
 }
 
@@ -56,16 +60,24 @@ export function entryCounts(totals: ReturnType<typeof countedEntries>) {
   }
 }
 
-function available(now: string, timeZone: string, archive: boolean) {
-  return archive
-    ? and(eq(entries.archived, false), lte(entries.expiresAt, now), sql`${archiveUntil(timeZone)} > ${now}::timestamptz`)
-    : activeEntry(entries, now)
+function expiredEntry(now: string, timeZone: string) {
+  return and(eq(entries.archived, false), lte(entries.expiresAt, now), sql`${archiveUntil(timeZone)} > ${now}::timestamptz`)
 }
 
-export function entryPreviews(tx: Tx, now: string) {
+const cardDetails = sql<CardDetails | null>`case when ${entries.area} = 'boards' and not ${entries.folder} then
+  json_build_object('dueDate', ${entries.dueDate}, 'shelved', ${entries.shelvedAt} is not null,
+    'tags', array(select t.name from unnest(${entries.tags}) with ordinality r(id, pos)
+      join app.tags t on t.id = r.id where not t.archived order by r.pos))
+  end`
+
+function preview({ card, ...item }: EntryPreview & { card?: CardDetails | null }): EntryPreview {
+  return card ? { ...item, ...card } : item
+}
+
+export function entryPreviews(tx: Tx, now: string, withCards = false) {
   const totals = countedEntries(tx, now)
   return tx.select({
-    ...entryPreviewColumns, ...entryCounts(totals),
+    ...entryPreviewColumns, ...entryCounts(totals), ...(withCards && { card: cardDetails }),
     checkedLines: entries.checkedLines,
     lineCount: sql<number>`case when ${entries.checkedLines} is null then 0 else
       (select count(*)::int from regexp_split_to_table(${entries.body}, E'[\\n\\r]+') line where line ~ '[^[:space:]]') end`,
@@ -107,22 +119,26 @@ export async function readNotebookPage(limit: number, { pool }: Pick<Context, 'p
 
 export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now = new Date(), scope }: Context): Promise<EntryPage> {
   const filter = parse(findEntriesSchema, input)
-  const { query, from, to, labelSectionId, parentId, state, list, offset, limit } = filter
+  const { query, tag, from, to, labelSectionId, parentId, state, list, offset, limit } = filter
   const at = now.toISOString()
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
-    const area = filter.area ?? (filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
+    const area = filter.area ?? (tag ? 'boards' : filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
     if (area) access?.requireArea(area)
+    if (tag && area !== 'boards') throw new EngineError('VALIDATION', 'По тегу можно искать только карточки досок.')
     if (filter.folder && area !== 'boards') access?.requireArea('notes')
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
     const text = sql`${entries.title} || ' ' || ${entries.body}`
-    const start = sql`coalesce(${entries.startDate}, (${entries.startAt} AT TIME ZONE ${timeZone})::date)`
-    const end = sql`coalesce(${entries.endDate}, (${entries.endAt} AT TIME ZONE ${timeZone})::date, ${start})`
-    const order = list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)]
+    const archive = area === 'boards' && list === 'archive'
+    const start = area === 'boards' ? entries.dueDate : sql`coalesce(${entries.startDate}, (${entries.startAt} AT TIME ZONE ${timeZone})::date)`
+    const end = area === 'boards' ? entries.dueDate : sql`coalesce(${entries.endDate}, (${entries.endAt} AT TIME ZONE ${timeZone})::date, ${start})`
+    const order = archive ? [desc(entries.shelvedAt)] : list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)]
       : query && area === 'notes' ? [desc(sql`lower(${entries.title}) = lower(${query})`)] : []
-    const items = await entryPreviews(tx, at).where(and(
-      available(at, timeZone, list === 'archive'), access?.entryFilter(), area ? eq(entries.area, area) : undefined,
+    const items = await entryPreviews(tx, at, area === 'boards' || !area).where(and(
+      archive ? and(activeEntry(entries, at), isNotNull(entries.shelvedAt)) : list === 'archive' ? expiredEntry(at, timeZone) : listedEntry(at),
+      access?.entryFilter(), area ? eq(entries.area, area) : undefined,
+      tag ? sql`exists (select 1 from app.tags t where not t.archived and t.id = any(${entries.tags}) and lower(t.name) = lower(${tag}))` : undefined,
       filter.folder === undefined ? undefined : eq(entries.folder, filter.folder),
       state === 'note' ? eq(entries.folder, false) : undefined,
       list === 'quick' ? isNotNull(entries.expiresAt) : list === 'tree' ? isNull(entries.expiresAt) : undefined,
@@ -134,7 +150,7 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
       from ? sql`${end} >= ${from}::date` : undefined, to ? sql`${start} <= ${to}::date` : undefined,
     )).orderBy(...order, ...area === 'notes' ? notebookOrder : [entries.position, entries.id])
       .offset(offset).limit(limit + 1)
-    return { items: items.slice(0, limit), more: items.length > limit }
+    return { items: items.slice(0, limit).map(preview), more: items.length > limit }
   }, 'read')
 }
 
@@ -145,16 +161,16 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
     const access = await chatAccess(tx, scope)
     const totals = countedEntries(tx, at)
     const [row] = await tx.select({
-      ...entryPreviewColumns, ...entryCounts(totals),
+      ...entryPreviewColumns, ...entryCounts(totals), card: cardDetails,
       checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt), related: entries.related,
     }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id)).where(and(
-      eq(entries.id, entryId), access?.entryFilter(), or(available(at, timeZone, false), available(at, timeZone, true)),
+      eq(entries.id, entryId), access?.entryFilter(), or(activeEntry(entries, at), expiredEntry(at, timeZone)),
     ))
     if (!row) {
       if (access?.sectionId) scopeViolation()
       throw new EngineError('NOT_FOUND', 'Запись не найдена или удалена.')
     }
-    const { related: relatedIds, ...entry } = row
+    const { related: relatedIds, card, ...entry } = row
     const path: EntryDetail['path'] = []
     if (entry.parentId) {
       const { rows } = await tx.execute<{ id: string, title: string, label: string | null }>(sql`
@@ -170,14 +186,14 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
         path.push({ id: row.id, title: row.title })
       }
     }
-    const children: EntryPreview[] = entry.childCount ? await entryPreviews(tx, at)
-      .where(and(eq(entries.parentId, entryId), access?.entryFilter(), activeEntry(entries, at)))
+    const children = entry.childCount ? await entryPreviews(tx, at, entry.area === 'boards')
+      .where(and(eq(entries.parentId, entryId), access?.entryFilter(), listedEntry(at)))
       .orderBy(...entry.area === 'notes' ? notebookOrder : [entries.position, entries.id]) : []
     const relations = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
     const related = entry.area === 'boards' && !entry.folder ? await readRelatedEntries(tx, relatedIds, at) : undefined
     const files = scope || entry.folder || entry.expiresAt || entry.checkedLines
       ? [] : await resolveFiles(tx, entryFileTokens(entry.body).map(token => token.name))
-    return { entry: { ...entry, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children, files, ...relations,
+    return { entry: { ...entry, ...card, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children: children.map(preview), files, ...relations,
       ...(related && { related }) }
   }, 'read')
 }

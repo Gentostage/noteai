@@ -110,7 +110,9 @@ function chooseAction(action: Action) {
     case 'delete':
       if (target.type !== 'group') {
         dialogOpener = opener
-        confirmation.value = target
+        confirmation.value = target.type === 'board'
+          ? { ...target, board: props.boards.find(board => board.id === target.board.id) ?? target.board }
+          : target
       }
       break
     case 'move':
@@ -144,7 +146,7 @@ const confirmationText = computed(() => {
 })
 
 function boardCount(current: BoardSummary) {
-  return props.boards.find(board => board.id === current.id)?.cardCount ?? current.cardCount
+  return current.cardCount + current.shelvedCount
 }
 
 const confirmationDescription = computed(() => {

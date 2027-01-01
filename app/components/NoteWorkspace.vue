@@ -28,6 +28,7 @@ const journalRevision = ref(0)
 const journalOpener = shallowRef<HTMLElement>()
 const selectedGoal = shallowRef<{ goal: GoalView, opener: HTMLElement }>()
 const sectionControls = useTemplateRef('sectionControls')
+const boardPage = useTemplateRef('boardPage')
 const notesPane = useTemplateRef('notesPane')
 const entryEditor = useTemplateRef('entryEditor')
 const notesRevision = ref(0)
@@ -145,7 +146,8 @@ function noteOpened(entry: NonNullable<MemoryPage['entry']>) {
 }
 
 function focusMenu() {
-  if (sectionControls.value) sectionControls.value.focusMenu()
+  if (boardVisible.value) boardPage.value?.focusMenu()
+  else if (sectionControls.value) sectionControls.value.focusMenu()
   else if (hasPanel.value) sidebar.value?.focusCurrent()
   else panelButton.value?.$el.focus({ preventScroll: true })
 }
@@ -260,7 +262,8 @@ const chatStore = useNoteChat((changes) => {
     target === 'planner' || target === 'notes' || target === 'boards'))
   if (!entries || entries.length) {
     entryUpdates.value = entries ?? []
-    if (!isBoards.value && affects(isNotebook.value ? 'notes' : 'planner')) plannerRevision.value++
+    if ((!isBoards.value && affects(isNotebook.value ? 'notes' : 'planner'))
+      || (isPlanner.value && plannerTab.value === 'calendar' && affects('boards'))) plannerRevision.value++
     if (isBoards.value) void boardWorkspace.load()
   }
   if (affects('notes')) void panel.loadTree()
@@ -617,7 +620,7 @@ const sidebarEvents = {
           title="Новая заметка" @click="openEntry({ area: 'notes' })"
         />
         <SessionControls
-          v-if="section && !help && !memory && !plannerPage" ref="sectionControls"
+          v-if="section && !help && !memory && !plannerPage && !boardVisible" ref="sectionControls"
           :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
           :sort-fields="!wide ? fields : undefined" :sort="sectionView?.records?.sort" :overview-editing="overviewEditing"
           @sort="(key, direction) => sectionView?.records?.changeSort(key, direction)"
@@ -639,8 +642,9 @@ const sidebarEvents = {
           @open="showSource" @open-calculation="showCalculation" @open-goal="showGoal" @suggest="suggestOverview"
         />
         <BoardPage
-          v-if="board && (boardVisible || plannerPage || memory || help)" :key="board.id" :board="board" :visible="boardVisible"
+          v-if="board && (boardVisible || plannerPage || memory || help)" ref="boardPage" :key="board.id" :board="board" :visible="boardVisible"
           :time-zone="session.timeZone" :save="boardWorkspace.save" @open="boardWorkspace.showCard"
+          @copied="boardWorkspace.open" @undoable="boardWorkspace.undoable" @memory="openMemory('section')"
         />
         <UAlert
           v-if="isBoards && !help && boardFailed" color="error" variant="soft" title="Не удалось загрузить доску."
@@ -651,6 +655,7 @@ const sidebarEvents = {
           v-model:tab="plannerTab" v-model:day="plannerDay" class="flex-1"
           :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
           :store="entryDrafts" :drafts="taskDrafts" :revision="visibleListRevision" @changed="treeChanged" @open="openEntry"
+          @open-board-card="boardWorkspace.fromCalendar"
         />
         <NotebookPage
           v-if="isNotebook" v-show="notesPage" :visible="notesPage" :revision="visibleListRevision"
@@ -698,8 +703,9 @@ const sidebarEvents = {
 
     <BoardCardDialog
       v-if="isBoards && pages.board.value && cardId" :key="cardId" :board-id="pages.board.value.id" :board="board" :card-id="cardId"
-      :store="entryDrafts" :time-zone="session.timeZone"
-      @close="pages.back" @open="openEntry" @changed="boardWorkspace.load" @entries-changed="treeChanged" @deleted="boardsChanged" @moved="boardWorkspace.moved"
+      :store="entryDrafts" :time-zone="session.timeZone" :reload-board="boardWorkspace.load" :boards="boards"
+      @copied="boardWorkspace.copiedCard" @undoable="boardWorkspace.undoable" @restored="panel.loadBoards"
+      @close="pages.back" @open="openEntry" @entries-changed="treeChanged" @deleted="boardsChanged" @moved="boardWorkspace.moved"
     />
     <ChatPane
       v-if="!usersOpen" v-show="!wide || chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"

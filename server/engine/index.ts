@@ -112,6 +112,7 @@ export async function changeEntries(input: unknown, context: ChangeContext & { e
     throw new EngineError('VALIDATION', 'Возврат версии доступен только отдельной ручной правкой.')
   }
   if (editId && (context.scope || context.messageId || entries.length !== 1
+    || 'addTags' in first || 'removeTags' in first || 'dueDate' in first || 'color' in first
     || (first.op !== 'create' && !(first.op === 'update' && first.expectedVersion)))) {
     throw new EngineError('VALIDATION', 'Автосохранение доступно только для одной ручной правки с версией или новой записи.')
   }

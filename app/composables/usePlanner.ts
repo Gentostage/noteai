@@ -15,6 +15,28 @@ export function useQuickNoteClock(expirations: () => (string | null)[], timeZone
   return now
 }
 
+export function useEntryUndo(changed: () => void, label = 'Отменить') {
+  const api = useNoteApi()
+  const toast = useToast()
+  return function offerUndo(groupId: string, title: string) {
+    const clientId = newClientId()
+    async function undo() {
+      try {
+        await api('/undo', { method: 'POST', notifySelf: true, body: { groupId, clientId } })
+        changed()
+      }
+      catch (error) {
+        toast.add({
+          color: 'error',
+          title: error instanceof RequestError ? error.message : 'Не удалось отменить изменение.',
+          actions: [{ label: 'Повторить', onClick: undo }],
+        })
+      }
+    }
+    toast.add({ title, duration: 8000, actions: [{ label, onClick: undo }] })
+  }
+}
+
 export function useEntryAction(changed: () => void) {
   const api = useNoteApi()
   const toast = useToast()

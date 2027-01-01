@@ -10,9 +10,12 @@ export const plannerCalendarSchema = z.strictObject({ from: calendarDate, to: ca
     { path: ['to'], message: 'Выберите не более 366 дней календаря за один запрос.' })
 
 export type PlannerCalendarEntry = { kind: 'entry', entry: EntryPreview, contextLabel: string | null }
+export type PlannerCalendarBoardTarget = { boardId: string, cardId: string }
+export type PlannerCalendarBoardCard = PlannerCalendarBoardTarget & { kind: 'boardCard', title: string, boardTitle: string }
+export type PlannerCalendarItem = PlannerCalendarEntry | PlannerCalendarBoardCard
 
 export type PlannerCalendar = {
   overdue: PlannerCalendarEntry[]
-  days: { date: string, items: PlannerCalendarEntry[] }[]
+  days: { date: string, items: PlannerCalendarItem[] }[]
   undatedTasks: EntryPreview[]
 }

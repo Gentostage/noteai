@@ -43,6 +43,7 @@ function dependencies(parentId: string | null, snapshot: Snapshot, ids: Set<stri
     if (snapshot.parentId) ids.add(snapshot.parentId)
     if (snapshot.labelSectionId) ids.add(snapshot.labelSectionId)
     for (const id of snapshot.related ?? []) ids.add(id)
+    for (const id of snapshot.tags ?? []) ids.add(id)
   }
 }
 

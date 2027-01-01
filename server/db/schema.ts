@@ -14,6 +14,7 @@ import { widgetSizes, type WidgetBinding, type WidgetBlock, type WidgetStyle } f
 import { replyKinds, type ChatTransition, type PhotoPlan, type StoredChatTarget } from '../../shared/chat'
 import type { RuleItem, RuleSuggestion } from '../../shared/rules'
 import { entryAreas, maxEntryRelations, type EntryBinding } from '../../shared/planner'
+import { boardColors, maxCardTags } from '../../shared/boards'
 import type { Reminder } from '../../shared/reminders'
 import type { ModelPricing } from '../assistant/pricing'
 
@@ -21,7 +22,7 @@ export const app = pgSchema('app')
 export const data = pgSchema('data')
 export const fieldType = app.enum('field_type', fieldTypeNames)
 export const aggregate = app.enum('aggregate', aggregateNames)
-export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal'])
+export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal', 'tag'])
 
 export const catalogState = app.table('catalog_state', {
   id: integer().primaryKey().default(1),
@@ -78,6 +79,19 @@ export const sections = app.table('sections', {
   uniqueIndex('active_section_name').on(sql`lower(${t.name})`).where(sql`not ${t.archived} and ${t.builtin} is null`),
 ])
 
+const palette = sql.raw(boardColors.map(color => `'${color}'`).join(', '))
+export const tags = app.table('tags', {
+  id: uuid().primaryKey().defaultRandom(),
+  name: text().notNull(),
+  color: text({ enum: boardColors }).notNull(),
+  version: integer().notNull().default(1),
+  archived: boolean().notNull().default(false),
+}, t => [
+  uniqueIndex('active_tag_name').on(sql`lower(${t.name})`).where(sql`not ${t.archived}`),
+  check('tag_name', sql`${t.name} ~ '[^[:space:]]' and char_length(${t.name}) <= 40`),
+  check('tag_color', sql`${t.color} in (${palette})`),
+])
+
 const instant = (name: string) => timestamp(name, { withTimezone: true, mode: 'string' })
 export const entries = app.table('entries', {
   id: uuid().primaryKey().defaultRandom(),
@@ -88,6 +102,10 @@ export const entries = app.table('entries', {
   title: text().notNull().default(''),
   body: text().notNull().default(''),
   related: uuid().array().notNull().default(sql`'{}'::uuid[]`),
+  tags: uuid().array().notNull().default(sql`'{}'::uuid[]`),
+  dueDate: date('due_date'),
+  shelvedAt: instant('shelved_at'),
+  color: text({ enum: boardColors }),
   labelSectionId: uuid('label_section_id').references(() => sections.id),
   done: boolean(),
   doneAt: instant('done_at'),
@@ -132,6 +150,16 @@ export const entries = app.table('entries', {
     when ${t.area} = 'boards' and not ${t.folder} and array_ndims(${t.related}) = 1 and array_lower(${t.related}, 1) = 1
       then cardinality(${t.related}) <= ${sql.raw(String(maxEntryRelations))} and array_position(${t.related}, null) is null
     else false end`),
+  check('entry_card', sql`(${t.area} = 'boards' and not ${t.folder}) or
+    (${t.dueDate} is null and ${t.shelvedAt} is null and cardinality(${t.tags}) = 0)`),
+  check('entry_tags', sql`case
+    when cardinality(${t.tags}) = 0 then true
+    when array_ndims(${t.tags}) = 1 and array_lower(${t.tags}, 1) = 1
+      then cardinality(${t.tags}) <= ${sql.raw(String(maxCardTags))} and array_position(${t.tags}, null) is null
+    else false end`),
+  check('entry_column_color', sql`${t.color} is null or (${t.area} = 'boards' and ${t.folder}
+    and ${t.parentId} is not null and ${t.color} in (${palette}))`),
+  index('entry_due_date').on(t.dueDate).where(sql`not ${t.archived} and ${t.shelvedAt} is null and ${t.dueDate} is not null`),
   index('entry_area_order').on(t.area, t.position, t.id).where(sql`not ${t.archived}`),
   index('entry_children').on(t.parentId, t.position).where(sql`not ${t.archived}`),
   index('entry_board_related').using('gin', t.related).where(sql`${t.area} = 'boards' and not ${t.archived} and not ${t.folder}`),
@@ -455,14 +483,12 @@ type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
 // Прежние снимки журнала сохраняют форму записи на момент изменения.
-export type PlannerEntry = Omit<typeof entries.$inferSelect, 'pinned' | 'editedAt' | 'related'> & {
-  pinned?: boolean
-  editedAt?: string | null
-  related?: string[]
-  links?: EntryBinding[]
-}
+type LaterEntryFields = 'pinned' | 'editedAt' | 'related' | 'tags' | 'dueDate' | 'shelvedAt' | 'color'
+export type PlannerEntry = Omit<typeof entries.$inferSelect, LaterEntryFields>
+  & Partial<Pick<typeof entries.$inferSelect, LaterEntryFields>> & { links?: EntryBinding[] }
+export type Tag = typeof tags.$inferSelect
 export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }
-export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot)
+export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot | Tag)
   & { goalResults?: GoalView[] }
 
 export const journal = app.table('journal', {

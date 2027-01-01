@@ -97,11 +97,22 @@ function continueList(view: EditorView) {
   return true
 }
 
+function appendTask() {
+  const view = instance.value
+  if (!view || view.state.readOnly) return
+  const { doc } = view.state
+  const last = doc.line(doc.lines)
+  const insert = last.text === '- [ ] ' ? '' : (last.length ? '\n' : '') + '- [ ] '
+  view.dispatch({ changes: { from: doc.length, insert }, selection: { anchor: doc.length + insert.length },
+    scrollIntoView: true, userEvent: 'input' })
+  view.focus()
+}
+
 function startEditing() { instance.value?.focus() }
 function finish() { instance.value?.contentDOM.blur() }
 function find(opener: HTMLElement) { finder.value?.open(opener) }
 function closeFind() { finder.value?.close(false) }
-defineExpose({ startEditing, finish, find, closeFind, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
+defineExpose({ startEditing, finish, find, closeFind, appendTask, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
 
 function chosenLinks() {
   const known = new Map(props.links.map(item => [item.targetId, item]))

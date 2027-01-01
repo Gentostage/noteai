@@ -205,7 +205,7 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
       union all
       select g.id, case
           when j.kind = 'record' then t.name
-          when j.kind = 'goal' then j.after->>'name'
+          when j.kind in ('goal', 'tag') then j.after->>'name'
           when j.kind = 'widget' then 'Настройка обзора'
           when j.kind = 'entry' and j.after->>'clearedAt' is not null then 'Быстрая заметка'
           when j.kind = 'entry' and j.after->>'area' = 'notes' then coalesce(nullif(j.after->>'title', ''), 'Заметка')
@@ -217,11 +217,11 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
           when j.kind = 'entry' and j.after->>'area' = 'boards' then 'Доски'
           when j.kind = 'entry' then 'Ежедневник' else 'Профиль' end),
         g.position::bigint * 2 + 1, true
-      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'goal', 'record', 'widget')
+      from ${changeGroups} g join ${journal} j on j.group_id = g.id and j.position = 0 and j.kind in ('rule', 'entry', 'tag', 'goal', 'record', 'widget')
         left join ${collections} t on j.kind = 'record' and t.id = j.parent_id
         left join ${sections} s on s.id = case
           when j.kind = 'record' then t.section_id
-          when j.kind = 'entry' then j.parent_id else (j.after->>'sectionId')::uuid end
+          when j.kind in ('entry', 'tag') then j.parent_id else (j.after->>'sectionId')::uuid end
       where g.message_id is null and g.undo_of is null
     )
     select * from entries

@@ -69,7 +69,7 @@ export function checkArea(area: EntryArea, row: Partial<Row>) {
     if (!row.title?.trim()) invalidEntry('Укажите название карточки.')
     if (row.labelSectionId || row.startDate || row.startAt || row.endDate || row.endAt || row.done != null || row.doneAt
       || row.reminder || row.reminderSetAt || row.checkedLines || row.expiresAt || row.pinned) {
-      invalidEntry('На доске нельзя указать метку раздела, даты, статус дела, напоминание, галочки списка, срок хранения и закрепление.')
+      invalidEntry('На доске нельзя указать метку раздела, период ежедневника, статус дела, напоминание, срок хранения и закрепление. Для срока карточки используйте dueDate.')
     }
   }
 }

@@ -12,6 +12,7 @@ const forms: Record<DisplayKind, [string, string, string, 'm' | 'f' | 'n']> = {
   board: ['доска', 'доски', 'досок', 'f'],
   column: ['колонка', 'колонки', 'колонок', 'f'],
   card: ['карточка', 'карточки', 'карточек', 'f'],
+  tag: ['тег', 'тега', 'тегов', 'm'],
   entryToNotes: ['запись из ежедневника в заметки', 'записи из ежедневника в заметки', 'записей из ежедневника в заметки', 'f'],
   entryToPlanner: ['запись из заметок в ежедневник', 'записи из заметок в ежедневник', 'записей из заметок в ежедневник', 'f'],
   section: ['раздел', 'раздела', 'разделов', 'm'],
@@ -58,6 +59,8 @@ export function changeAction({ kind, before, after }: Entry): Action {
     if (after.archived && !before.archived) return 'delete'
     if (before.archived && !after.archived) return 'restore'
     if (entryArea(before) !== entryArea(after)) return 'move'
+    if (after.shelvedAt && !before.shelvedAt) return 'archive'
+    if (before.shelvedAt && !after.shelvedAt) return 'restore'
     // Истечение определяется на момент изменения. Старые действия не меняют подпись со временем.
     if (!after.archived && before.expiresAt && after.updatedAt && before.expiresAt !== after.expiresAt) {
       const updated = Date.parse(after.updatedAt)
@@ -72,7 +75,7 @@ export function changeAction({ kind, before, after }: Entry): Action {
     if (before.body === after.body && marks) return marks > 0 ? 'mark' : 'unmark'
     return 'edit'
   }
-  if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule', 'goal'].includes(kind) ? 'delete' : 'archive'
+  if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule', 'goal', 'tag'].includes(kind) ? 'delete' : 'archive'
   return hidden(before) ? 'restore' : 'edit'
 }
 

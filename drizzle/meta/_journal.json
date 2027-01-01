@@ -211,6 +211,13 @@
       "when": 1798734667646,
       "tag": "0029_boards",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798808357225,
+      "tag": "0030_board_depth",
+      "breakpoints": true
     }
   ]
 }

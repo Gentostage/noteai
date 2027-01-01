@@ -18,6 +18,9 @@ export function describeChange(changes: Change[], { affectsChat = false, byMessa
       else if (highlights.has(after.id) || highlights.size < maxIds) highlights.set(after.id, after.version)
     }
     switch (kind) {
+      case 'tag':
+        targets.add('boards')
+        break
       case 'entry':
         // Переименование доски и перенос колонки меняют подпись всех обратных ссылок её карточек.
         if (before && 'body' in before && 'body' in after && after.area === 'boards' && after.folder

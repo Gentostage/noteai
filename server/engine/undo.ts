@@ -11,6 +11,7 @@ import { EngineError } from './errors'
 import { checkEntryTree } from './entry-tree'
 import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
 import { restoreEntry } from './entry-write'
+import { restoreTag } from './tags'
 import { restoreGoal } from './goals'
 import { validateComputedField } from './query'
 import { writeEdge, writeRecord } from './records'
@@ -39,10 +40,11 @@ async function estimateVersion(tx: Tx, snapshot: RecordSnapshot, position: numbe
   return snapshot.version
 }
 
-async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change> {
+async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change | undefined> {
   const { kind, parentId, before, after } = change
   if (kind === 'goal') return restoreGoal(tx, change, expectedVersion, access)
   if (kind === 'entry') return restoreEntry(tx, change, expectedVersion, access, now)
+  if (kind === 'tag') return restoreTag(tx, change, expectedVersion)
   if (kind === 'rule') return restoreRule(tx, change, expectedVersion, access)
   if (kind === 'record' && 'values' in after) {
     const original = before && 'values' in before ? before : null
@@ -181,6 +183,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
         expected = await estimateVersion(tx, entry.after, position)
       }
       const restored = await reverse(tx, entry, timeZone, expected, sectionAccess, now)
+      if (!restored) continue
       if (legacyPlacement(entry)) legacy.push(restored)
       if ('setupStep' in entry.after) Object.assign(restored.after, { setupStep: true })
       changes.push(restored)

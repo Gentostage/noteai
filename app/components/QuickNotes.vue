@@ -17,6 +17,7 @@ const inputLabel = computed(() => props.inTasks ? 'Быстрая запись' 
 const api = useNoteApi()
 const { vChatRow } = useChatHighlights()
 const toast = useToast()
+const offerUndo = useEntryUndo(() => emit('changed'))
 const hintId = useId()
 const root = useTemplateRef('root')
 const list = useTemplateRef('list')
@@ -289,24 +290,6 @@ async function resolve(keepLocal: boolean) {
   }
   props.store.discard(draft)
   if (editor.value === current) collapse(true)
-}
-
-function offerUndo(groupId: string, title: string) {
-  const clientId = newClientId()
-  async function undo() {
-    try {
-      await api('/undo', { method: 'POST', notifySelf: true, body: { groupId, clientId } })
-      emit('changed')
-    }
-    catch (error) {
-      toast.add({
-        color: 'error',
-        title: error instanceof RequestError ? error.message : 'Не удалось отменить изменение.',
-        actions: [{ label: 'Повторить', onClick: undo }],
-      })
-    }
-  }
-  toast.add({ title, duration: 8000, actions: [{ label: 'Отменить', onClick: undo }] })
 }
 
 async function transfer(entry: QuickEntry, target: 'planner' | 'notes' | 'archive') {

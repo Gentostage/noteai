@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { entryTitle, type EntryPreview } from '#shared/planner'
+import type { PlannerCalendarBoardCard, PlannerCalendarBoardTarget } from '#shared/planner-calendar'
 import { calendarPeriod } from '~/utils/plannerCalendar'
 import { plannerDaySlots, plannerHourHeight, plannerLineHeight, plannerMinutes, type layoutPlannerDay, type plannerDayBounds, type PlannerHour } from '~/utils/plannerDay'
 
@@ -9,11 +10,17 @@ const props = defineProps<{
   time: Intl.DateTimeFormat
   bounds: ReturnType<typeof plannerDayBounds>
   layout: ReturnType<typeof layoutPlannerDay>
+  boardCards: PlannerCalendarBoardCard[]
   children: Map<string | null, EntryPreview[]>
   locked: boolean
   pending: ReadonlySet<string>
 }>()
-const emit = defineEmits<{ open: [id: string], mark: [entry: EntryPreview], create: [period: PlannerHour] }>()
+const emit = defineEmits<{
+  open: [id: string]
+  openBoardCard: [target: PlannerCalendarBoardTarget]
+  mark: [entry: EntryPreview]
+  create: [period: PlannerHour]
+}>()
 const scroll = useTemplateRef('scroll')
 const slotIndex = ref(0)
 const now = ref(Date.now())
@@ -78,15 +85,27 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    v-if="allDay.length" aria-label="Весь день" data-testid="planner-day-all-day"
+    v-if="allDay.length || boardCards.length" aria-label="Весь день" data-testid="planner-day-all-day"
     class="day-all-day min-w-0 shrink-0"
   >
     <ul class="min-w-0 divide-y divide-default">
       <PlannerDayRow
         v-for="row in allDay" :key="row.entry.id" :entry="row.entry" :context="row.context" :nested="row.nested"
-        :when="row.when" :pending="pending.has(row.entry.id)" :locked="locked"
+        :when="row.when" :pending="pending.has(row.entry.id)" :locked="locked" class="day-entry"
         @open="emit('open', $event)" @mark="emit('mark', $event)"
       />
+      <li v-for="{ boardId, cardId, title, boardTitle } in boardCards" :key="cardId" class="min-w-0">
+        <button
+          type="button" class="flex min-h-11 w-full min-w-0 items-start gap-[13px] rounded-lg py-2.5 text-start hover:bg-elevated"
+          data-testid="planner-calendar-board-card" :data-entry-id="cardId" @click="emit('openBoardCard', { boardId, cardId })"
+        >
+          <UIcon name="i-lucide-kanban" aria-hidden="true" class="mt-1 size-[18px] shrink-0 text-muted" />
+          <span class="min-w-0 wrap-anywhere">
+            <InlineText :text="title" class="text-highlighted" />
+            <InlineText :text="boardTitle" class="block text-xs text-muted" />
+          </span>
+        </button>
+      </li>
     </ul>
   </section>
   <div ref="scroll" role="region" aria-label="Расписание по часам" data-testid="planner-day-grid" class="min-h-48 flex-1 overflow-y-auto overscroll-contain">
@@ -127,7 +146,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.day-all-day :deep(li > :first-child) {
+.day-all-day :deep(.day-entry > :first-child) {
   margin-inline-start: -13px;
 }
 

@@ -164,6 +164,41 @@ it('Главная создаёт связанное дело и меняет к
   await expect(readEntry(taskId, context())).rejects.toMatchObject({ code: 'NOT_FOUND' })
 })
 
+it('чат досок и Главная видят теги и срок, отличают архив карточек от быстрых заметок и копируют карточку', async () => {
+  const { boards } = await describeCatalog({ pool })
+  const { refs } = await changeEntries([...newBoard('Пробный тираж'), newCard('Выбрать бумагу')], context())
+  const id = refs.card!
+  const day = '2031-02-20'
+  const card = { id, tags: ['Проба', 'Бумага'], dueDate: day, shelved: false }
+  const tagged = await send({ sectionId: boards!.id, text: 'Поставь теги «Проба» и «Бумага» и срок на 20 февраля' }, [[
+    change([{ op: 'update', id, expectedVersion: 1, addTags: card.tags, dueDate: day }], 'Добавил теги и срок.'),
+  ]])
+  expect(tagged.reply.undo).toBe('available')
+  expect(tagged.reply.targets).toMatchObject([{ kind: 'entry', id }])
+  const results = await send({ sectionId: null, text: 'Найди карточки по тегу и сроку, убери эту в архив' }, [
+    [call('findEntries', { area: 'boards', tag: 'бумага', from: day, to: day }),
+      call('findEntries', { area: 'boards', tag: 'Проба', to: '2031-02-19' })],
+    [call('readEntry', { id }), call('readEntry', { id: refs.column })],
+    [change([{ op: 'shelve', id, expectedVersion: 2, shelved: true }], 'Убрал в архив.')],
+  ])
+  expect(results.outputs).toMatchObject([
+    { items: [card] }, { items: [] }, { entry: card }, { children: [card] },
+  ])
+  const restored = await send({ sectionId: boards!.id, text: 'Верни из архива, сними срок и один тег. Сделай копию' }, [
+    [call('findEntries', { tag: 'проба' }), call('findEntries', { tag: 'ПРОБА', list: 'archive', from: day })],
+    [change([
+      { op: 'shelve', id, expectedVersion: 3, shelved: false },
+      { op: 'update', id, expectedVersion: 4, removeTags: ['Проба'], dueDate: null },
+      { op: 'copy', id, expectedVersion: 5, ref: 'duplicate' },
+    ], 'Вернул и скопировал.')],
+  ])
+  expect(restored.outputs).toMatchObject([{ items: [] }, { items: [{ ...card, shelved: true }] }])
+  expect(restored.reply.targets).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Выбрать бумагу, копия' })]))
+  expect((await readEntry(refs.column!, context())).children).toMatchObject([
+    { id, tags: ['Бумага'], dueDate: null }, { title: 'Выбрать бумагу, копия', tags: ['Бумага'], dueDate: null },
+  ])
+})
+
 it('проверяет цели доски и карточки при ответе и перечитывании истории', async () => {
   const { boards, notes, planner } = await describeCatalog({ pool })
   const { refs } = await changeEntries([...newBoard('Макеты'), newCard('Плоскость')], context())
@@ -174,7 +209,7 @@ it('проверяет цели доски и карточки при ответ
   const target = { kind: 'entry', id: refs.card, label: 'Плоскость', area: 'boards', sectionId: boards!.id }
   expect(opened.done).toMatchObject({ windowId: opened.windowId, target: { ...target, open: true } })
   expect(opened.reply.targets).toEqual([target])
-  await changeEntries([{ op: 'update', id: refs.card!, expectedVersion: 1, title: 'Контур' }], context())
+  await changeEntries([{ op: 'update', id: refs.card!, expectedVersion: 1, title: 'Контур', addTags: ['Калька'], dueDate: '2031-01-02' }], context())
   const later = await send({ sectionId: boards!.id, chatId: opened.request.chatId, text: 'Как она называется?' }, [])
   expect(JSON.parse(later.inputs[0]!.data).lastTargets).toEqual([{ kind: 'entry', id: refs.card, label: 'Контур' }])
   expect(later.done).not.toHaveProperty('target')
@@ -189,6 +224,7 @@ it('проверяет цели доски и карточки при ответ
   for (const sectionId of [notes!.id, planner!.id, sections.custom!]) {
     const hidden = await send({ sectionId, text: 'Открой доску' }, [[
       call('findEntries', { list: 'titles', query: 'Контур' }), call('readEntry', { id: refs.card }),
+      call('findEntries', { tag: 'Калька' }),
     ]], {
       kind: 'clarification', text: 'Какую запись здесь открыть?', targets: [
         { kind: 'entry', id: refs.board!, open: true }, { kind: 'entry', id: refs.card!, open: false },
@@ -196,7 +232,9 @@ it('проверяет цели доски и карточки при ответ
     })
     expect(JSON.stringify(hidden.inputs[0]!.tools)).not.toContain('"boards"')
     expect(JSON.parse(hidden.inputs[0]!.data).catalog?.boards).toBeUndefined()
-    expect(hidden.outputs).toMatchObject([{ items: [], more: false }, { error: { code: 'SCOPE_VIOLATION' } }])
+    const denied = { error: { code: 'SCOPE_VIOLATION' } }
+    expect(hidden.outputs).toMatchObject([{ items: [], more: false }, denied, denied])
+    expect(JSON.stringify(hidden.outputs)).not.toMatch(/Калька|2031-01-02|Контур/)
     expect(hidden.reply.targets).toBeUndefined()
     expect(hidden.done).not.toHaveProperty('target')
     // Восстановленная история проходит ту же проверку области, даже если в архиве есть лишняя цель.

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { parseDate, today, type CalendarDate } from '@internationalized/date'
 import type { EntryPreview } from '#shared/planner'
-import type { PlannerCalendar, PlannerCalendarEntry } from '#shared/planner-calendar'
+import type { PlannerCalendar, PlannerCalendarBoardTarget, PlannerCalendarItem } from '#shared/planner-calendar'
 import { RequestError } from '~/composables/useNoteApi'
 import { calendarGrid, calendarLocale, calendarPeriod, calendarTime, calendarWeekEnd, calendarWeekStart } from '~/utils/plannerCalendar'
 import { layoutPlannerDay, plannerDayBounds, plannerEntryInDay, type PlannerHour } from '~/utils/plannerDay'
@@ -10,6 +10,7 @@ const props = defineProps<{ day: string, timeZone: string, desktop: boolean, rev
 const emit = defineEmits<{
   'update:day': [day: string]
   'open': [id: string]
+  'openBoardCard': [target: PlannerCalendarBoardTarget]
   'changed': []
   'create': [period: PlannerHour]
 }>()
@@ -58,13 +59,16 @@ const dayItems = computed(() => new Map(snapshot.value?.days.map(({ date, items 
 const overdue = computed(() => snapshot.value?.overdue ?? [])
 const undated = computed(() => Map.groupBy(props.desktop ? snapshot.value?.undatedTasks ?? [] : [], entry => entry.parentId))
 const bounds = computed(() => plannerDayBounds(selected.value, props.timeZone))
-const dayLayout = computed(() => layoutPlannerDay(dayItems.value.get(props.day) ?? [], props.day, props.timeZone, bounds.value))
+const selectedItems = computed(() => dayItems.value.get(props.day) ?? [])
+const boardCards = computed(() => selectedItems.value.filter(item => item.kind === 'boardCard'))
+const dayLayout = computed(() => layoutPlannerDay(selectedItems.value.filter(item => item.kind === 'entry'),
+  props.day, props.timeZone, bounds.value))
 const markedDays = computed(() => {
   const days = new Set<string>()
   for (const day of period.value.weeks.flat()) {
     const key = day.toString()
     const bounds = plannerDayBounds(day, props.timeZone)
-    const includesDay = ({ entry }: PlannerCalendarEntry) => plannerEntryInDay(entry, key, bounds)
+    const includesDay = (item: PlannerCalendarItem) => item.kind === 'boardCard' || plannerEntryInDay(item.entry, key, bounds)
     if (dayItems.value.get(key)?.some(includesDay) || overdue.value.some(includesDay)) {
       days.add(key)
     }
@@ -110,8 +114,9 @@ function scheduleClock() {
   const now = Date.now()
   let next = todayDate.value.add({ days: 1 }).toDate(props.timeZone).getTime()
   for (const { items } of snapshot.value?.days ?? []) {
-    for (const { entry } of items) {
-      if (entry.done !== false) continue
+    for (const item of items) {
+      if (item.kind !== 'entry' || item.entry.done !== false) continue
+      const { entry } = item
       const end = entry.endAt ?? entry.startAt
       if (!end) continue
       const afterDeadline = new Date(end).getTime() + 1
@@ -293,8 +298,9 @@ onBeforeUnmount(() => {
         </h3>
         <PlannerDay
           :key="`${day}:${timeZone}`" :day="day" :time-zone="timeZone" :time="time" :bounds="bounds" :layout="dayLayout"
-          :children="undated" :pending="pending" :locked="loading || failed"
-          @open="emit('open', $event)" @mark="mark" @create="emit('create', $event)"
+          :board-cards="boardCards" :children="undated" :pending="pending" :locked="loading || failed"
+          @open="emit('open', $event)" @open-board-card="emit('openBoardCard', $event)"
+          @mark="mark" @create="emit('create', $event)"
         />
       </section>
     </div>

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { boardColors, maxCardTags } from './boards'
 import type { FileInfo } from './files'
 import { reminderSchema, type Reminder } from './reminders'
 
@@ -14,7 +15,8 @@ export type EntryPeriod = {
   endAt: string | null
 }
 
-export type EntryPreview = EntryPeriod & {
+export type CardDetails = { tags: string[], dueDate: string | null, shelved: boolean }
+export type EntryPreview = EntryPeriod & Partial<CardDetails> & {
   id: string
   area: EntryArea
   folder: boolean
@@ -83,12 +85,18 @@ const ref = z.string().regex(/^[\p{L}][\p{L}\p{N}_-]{0,62}$/u)
 const entryId = z.union([uuid, z.string().startsWith('$').refine(id => ref.safeParse(id.slice(1)).success)])
 const target = { id: entryId, expectedVersion: z.int().positive().optional() }
 const day = z.iso.date()
+export const tagName = z.string().trim().min(1).refine(name => Array.from(name).length <= 40, 'Название тега должно содержать не более 40 символов.')
+const tagList = z.array(z.union([tagName, z.strictObject({ id: uuid })])).min(1).max(maxCardTags)
 const maxDayShift = (Date.parse('9999-12-31') - Date.parse('0001-01-01')) / 86_400_000
 const time = z.union([
   z.iso.datetime({ local: true, offset: true }),
   z.iso.datetime({ local: true, offset: true, precision: -1 }),
 ])
 const content = {
+  color: z.enum(boardColors).nullable().optional(),
+  addTags: tagList.optional(),
+  removeTags: tagList.optional(),
+  dueDate: day.refine(date => !date.startsWith('0000-'), 'Укажите дату нашей эры.').nullable().optional(),
   links: z.array(z.strictObject({ at: z.int().nonnegative(), targetId: entryId })).max(20000).optional(),
   relate: z.array(entryId).max(maxEntryRelations).optional(),
   unrelate: z.array(entryId).max(maxEntryRelations).optional(),
@@ -124,6 +132,16 @@ const entryCommandSchema = z.discriminatedUnion('op', [
   }),
   z.strictObject({ op: z.literal('mark'), ...target, done: z.boolean() }),
   z.strictObject({ op: z.literal('pin'), id: entryId, expectedVersion: z.int().positive(), pinned: z.boolean() }),
+  z.strictObject({
+    op: z.literal('updateTag'), id: uuid, expectedVersion: z.int().positive(),
+    name: tagName.optional(), color: z.enum(boardColors).optional(),
+  }),
+  z.strictObject({ op: z.literal('deleteTag'), id: uuid, expectedVersion: z.int().positive(), expectedCardCount: z.int().nonnegative() }),
+  z.strictObject({ op: z.literal('shelve'), ...target, shelved: z.boolean() }),
+  z.strictObject({ op: z.literal('copy'), ...target, ref: ref.optional() }),
+  z.strictObject({ op: z.literal('moveToBoard'), ...target, boardId: entryId }),
+  z.strictObject({ op: z.literal('sortColumn'), id: entryId, expectedVersion: z.int().positive(), by: z.enum(['title', 'dueDate']) }),
+  z.strictObject({ op: z.literal('shelveColumn'), id: entryId, expectedVersion: z.int().positive(), expectedCardCount: z.int().positive() }),
   z.strictObject({ op: z.literal('delete'), ...target, expectedCardCount: z.int().nonnegative().optional() }),
   z.strictObject({ op: z.literal('keep'), ...target, area }),
   z.strictObject({ op: z.literal('archiveQuick'), ...target }),
@@ -152,6 +170,7 @@ export const findEntriesSchema = z.strictObject({
   area,
   folder: z.boolean().optional(),
   query: z.string().trim().max(300).optional(),
+  tag: tagName.optional(),
   from: day.optional(), to: day.optional(),
   labelSectionId: uuid.nullable().optional(),
   parentId: uuid.nullable().optional(),

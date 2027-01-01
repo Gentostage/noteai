@@ -64,8 +64,10 @@ it('восстанавливает заметки и чат из обоих пр
       await replace(pool, await pack(legacy))
       const restored = await capture(pool)
       expect(restored.data.entries[0]).toMatchObject({
-        ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt, related: [],
+        ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt, related: [], tags: [],
+        dueDate: null, shelvedAt: null, color: null,
       })
+      expect(restored.data.tags).toEqual([])
       expect(restored.data.messages.map((message: { targets: unknown }) => message.targets)).toEqual([[], []])
       expect(restored.data.sections).toEqual(expect.arrayContaining([
         ...old.sections, expect.objectContaining({ builtin: 'boards', name: 'Доски', hiddenOnHome: true, path: 'Доски/' }),

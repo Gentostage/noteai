@@ -44,7 +44,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
     }
   }
   for (const entry of entries) {
-    if (entry.kind === 'entry' || entry.kind === 'goal') await access.changeOwner(entry)
+    if (entry.kind === 'entry' || entry.kind === 'tag' || entry.kind === 'goal') await access.changeOwner(entry)
     else if (entry.kind === 'rule') {
       if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
     }
@@ -60,7 +60,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
 export async function recordOperation(tx: Tx, { refs, batches }: OperationChanges, { clientId, source, messageId, currentVersion }: ChangeRequest & {
   currentVersion: number,
 }) {
-  const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal'].includes(c.kind)))
+  const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'tag', 'goal'].includes(c.kind)))
   const schemaVersion = affectsSchema ? currentVersion + 1 : currentVersion
   if (affectsSchema) await tx.update(catalogState).set({ version: schemaVersion }).where(eq(catalogState.id, 1))
   let groupId = ''

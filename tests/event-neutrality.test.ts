@@ -59,7 +59,7 @@ const identityFiles = new Set([
   'server/accounts/spend.ts', 'server/runtime.ts', 'server/http/accounts.ts', 'server/http/events.ts', 'server/http/api.ts',
   'server/files/index.ts', 'server/restore/index.ts', 'shared/accounts.ts', 'shared/model.ts',
   'app/components/AccountSettings.vue', 'app/components/UsersPage.vue', 'app/components/NoteWorkspace.vue',
-  'app/components/NotesPane.vue', 'app/components/PlannerNotes.vue', 'app/components/QuickNotes.vue',
+  'app/components/NotesPane.vue', 'app/components/PlannerNotes.vue', 'app/components/QuickNotes.vue', 'app/components/BoardPage.vue',
   'app/pages/index.vue', 'app/utils/accountFormat.ts', 'app/composables/useAccountSession.ts',
   'app/composables/useWorkspacePanel.ts', 'app/composables/useDocumentDrafts.ts', 'app/composables/useNoteApi.ts',
   'app/composables/useNoteChat.ts', 'app/composables/usePlannerPages.ts', 'app/composables/useSidebarTree.ts',

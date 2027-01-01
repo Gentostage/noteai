@@ -390,7 +390,169 @@ test('В карточке можно связать заметку и дело, 
   await expect(cardColumn(page)).toHaveValue(refs.done!)
 })
 
-test('Перенос из второго окна сохраняет несохранённое описание карточки', async ({ app, page }) => {
+test('Теги создаются из карточки, переименовываются и удаляются со всех карточек', async ({ app, page }) => {
+  const name = 'Работа с деревом'
+  const first = 'Подготовить стойки'
+  const second = 'Покрыть полку'
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: first },
+    { op: 'create', parentId: '$ideas', title: second, addTags: ['Лак'] },
+  ]))
+  await openBoard(page, name)
+  await button(column(page, ideas), first).click()
+  const dialog = cardDialog(page)
+  await button(dialog, 'Теги').click()
+  const field = page.getByRole('textbox', { name: 'Найти или создать тег' })
+  await field.fill('Шлифовка')
+  await field.press('Enter')
+  await expect(button(page, 'Шлифовка')).toHaveAttribute('aria-pressed', 'true')
+  await expect(field).toHaveValue('')
+
+  await field.fill('лак')
+  await field.press('Enter')
+  await expect(button(page, 'Лак')).toHaveAttribute('aria-pressed', 'true')
+  await expect(field).toHaveValue('')
+  await expect(button(dialog, 'Теги Шлифовка, Лак')).toBeVisible()
+
+  await button(page, 'Настройки тега «Лак»').click()
+  const colors = page.getByRole('group', { name: 'Цвет тега «Лак»', exact: true })
+  await button(colors, 'Фиолетовый').click()
+  await expect(button(colors, 'Фиолетовый')).toHaveAttribute('aria-pressed', 'true')
+  await button(page, 'Переименовать').click()
+  const rename = page.getByRole('textbox', { name: 'Название тега', exact: true })
+  await rename.fill('Покрытие')
+  await rename.press('Enter')
+  await expect(button(page, 'Покрытие')).toHaveAttribute('aria-pressed', 'true')
+  await expect(button(page, 'Лак')).toHaveCount(0)
+
+  await button(page, 'Удалить').click()
+  const confirm = page.getByRole('dialog', { name: 'Удалить тег «Покрытие»?', exact: true })
+  await expect(confirm).toHaveAccessibleDescription('Тег исчезнет со всех карточек с этой меткой. Сейчас их 2.')
+  await button(confirm, 'Удалить').click()
+  await expect(confirm).toBeHidden()
+  await expect(button(dialog, 'Теги Шлифовка')).toBeVisible()
+  await field.press('Escape')
+  await expect(field).toBeHidden()
+  await button(dialog, 'Закрыть').click()
+  await expect(button(column(page, ideas), first)).toHaveAccessibleDescription('Шлифовка')
+  await expect(button(column(page, ideas), second)).toHaveAccessibleDescription('')
+})
+
+test('Срок карточки виден на доске и в календаре, из карточки можно вернуться на тот же день', async ({ app, page }) => {
+  const name = 'Подготовка афиши'
+  const current = 'Отправить макет'
+  const late = 'Сверить текст'
+  const complete = 'Собрать черновик'
+  const day = '2027-01-19'
+  await page.clock.setFixedTime(new Date(`${day}T13:00:00+03:00`))
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: current,
+      body: '- [x] Сверстать\n- [ ] Вычитать\n\n```md\n- [ ] Пример\n```' },
+    { op: 'create', parentId: '$ideas', title: late, dueDate: '2027-01-18' },
+    { op: 'create', parentId: '$done', title: complete, dueDate: day },
+  ]))
+  await openBoard(page, name)
+  const card = button(column(page, ideas), current)
+  const dialog = cardDialog(page)
+  await card.click()
+  await button(dialog, 'Срок').click()
+  await button(page, 'Сегодня').click()
+  await expect(button(dialog, 'Срок сегодня')).toBeVisible()
+  await button(dialog, 'Закрыть').click()
+  await expect(card).toHaveAccessibleDescription(/Срок\. сегодня.*Выполнено пунктов 1 из 2/)
+  await expect(button(column(page, ideas), late)).toHaveAccessibleDescription('Просрочено. вчера')
+  await card.click()
+  await button(dialog, 'Добавить пункт').click()
+  const description = dialog.locator('.cm-content')
+  await expect(description).toBeFocused()
+  await page.keyboard.insertText('Подписать')
+  await expect(description).toContainText('Подписать')
+  await button(dialog, 'Закрыть').click()
+  await expect(card).toHaveAccessibleDescription(/Срок\. сегодня.*Выполнено пунктов 1 из 3/)
+
+  await openSection(page, 'Ежедневник')
+  const agenda = page.getByTestId('planner-calendar-agenda-day')
+  const allDay = agenda.getByRole('region', { name: 'Весь день', exact: true })
+  const scheduled = allDay.getByTestId('planner-calendar-board-card')
+  await expect(agenda).toHaveAttribute('data-date', day)
+  await expect(scheduled).toHaveCount(1)
+  await expect(scheduled).toContainText(current)
+  await expect(scheduled).toContainText(name)
+  await expect(allDay.getByRole('checkbox')).toHaveCount(0)
+  await expect(page.getByTestId('planner-calendar-overdue')).toHaveCount(0)
+  await scheduled.click()
+  await expect(cardTitle(page)).toHaveValue(current)
+  await expect(button(dialog, 'Срок сегодня')).toBeVisible()
+  await page.goBack()
+  await expect(dialog).toBeHidden()
+  await expect(agenda).toHaveAttribute('data-date', day)
+  await expect(scheduled).toBeVisible()
+
+  await scheduled.click()
+  await button(dialog, 'Срок сегодня').click()
+  await button(page, 'Убрать срок').click()
+  await expect(button(dialog, 'Срок')).toBeVisible()
+  await page.goBack()
+  await expect(agenda).toHaveAttribute('data-date', day)
+  await expect(scheduled).toHaveCount(0)
+})
+
+test('Отбор по тегам и названию сохраняет порядок скрытых карточек и назначает теги новой', async ({ app, page, isMobile }) => {
+  const name = 'Переплёт'
+  const [first, hidden, second, last, moving, added] = [
+    'Подготовить лист', 'Замерить стол', 'Вырезать обложку', 'Убрать обрезки', 'Проверить сгиб', 'Склеить блок',
+  ] as const
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: first, addTags: ['Бумага'] },
+    { op: 'create', parentId: '$ideas', title: hidden },
+    { op: 'create', parentId: '$ideas', title: second, addTags: ['Инструменты'] },
+    { op: 'create', parentId: '$ideas', title: last },
+    { op: 'create', parentId: '$ideas', title: moving, addTags: ['Бумага'] },
+  ]))
+  await openBoard(page, name)
+  const list = column(page, ideas)
+  const titles = () => cards(list).evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')))
+  const filter = button(page, 'Отбор карточек')
+  await filter.click()
+  const search = page.getByRole('searchbox', { name: 'Найти по названию карточки', exact: true })
+  await expect(search).toBeFocused()
+  const tags = page.getByRole('group', { name: 'Отбор по тегам', exact: true })
+  await button(tags, 'Бумага').click()
+  await expect.poll(titles).toEqual([first, moving])
+  await button(tags, 'Инструменты').click()
+  await expect.poll(titles).toEqual([first, second, moving])
+  await expect(list.getByRole('heading', { name: ideas, exact: true })).toHaveAccessibleDescription('3 карточки')
+  await search.fill('ЛИСТ')
+  await expect.poll(titles).toEqual([first])
+  await search.fill('')
+  await expect.poll(titles).toEqual([first, second, moving])
+
+  await list.getByTestId('board-add-card').click()
+  const input = list.getByRole('textbox', { name: 'Новая карточка', exact: true })
+  await input.fill(added)
+  await input.press('Enter')
+  const addedCard = button(list, added)
+  await expect(addedCard.getByText('Бумага', { exact: true })).toBeVisible()
+  await expect(addedCard.getByText('Инструменты', { exact: true })).toBeVisible()
+  await expect(input).toHaveValue('')
+  await input.press('Escape')
+
+  const gesture = await cardGesture(page, isMobile)
+  try {
+    await gesture.start(button(list, moving))
+    await gesture.move(await point(button(list, second), 0.2))
+    await saveMove(page, gesture.end)
+    await expect.poll(titles).toEqual([first, moving, second, added])
+  }
+  finally { await gesture.dispose() }
+
+  await search.press('Escape')
+  await expect(search).toBeHidden()
+  await expect(filter).toBeFocused()
+  await expect.poll(titles).toEqual([first, hidden, moving, second, last, added])
+})
+
+test('Перенос из второго окна сохраняет несохранённое описание карточки и полученный тег', async ({ app, page }) => {
   const name = 'Мастерская печати'
   const cardName = 'Подготовить пробный лист'
   const saved = 'Выбрана бумага.'
@@ -443,6 +605,8 @@ test('Перенос из второго окна сохраняет несох�
     staleResponse = page.waitForResponse(response => response.request() === request).then(response => response.status())
     await saveMove(other, () => cardColumn(other).selectOption({ label: progress }))
     await expect(cardColumn(page)).toHaveValue(refs.progress!)
+    await writeEntries(other.request, app.origin, [{ op: 'update', id: refs.card!, addTags: ['Проба'] }])
+    await expect(button(cardDialog(page), 'Теги Проба')).toBeVisible()
     await expect(description(page)).toHaveText(draft)
     expect((await current()).entry).toMatchObject({ parentId: refs.progress, body: saved })
   }
@@ -450,5 +614,237 @@ test('Перенос из второго окна сохраняет несох�
   expect(await staleResponse).toBe(409)
   await expect(description(other)).toHaveText(draft)
   await expect(cardColumn(other)).toHaveValue(refs.progress!)
+  await expect(button(cardDialog(other), 'Теги Проба')).toBeVisible()
   expect((await current()).entry).toMatchObject({ parentId: refs.progress, body: draft })
+})
+
+const menuItem = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true })
+async function cardAction(page: Page, action: string) {
+  await button(cardDialog(page), 'Действия с карточкой').click()
+  await menuItem(page, action).click()
+}
+
+async function boardAction(page: Page, action: string) {
+  await button(page, 'Меню доски').click()
+  await menuItem(page, action).click()
+}
+
+test('В архиве можно открыть и вернуть карточку, удаление колонки учитывает архив', async ({ app, page }) => {
+  const name = 'Отбор листов'
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: 'Пробный лист', body: 'Второй тираж.' },
+    { op: 'create', parentId: '$ideas', title: 'Вкладыш', ref: 'inside' },
+    { op: 'shelve', id: '$inside', shelved: true },
+  ]))
+  await openBoard(page, name)
+  const first = column(page, ideas)
+  const card = button(first, 'Пробный лист')
+  await card.click()
+  await cardAction(page, 'В архив')
+  await expect(cardDialog(page)).toBeHidden()
+  await expect(cards(first)).toHaveCount(0)
+  await button(page, 'Вернуть').click()
+  await expect(card).toBeVisible()
+  await card.click()
+  await cardAction(page, 'В архив')
+  await expect(cardDialog(page)).toBeHidden()
+  await expect(cards(first)).toHaveCount(0)
+  await page.reload()
+  await expect(board(page)).toHaveAccessibleName(name)
+  await first.getByTestId('board-column-menu').click()
+  await menuItem(page, 'Удалить').click()
+  const confirmation = page.getByRole('dialog', { name: 'Удалить колонку «Идеи»?' })
+  await expect(confirmation).toContainText('В колонке 2 карточки.')
+  await button(confirmation, 'Отмена').click()
+
+  const archive = page.getByRole('dialog', { name: 'Архив', exact: true })
+  await boardAction(page, 'Архив')
+  const rows = archive.getByTestId('board-archive-card')
+  await expect(rows).toHaveCount(2)
+  await button(rows.last(), 'Вернуть').click()
+  await expect(rows).toHaveCount(1)
+  await button(archive, 'Пробный лист').click()
+  await expect(description(page)).toHaveText('Второй тираж.')
+  await cardAction(page, 'Вернуть')
+  await expect(cardColumn(page)).toBeEnabled()
+  await button(cardDialog(page), 'Закрыть').click()
+  await expect(cards(first)).toHaveText(['Вкладыш', 'Пробный лист'])
+  await boardAction(page, 'Память')
+  await expect(page.getByRole('heading', { name: 'Память', level: 1, exact: true })).toBeVisible()
+  await page.goBack()
+  await expect(button(page, 'Меню доски')).toBeFocused()
+})
+
+test('У копии карточки открывается картинка после удаления оригинала, доска копируется без архива', async ({ app, page, isMobile }) => {
+  const name = 'Эскизы'
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: 'Витрина', addTags: ['Форма'] },
+    { op: 'create', parentId: '$ideas', title: 'Эталон' },
+    { op: 'create', parentId: '$ideas', title: 'Проба', ref: 'old' },
+    { op: 'shelve', id: '$old', shelved: true },
+  ]))
+  await openBoard(page, name)
+  const first = column(page, ideas)
+  await button(first, 'Витрина').click()
+  const chooser = page.waitForEvent('filechooser')
+  await button(cardDialog(page), 'Добавить картинку или файл').click()
+  await (await chooser).setFiles({ name: 'эскиз.png', mimeType: 'image/png', buffer: png() })
+  const image = button(description(page), 'Открыть эскиз.png')
+  await expect(image).toBeVisible()
+  await cardAction(page, 'Копия')
+  await expect(cardTitle(page)).toHaveValue('Витрина, копия')
+  await expect(button(cardDialog(page), 'Теги Форма')).toBeVisible()
+  await button(cardDialog(page), 'Закрыть').click()
+  await expect(cards(first)).toHaveCount(3)
+  await expect(cards(first).nth(1)).toHaveAccessibleName('Витрина, копия')
+  await expect(first.getByTestId('board-card-cover')).toHaveCount(2)
+  const panel = await openPanel(page)
+  if (!isMobile) await button(panel, name).hover()
+  await button(panel, `Меню доски ${name}`).click()
+  await menuItem(page, 'Удалить').click()
+  const confirmation = page.getByRole('dialog', { name: `Удалить доску «${name}»?` })
+  await expect(confirmation).toHaveAccessibleDescription('На доске 4 карточки.')
+  await button(confirmation, 'Отмена').click()
+  if (isMobile) await openSection(page, name)
+  await button(first, 'Витрина').click()
+  await cardAction(page, 'Удалить')
+  await button(page.getByRole('dialog', { name: 'Удалить карточку «Витрина»?' }), 'Удалить').click()
+  await expect(cardDialog(page)).toBeHidden()
+  await expect(cards(first)).toHaveCount(2)
+  await page.reload()
+  await expect(button(first, 'Витрина, копия').getByTestId('board-card-cover')).toHaveJSProperty('naturalWidth', 3)
+  await button(first, 'Витрина, копия').click()
+  await image.click()
+  const viewer = page.getByRole('dialog', { name: /эскиз\.png/ })
+  await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth', 3)
+  await button(viewer, 'Закрыть').click()
+  await expect(viewer).toBeHidden()
+  await image.click()
+  await expect(viewer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(viewer).toBeHidden()
+  await expect(cardTitle(page)).toHaveValue('Витрина, копия')
+  await button(cardDialog(page), 'Закрыть').click()
+  await boardAction(page, 'Копия доски')
+  await expect(board(page)).toHaveAccessibleName('Эскизы, копия')
+  await expect(cards(first)).toHaveCount(2)
+  await boardAction(page, 'Архив')
+  await expect(page.getByTestId('board-archive')).toHaveText('Архив пуст')
+})
+
+test('Перенос через меню оставляет на исходной доске, «Вернуть» отменяет его во втором окне', async ({ app, page }) => {
+  const name = 'Печать'
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: 'Оттиск' },
+    { op: 'create', area: 'boards', title: 'Гравюры', folder: true, ref: 'prints' },
+    { op: 'create', parentId: '$prints', title: 'Листы', folder: true },
+    { op: 'create', parentId: '$prints', title: ideas, folder: true },
+    { op: 'create', area: 'boards', title: 'Пустая', folder: true },
+  ]))
+  await openBoard(page, name)
+  const other = await app.otherPage()
+  await openApp(other, app)
+  await openBoard(other, 'Гравюры')
+  const current = button(column(page, ideas), 'Оттиск')
+  const moved = button(column(other, ideas), 'Оттиск')
+  await current.click()
+  await description(page).click()
+  await page.keyboard.insertText('Проверить поля')
+  await cardAction(page, 'На другую доску')
+  await expect(menuItem(page, 'Пустая')).toBeDisabled()
+  await menuItem(page, 'Гравюры').click()
+  await expect(cardDialog(page)).toBeHidden()
+  await expect(board(page)).toHaveAccessibleName(name)
+  await expect(current).toHaveCount(0)
+  await expect(moved).toBeVisible()
+  await button(page, 'Вернуть').click()
+  await expect(moved).toHaveCount(0)
+  await current.click()
+  await expect(description(page)).toHaveText('Проверить поля')
+})
+
+test('Цвет и разовая сортировка колонки сохраняются, «Всё в архив» можно вернуть', async ({ app, page }) => {
+  const name = 'Съёмка'
+  await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: 'Альбом' },
+    { op: 'create', parentId: '$ideas', title: 'Штатив', dueDate: '2032-04-04' },
+    { op: 'create', parentId: '$ideas', title: 'Плёнка', dueDate: '2032-04-01' },
+    { op: 'create', parentId: '$progress', title: 'Кадр' },
+  ]))
+  await openBoard(page, name)
+  const list = column(page, ideas)
+  const menu = list.getByTestId('board-column-menu')
+  const blue = page.getByRole('menuitemcheckbox', { name: 'Синий', exact: true })
+  const titles = () => cards(list).evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')))
+  await menu.click()
+  await blue.click()
+  await expect(blue).toBeHidden()
+  await menu.click()
+  await menuItem(page, 'Сначала ближайший срок').click()
+  await expect.poll(titles).toEqual(['Плёнка', 'Штатив', 'Альбом'])
+  await page.reload()
+  await menu.click()
+  await expect(blue).toBeChecked()
+  await menuItem(page, 'По названию').click()
+  await expect.poll(titles).toEqual(['Альбом', 'Плёнка', 'Штатив'])
+  await saveMove(page, () => button(list, 'Альбом').press('Alt+ArrowDown'))
+  await expect.poll(titles).toEqual(['Плёнка', 'Альбом', 'Штатив'])
+
+  await menu.click()
+  await menuItem(page, 'Всё в архив').click()
+  await expect(cards(list)).toHaveCount(0)
+  await expect(cards(column(page, progress))).toHaveText(['Кадр'])
+  await button(page, 'Вернуть').click()
+  await expect.poll(titles).toEqual(['Плёнка', 'Альбом', 'Штатив'])
+  await boardAction(page, 'Архив')
+  await expect(page.getByTestId('board-archive')).toHaveText('Архив пуст')
+})
+
+test('Сворачивание остаётся на устройстве, карточка при отборе переносится на свёрнутую колонку', async ({ app, page, isMobile }) => {
+  const name = 'Схемы'
+  const { refs } = await seedEntries(page, app, boardEntries(name, [
+    { op: 'create', parentId: '$ideas', title: 'Расчёт', addTags: ['Бумага'], ref: 'move' },
+    { op: 'create', parentId: '$ideas', title: 'Материалы' },
+    { op: 'create', parentId: '$progress', title: 'Поля' },
+  ]))
+  await openBoard(page, name)
+  const first = column(page, ideas)
+  const next = column(page, progress)
+  await next.getByTestId('board-column-menu').click()
+  await menuItem(page, 'Свернуть').click()
+  const expand = next.getByTestId('board-expand-column')
+  await expect(expand).toBeVisible()
+  await page.reload()
+  await expect(expand).toBeVisible()
+  const other = await app.otherPage()
+  await openApp(other, app)
+  await openBoard(other, name)
+  await expect(button(column(other, progress), 'Поля')).toBeVisible()
+  const filter = button(page, 'Отбор карточек')
+  await filter.click()
+  await button(page.getByRole('group', { name: 'Отбор по тегам' }), 'Бумага').click()
+  await expect(cards(first)).toHaveCount(1)
+  const gesture = await cardGesture(page, isMobile)
+  try {
+    await gesture.start(button(first, 'Расчёт'))
+    const strip = page.getByTestId('board-columns')
+    if (isMobile) {
+      const frame = await bounds(strip)
+      const scrollFrom = await strip.evaluate(element => element.scrollLeft)
+      await gesture.move({ x: frame.x + frame.width - 4, y: (await point(expand)).y })
+      await expect.poll(() => strip.evaluate(element => element.scrollLeft), { intervals: [20] }).toBeGreaterThan(scrollFrom + 75)
+      const target = await point(expand)
+      await gesture.move({ x: Math.min(target.x, frame.x + frame.width - 55), y: target.y })
+    }
+    else await gesture.move(await point(expand))
+    await saveMove(page, gesture.end)
+  }
+  finally { await gesture.dispose() }
+  await expect.poll(async () => (await readEntry(page.request, app.origin, refs.move!)).entry.parentId).toBe(refs.progress)
+  await expect(expand).toBeVisible()
+  await filter.click()
+  await expand.click()
+  await expect(cards(next)).toHaveCount(2)
+  await expect(cards(next).last()).toHaveAccessibleName('Расчёт')
+  await expect(button(column(other, progress), 'Расчёт')).toBeVisible()
 })
