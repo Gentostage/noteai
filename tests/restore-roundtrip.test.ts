@@ -31,6 +31,8 @@ it('сохраняет закрепление, время правки и под
   const targets = [
     { kind: 'entry' as const, id: refs.note!, label: 'Пробный лист', open: true },
     { kind: 'collection' as const, id: randomUUID(), label: 'Уже удалённые пункты' },
+    { kind: 'help' as const, id: 'notes', label: 'Заметки' },
+    { kind: 'roadmap' as const, id: 'roadmap', label: 'Карта' },
   ]
   await db(pool).insert(messages).values({ chatId, role: 'assistant', text: 'Пробный лист', replyTo: user!.id, status: 'done', targets })
   const { data, bytes, parts } = await capture(pool)
@@ -40,7 +42,10 @@ it('сохраняет закрепление, время правки и под
   expect((await capture(pool)).data).toEqual({ ...data, exportedAt: expect.any(String) })
   expect((await readNotebookPage(30, { pool })).pinned).toMatchObject([{ id: refs.note, editedAt: '2033-06-11T08:00:00.000000Z' }])
 
-  for (const badTarget of [{ ...targets[0], url: 'https://example.com' }, { ...targets[0], id: '#пробный' }, { ...targets[0], open: 'true' }]) {
+  for (const badTarget of [
+    { ...targets[0], url: 'https://example.com' }, { ...targets[0], id: '#пробный' }, { ...targets[0], open: 'true' },
+    { ...targets[2], id: '../notes' }, { ...targets[3], open: true },
+  ]) {
     const invalid = structuredClone(data)
     invalid.messages[1].targets = [badTarget]
     await expect(replace(pool, await pack(invalid, parts))).rejects.toThrow('messages')

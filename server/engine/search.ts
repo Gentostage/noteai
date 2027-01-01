@@ -2,10 +2,12 @@ import { and, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { entryPreview } from '../../shared/entry-links'
 import { formatCell } from '../../shared/format'
+import { matchHelpTopics } from '../../shared/help'
 import { entryTitle, type EntryArea } from '../../shared/planner'
 import { searchSchema, type SearchPage, type SearchRecord, type SearchResult } from '../../shared/search'
 import { withTransaction, type Tx } from '../db'
 import { entries, type Field } from '../db/schema'
+import { readHelpContent } from '../help/content'
 import { activeEntry } from './entry-read'
 import { parse } from './errors'
 import { previewFieldLabel } from './event-preview'
@@ -218,8 +220,13 @@ async function searchRecords(tx: Tx, filter: Filter, timeZone: string) {
 
 export async function search(input: unknown, { pool, timeZone, now = new Date() }: Context): Promise<SearchResult> {
   const filter = parse(searchSchema, input)
+  const result: SearchResult = {}
+  if (!filter.group || filter.group === 'help') {
+    const topics = matchHelpTopics(readHelpContent().articles, filter.query)
+    result.help = page(topics.slice(filter.offset).map(({ slug, title }) => ({ slug, title })), filter.limit)
+    if (filter.group === 'help') return result
+  }
   return withTransaction(pool, async (tx) => {
-    const result: SearchResult = {}
     const { group, limit } = filter
     if (!group || group === 'notes') {
       const rows = await searchEntries(tx, 'notes', filter, timeZone, now)

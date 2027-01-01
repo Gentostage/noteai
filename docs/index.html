@@ -1,152 +1,114 @@
 <!doctype html>
-<!-- Страница проекта для GitHub Pages. Все данные и снимки выдуманы. -->
+<!-- Общий лендинг NoteAI и GitHub Pages. Все данные и снимки выдуманы. -->
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NoteAI. Личный помощник, который ведёт записи за вас</title>
 <meta name="description" content="Пишете обычной фразой, а NoteAI заводит таблицы, записывает, считает и напоминает. Данные лежат в вашей базе.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="NoteAI">
-<meta property="og:description" content="Личный помощник с чатом, таблицами, ежедневником и заметками.">
+<meta property="og:description" content="Личный помощник с чатом, таблицами, ежедневником, досками и заметками.">
 <meta property="og:url" content="https://gentostage.github.io/noteai/">
 <meta property="og:image" content="https://gentostage.github.io/noteai/site/share.png">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="site/logo.svg" type="image/svg+xml">
 <link rel="preload" href="site/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-<style>
-@font-face{font-family:Onest;src:url(site/onest-cyrillic.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
-@font-face{font-family:Onest;src:url(site/onest-latin.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+2000-206F,U+20AC,U+2191,U+2193,U+2212}
-:root{color-scheme:light;--box:#f3f5f8;--line:#e4e7ed;--hi:#171d2b;--tx:#343c4b;--mut:#5e697d;--pri:#1c55c4;--sel:#e1e9f9}
-*{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{margin:0;font:17px/1.6 Onest,system-ui,sans-serif;color:var(--tx);background:#fff;-webkit-font-smoothing:antialiased}
-a{color:var(--pri);text-underline-offset:3px}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
-a:focus-visible,button:focus-visible{outline:2px solid var(--pri);outline-offset:3px;border-radius:8px}
-img{display:block;max-width:100%;height:auto}
-.w{max-width:1120px;margin:0 auto;padding:0 24px}
-header{display:flex;align-items:center;gap:10px;height:72px;font-weight:600;color:var(--hi)}
-header a{margin-left:auto;font-weight:500;font-size:16px;color:var(--tx);text-decoration:none;padding:10px 0}
-header a:hover{color:var(--pri)}
-h1,h2,h3{color:var(--hi);font-weight:600;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5.4vw,60px);line-height:1.08;letter-spacing:-.035em;max-width:15em}
-h2{font-size:clamp(27px,3.4vw,38px);line-height:1.18;letter-spacing:-.028em}
-h3{font-size:18px;letter-spacing:-.01em}
-p{margin:0;text-wrap:pretty}
-.hero{padding-top:56px}
-.hero>p{font-size:clamp(18px,1.8vw,20px);max-width:35em;margin:22px 0 30px}
-.go{display:inline-block;background:var(--pri);color:#fff;text-decoration:none;font-weight:500;padding:12px 22px;border-radius:12px}
-.go:hover{background:#174aad}
-
-.demo{margin-top:64px;border:1px solid var(--line);border-radius:22px;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);overflow:hidden}
-.talk{padding:28px;display:flex;flex-direction:column;gap:14px;border-right:1px solid var(--line);min-height:400px}
-.me{align-self:flex-end;background:var(--box);border-radius:18px;padding:10px 16px;color:var(--hi)}
-.ai{color:var(--hi)}
-.ai small{display:block;color:var(--mut);font-size:14px;margin-top:6px}
-.pick{margin-top:auto;display:grid;gap:8px}
-.pick button{text-align:left;padding:11px 16px;min-height:44px;border-radius:14px;border:1px solid var(--line);color:var(--tx)}
-.pick button:hover{border-color:var(--pri)}
-.pick [aria-pressed=true]{background:var(--sel);border-color:var(--sel);color:var(--pri);font-weight:500}
-.out{padding:28px;display:grid;grid-template-areas:"v";align-content:start}
-.view{grid-area:v;visibility:hidden;opacity:0}
-.view.on{visibility:visible;opacity:1}
-.view h3{margin-bottom:16px}
-.goal{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:18px;font-size:16px}
-.goal div{display:flex;justify-content:space-between;gap:12px;color:var(--hi);font-variant-numeric:tabular-nums}
-.goal span+span{color:var(--mut);white-space:nowrap}
-.bar{height:7px;border-radius:4px;background:var(--box);margin-top:10px;overflow:hidden}
-.bar i{display:block;height:100%;border-radius:4px;background:var(--pri);width:var(--b)}
-table{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}
-th{text-align:left;font-weight:500;color:var(--mut);font-size:14px;padding:6px 10px}
-td{padding:10px;border-top:1px solid var(--line)}
-th:last-child,td:last-child{text-align:right;white-space:nowrap}
-.new td{background:var(--sel);color:var(--hi)}
-.new td:first-child{border-radius:9px 0 0 9px}.new td:last-child{border-radius:0 9px 9px 0}
-.h{display:grid;grid-template-columns:56px 1fr;border-top:1px solid var(--line);min-height:47px;font-size:14px;color:var(--mut);padding-top:4px;position:relative;font-variant-numeric:tabular-nums}
-.ev{position:absolute;left:56px;right:0;top:23px;height:117px;z-index:1;background:var(--sel);border-left:3px solid var(--pri);border-radius:7px;padding:7px 12px;color:var(--hi);font-size:16px;font-weight:500;line-height:1.4}
-.ev small{display:block;font-weight:400;font-size:14px;color:var(--mut)}
-
-section{padding-top:128px}
-section>.lead{max-width:36em;margin:16px 0 36px;font-size:18px}
-.shot{border:1px solid var(--line);border-radius:18px;overflow:hidden;background:#fff}
-.shot img{width:100%}
-.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 56px;margin-top:40px}
-.facts p{margin-top:6px}
-.need{max-width:42em}
-.need p{margin-top:16px;font-size:18px}
-pre{margin:28px 0 0;background:var(--hi);color:#e8ecf4;border-radius:18px;padding:24px 28px;overflow-x:auto;font:15px/1.8 ui-monospace,"Cascadia Code",Consolas,monospace;max-width:46em}
-.after{margin-top:20px}
-footer{margin-top:128px;border-top:1px solid var(--line);padding:28px 0 44px;color:var(--mut);font-size:15px}
-footer .w{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between}
-
-@media(prefers-reduced-motion:no-preference){
- .view.on{transition:opacity .25s}
- .view.on .bar i{animation:grow .7s .1s cubic-bezier(.2,.7,.2,1) backwards}
- .view.on .new td,.view.on .ev{animation:land .9s ease-out backwards}
- @keyframes grow{from{width:var(--a)}}
- @keyframes land{0%{opacity:0}40%{opacity:1;background:#c5d7f8}}
-}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-@media(max-width:760px){
- .w{padding:0 18px}.hero{padding-top:28px}
- .demo{grid-template-columns:1fr;margin-top:44px}
- .talk{border-right:0;border-bottom:1px solid var(--line);padding:18px;min-height:0}
- .pick{margin-top:14px}.out{padding:20px 18px}
- section{padding-top:88px}.facts{grid-template-columns:1fr;gap:26px}
- .shot{max-width:390px;margin:0 auto;border-radius:26px}
- pre{padding:20px;border-radius:14px;font-size:14px}
- footer{margin-top:88px}
-}
-</style>
+<link rel="stylesheet" href="site/landing.css">
+<link rel="stylesheet" href="site/navigation.css">
+<script type="module" src="site/landing.js"></script>
 </head>
-<body>
-<div class="w">
-<header><img src="site/logo.svg" width="30" height="30" alt="">NoteAI<a href="https://github.com/Gentostage/noteai">GitHub</a></header>
+<body data-github-pages>
+<div class="landing">
+<header class="site-header">
+  <a class="brand" href="./" data-site="/">NoteAI</a>
+  <button type="button" popovertarget="site-menu">Меню</button>
+  <nav id="site-menu" popover aria-label="Разделы сайта">
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/guide.md" data-site="/help">Справка</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/roadmap.json" data-site="/roadmap">Карта</a>
+    <a href="site/architecture.html" data-site="/architecture">Архитектура</a>
+  </nav>
+  <a class="site-login" data-site="/login" hidden>Войти</a>
+  <a href="https://github.com/Gentostage/noteai" data-pages-only>GitHub</a>
+</header>
 
 <main>
 <div class="hero">
   <h1>Напишите фразу, она станет записью</h1>
-  <p>NoteAI ведёт таблицы, дела и заметки по вашим сообщениям в чате. Сам заводит разделы, считает итоги и напоминает о сроках. Приложение и база работают на вашем компьютере или сервере.</p>
-  <a class="go" href="#run">Как запустить</a>
+  <p>NoteAI ведёт таблицы, дела, доски и заметки по вашим сообщениям. Сам заводит разделы, считает итоги и напоминает о сроках.</p>
+  <div class="actions">
+    <a class="primary" data-site="/login" hidden>Войти</a>
+    <a class="primary" href="#run" data-pages-only>Как запустить</a>
+    <a class="secondary" href="https://github.com/Gentostage/noteai/blob/main/docs/guide.md" data-site="/help">Что он умеет</a>
+  </div>
 </div>
 
 <div class="demo">
   <div class="talk">
-    <div class="me" id="me">сегодня 32 отжимания</div>
-    <div class="ai" aria-live="polite"><span id="ai">Записал 32 отжимания за сегодня.</span><small id="did">Добавлена 1 запись</small></div>
-    <div class="pick" role="group" aria-label="Примеры сообщений">
-      <button type="button" aria-pressed="true">сегодня 32 отжимания</button>
-      <button type="button" aria-pressed="false">кофе 320</button>
-      <button type="button" aria-pressed="false">в среду ужин с друзьями в 19:30</button>
+    <div class="example-message">сегодня 32 отжимания</div>
+    <div aria-live="polite"><span class="example-reply">Записал 32 отжимания за сегодня.</span><small>Добавлена 1 запись</small></div>
+    <div class="examples" role="group" aria-label="Примеры сообщений">
+      <button type="button" aria-pressed="true" data-reply="Записал 32 отжимания за сегодня.">сегодня 32 отжимания</button>
+      <button type="button" aria-pressed="false" data-reply="Записал кофе на 320 ₽ в «Кафе».">кофе 320</button>
+      <button type="button" aria-pressed="false" data-reply="Добавил ужин на среду, 19:30.">в среду ужин в 19:30</button>
     </div>
   </div>
-  <div class="out">
-    <div class="view on">
+  <div aria-live="polite">
+    <div class="example-result">
       <h3>Тренировки</h3>
-      <div class="goal"><div><span>Тренировок за неделю</span><span>1 из 3</span></div><div class="bar" style="--a:0%;--b:33.3%"><i></i></div></div>
-      <table><thead><tr><th>Дата</th><th>Упражнение</th><th>Повторения</th></tr></thead><tbody>
-        <tr class="new"><td>Сегодня</td><td>Отжимания</td><td>32</td></tr>
-        <tr><td>Вчера</td><td>Отжимания</td><td>27</td></tr>
-        <tr><td>21 декабря</td><td>Подтягивания</td><td>12</td></tr></tbody></table>
+      <div><span>Сегодня</span><span>Отжимания</span><span>32</span></div>
+      <div><span>Вчера</span><span>Отжимания</span><span>27</span></div>
     </div>
-    <div class="view">
+    <div class="example-result" hidden>
       <h3>Финансы</h3>
-      <div class="goal"><div><span>Кафе за месяц</span><span>3 640 ₽ из 5 000 ₽</span></div><div class="bar" style="--a:66.4%;--b:72.8%"><i></i></div></div>
-      <table><thead><tr><th>Что</th><th>Категория</th><th>Сумма</th></tr></thead><tbody>
-        <tr class="new"><td>Кофе</td><td>Кафе</td><td>320 ₽</td></tr>
-        <tr><td>Обед</td><td>Кафе</td><td>520 ₽</td></tr>
-        <tr><td>Продукты</td><td>Продукты</td><td>3 100 ₽</td></tr></tbody></table>
+      <div><span>Кофе</span><span>Кафе</span><span>320 ₽</span></div>
+      <div><span>Обед</span><span>Кафе</span><span>520 ₽</span></div>
     </div>
-    <div class="view">
-      <h3>Среда, 30 декабря</h3>
-      <div class="h">18:00</div>
-      <div class="h">19:00<div class="ev">Ужин с друзьями<small>19:30</small></div></div>
-      <div class="h">20:00</div><div class="h">21:00</div><div class="h">22:00</div>
+    <div class="example-result schedule" hidden>
+      <h3>Среда</h3>
+      <div><span>19:30</span><span>Ужин</span></div>
+      <div><span>21:00</span><span>Позвонить маме</span></div>
     </div>
   </div>
 </div>
 
+<section>
+  <h2>Что можно вести</h2>
+  <div class="features">
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/help/tables.md" data-site="/help/tables"><b>Таблицы</b>Покупки, тренировки, коллекции</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/help/cards.md" data-site="/help/cards"><b>Обзор и графики</b>Важные числа на одном экране</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/help/planner.md" data-site="/help/planner"><b>Дела</b>Календарь, расписание, напоминания</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/help/boards.md" data-site="/help/boards"><b>Доски</b>Колонки и карточки для этапов работы</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/help/notes.md" data-site="/help/notes"><b>Заметки</b>Markdown, папки и ссылки</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/help/photo.md" data-site="/help/photo"><b>Фото и голос</b>Чек или диктовка вместо набора</a>
+  </div>
+</section>
+
+<section>
+  <h2>Записям можно доверять</h2>
+  <div class="facts">
+    <p><b>Итоги считает база</b>Помощник выбирает, что посчитать. Суммы и остатки вычисляет база данных.</p>
+    <p><b>«Записал» значит записал</b>Ответ сверяется с журналом. Под сообщением видно, что изменилось.</p>
+    <p><b>Изменения можно отменить</b>Нажмите «Отменить» под ответом, чтобы вернуть предыдущие значения.</p>
+    <p><b>Всё можно забрать</b>Один архив с заметками в Markdown, таблицами в CSV и вложениями.</p>
+  </div>
+</section>
+
+<div class="more">
+  <section>
+    <h2>Как это устроено</h2>
+    <div class="steps"><span>Фраза</span><i></i><span>Модель</span><i></i><span>Ядро</span><i></i><span>PostgreSQL</span></div>
+    <p>Модель выбирает команду. Проверяет, записывает и считает ядро поверх PostgreSQL.</p>
+    <a href="site/architecture.html" data-site="/architecture">Архитектура</a>
+  </section>
+  <section>
+    <h2>Что дальше</h2>
+    <div class="stages"></div>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/roadmap.json" data-site="/roadmap">Вся карта на год</a>
+  </section>
+</div>
+
+<div data-pages-only>
 <section>
   <h2>Таблицы появляются из разговора</h2>
   <p class="lead">Скажите «Хочу вести тренировки», и появится раздел с нужными столбцами. Дальше просто пишите или диктуйте, что сделали, или пришлите фото. Графики, цели и расчёты можно попросить словами, а любую запись поправить руками.</p>
@@ -165,21 +127,11 @@ footer .w{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between
   <div class="shot"><picture><source media="(max-width:760px)" srcset="site/m-notes.webp" width="780" height="1560"><img loading="lazy" src="site/notes.webp" width="2560" height="1600" alt="Заметка о поездке со списком дел и ссылкой на другую заметку"></picture></div>
 </section>
 
-<section>
-  <h2>Записям можно доверять</h2>
-  <div class="facts">
-    <div><h3>Считает база, а не модель</h3><p>Суммы, остатки и итоги вычисляет PostgreSQL. Модель только выбирает, что посчитать.</p></div>
-    <div><h3>«Записал» значит записал</h3><p>Ответ сверяется с журналом базы. Под сообщением видно, что изменилось.</p></div>
-    <div><h3>Изменения можно отменить</h3><p>Напишите «Отмени», и последнее изменение чата вернётся целиком.</p></div>
-    <div><h3>Всё можно забрать</h3><p>Один архив с заметками в Markdown, таблицами в CSV и вложениями.</p></div>
-  </div>
-</section>
-
 <section id="run">
   <div class="need">
     <h2>Запуск на своём компьютере</h2>
-    <p>Нужны Node.js 24, Docker и ключ OpenAI. Без ключа работает всё, кроме чата. Сообщения и данные, нужные для ответа, отправляются в OpenAI, остальное остаётся у вас.</p>
-    <p>Можно пригласить близких: у каждого будут своя база и свои файлы. Для телефона и уведомлений нужен сервер с HTTPS, как его поднять, описано <a href="https://github.com/Gentostage/noteai/blob/main/deploy/README.md">в инструкции</a>.</p>
+    <p>Нужны Node.js 24, Docker и ключ OpenAI. Для работы помощника и диктовки нужен ключ. Сообщения и данные, нужные для ответа, отправляются в OpenAI, остальное остаётся у вас.</p>
+    <p>Можно пригласить близких, у каждого будут своя база и свои файлы. Для телефона и уведомлений нужен сервер с HTTPS, как его поднять, описано <a href="https://github.com/Gentostage/noteai/blob/main/deploy/README.md">в инструкции</a>.</p>
   </div>
 <pre tabindex="0"><code>git clone https://github.com/Gentostage/noteai.git
 cd noteai
@@ -191,26 +143,13 @@ npm run password
 npm run dev</code></pre>
   <p class="after">Ключ впишите в <code>.env</code>. Дальше поможет <a href="https://github.com/Gentostage/noteai/blob/main/docs/guide.md">руководство</a>.</p>
 </section>
-</main>
 </div>
 
-<footer><div class="w"><span>Все данные на странице выдуманы. Лицензия MIT</span><a href="https://github.com/Gentostage/noteai">Исходный код</a></div></footer>
-
-<script>
-const replies = [
-  ['Записал 32 отжимания за сегодня.', 'Добавлена 1 запись'],
-  ['Записал кофе на 320 ₽ в «Кафе».', 'Добавлена 1 запись'],
-  ['Добавил ужин с друзьями на среду, 19:30.', 'Добавлена 1 запись'],
-]
-const buttons = [...document.querySelectorAll('.pick button')]
-const views = [...document.querySelectorAll('.view')]
-buttons.forEach((button, i) => button.addEventListener('click', () => {
-  buttons.forEach(b => b.setAttribute('aria-pressed', b === button))
-  views.forEach((v, n) => v.classList.toggle('on', n === i))
-  document.getElementById('me').textContent = button.textContent
-  document.getElementById('ai').textContent = replies[i][0]
-  document.getElementById('did').textContent = replies[i][1]
-}))
-</script>
+<footer>
+  Доступ по приглашению. Исходный код открыт, NoteAI можно поставить на свой сервер.
+  <p data-pages-only>Все данные на странице выдуманы. Лицензия MIT. <a href="https://github.com/Gentostage/noteai">Исходный код</a></p>
+</footer>
+</main>
+</div>
 </body>
 </html>

@@ -158,7 +158,7 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         }
         const search = { query: scope }
         const empty = { items: [], more: false }
-        expect(await ok(a, 'POST /search', search)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty })
+        expect(await ok(a, 'POST /search', search)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty, help: empty })
         expect(await ok(b, 'POST /search', search)).toMatchObject({
           notes: { items: [{ id: entry.id, title: scope }], more: false },
           planner: { items: [{ title: scope }], more: false },

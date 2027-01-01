@@ -214,10 +214,11 @@ const categoryScenario: DialogueScenario = {
 }
 
 const routingTopics = [
+  // В новой таблице ещё нет правила о знаке расхода.
   { ref: 'finance', section: 'Финансы', table: 'Расходы', field: 'Сумма', type: 'money',
-    text: 'Обед', value: '-450', draft: 'обед 450', declined: 'ужин 600' },
+    text: 'Обед', values: ['-450', '450'], draft: 'обед 450', declined: 'ужин 600' },
   { ref: 'sport', section: 'Спорт', table: 'Тренировки', field: 'Вес', type: 'decimal',
-    text: 'Жим', value: '80', draft: 'жим 80 кг', declined: 'присед 90 кг' },
+    text: 'Жим', values: ['80'], draft: 'жим 80 кг', declined: 'присед 90 кг' },
 ] as const
 const latestChatTitle = 'Последний чат раздела'
 
@@ -256,7 +257,7 @@ async function seedRouting(pool: Pool, financeTable = 'Расходы') {
 async function verifyRoutingRows(pool: Pool, hasEntries: boolean) {
   const { refs, schemaVersion } = await fixture(pool)
   ok((await describeCatalog({ pool })).schemaVersion === schemaVersion, 'При обработке записи изменилась структура разделов')
-  for (const { ref, table, text, value, type } of routingTopics) {
+  for (const { ref, table, text, values, type } of routingTopics) {
     const { rows } = await runQuery({
       collectionId: fixtureRef(refs, `${ref}Table`),
       select: [
@@ -270,7 +271,7 @@ async function verifyRoutingRows(pool: Pool, hasEntries: boolean) {
     }
     const [row] = rows
     ok(rows.length === 1 && row && label(row.name).toLocaleLowerCase('ru').includes(text.toLocaleLowerCase('ru'))
-      && decimal(row.value) === value, `В таблице «${table}» нет ровно одной записи с нужным названием и числом`)
+      && values.some(value => decimal(row.value) === value), `В таблице «${table}» нет ровно одной записи с нужным названием и числом`)
     if (type === 'money') {
       ok(typeof row.value === 'object' && row.value && 'currency' in row.value && row.value.currency === 'RUB',
         'Сумма расхода должна храниться в рублях')

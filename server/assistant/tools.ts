@@ -26,6 +26,7 @@ import type { ChatPhotos } from './chat-photos'
 import { previewPhotoPlan } from './photo-plans'
 import { toolArguments } from './retry'
 import { planReply, writeReply } from './write-reply'
+import { readHelp } from './help-search'
 
 type ToolContext = ChangeContext & {
   now: Date, scope: ChatScope, forwarded?: (parts: Forwarded[]) => void, offer?: OfferRule,
@@ -130,6 +131,9 @@ function entrySearchTool(modelSchema: z.ZodType) {
 }
 
 const tools = [
+  tool('readHelp', 'О функциях NoteAI. Кратко с targets. Нет — скажи, дай обход. «Намечено» без обещаний.',
+    z.strictObject({ query: z.string().trim().min(1).max(300) }), false, async ({ query }) => readHelp(query),
+    z.strictObject({ query: z.string() })),
   entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional() })),
   tool('readEntry', 'Запись, путь, дети. Продолжение по nextOffset и nextChildOffset.',
     z.strictObject({ id: z.uuid(), offset: cursor, childOffset: cursor }), false, async ({ id, offset = 0, childOffset = 0 }, ctx) => {
@@ -257,7 +261,7 @@ export const specs: ToolSpec[] = tools.map(t => t.spec)
 const entrySearchSpec = entrySearchTool(entrySearchModel).spec
 const withoutBoardSearch = specs.map(tool => tool.name === 'findEntries' ? entrySearchSpec : tool)
 const plannerNames = new Set([
-  'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
+  'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule', 'readHelp',
 ])
 const plannerSpecs = withoutBoardSearch.filter(tool => plannerNames.has(tool.name))
 export const areaSpecs: Record<ChatArea, ToolSpec[]> = {

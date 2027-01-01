@@ -23,7 +23,7 @@ export function useWorkspaceData(
   let overviewRequest: AbortController | undefined
   const scheduleOverview = useTimeBoundary(() => { void refreshOverview() }, 'sse')
   let overviewStale = false
-  const overviewVisible = computed(() => !plannerPage.value && !memory.value && (isHome.value || tabId.value === overviewTab))
+  const overviewVisible = computed(() => !pages.help.value && !plannerPage.value && !memory.value && (isHome.value || tabId.value === overviewTab))
   function invalidateOverview() {
     if (overviewVisible.value) void refreshOverview()
     else overviewStale = true

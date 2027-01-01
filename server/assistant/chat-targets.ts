@@ -9,6 +9,7 @@ import { withTransaction, type Tx } from '../db'
 import { collections, entries, sections } from '../db/schema'
 import { activeEntry } from '../engine/entry-read'
 import { chatAccess, isScopeViolation } from '../engine/scope'
+import { readHelpContent } from '../help/content'
 import { modelTargets, type ModelTarget } from './provider'
 
 type Reference = Pick<StoredChatTarget, 'id' | 'kind'>
@@ -31,6 +32,13 @@ async function lookupTargets(tx: Tx, scope: ChatScope, refs: Reference[], now: D
   if (!access) return
   const found: Lookup = new Map()
   const ids = (kind: Reference['kind']) => [...new Set(refs.filter(ref => ref.kind === kind).map(ref => ref.id))]
+  const slugs = new Set(ids('help'))
+  if (slugs.size) {
+    for (const { slug, title } of readHelpContent().articles) {
+      if (slugs.has(slug)) found.set('help/' + slug, { kind: 'help', id: slug, label: label(title) })
+    }
+  }
+  if (ids('roadmap').includes('roadmap')) found.set('roadmap/roadmap', { kind: 'roadmap', id: 'roadmap', label: 'Карта' })
   const entryIds = ids('entry')
   if (entryIds.length) {
     const owner = alias(sections, 'entry_section')

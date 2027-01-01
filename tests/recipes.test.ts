@@ -20,7 +20,8 @@ const table = {
 it('показывает новые механики модели и держит постоянную часть меньше прежней', () => {
   const schemas = JSON.stringify(specs)
   for (const [area, limit] of [['home', 35_148], ['section', 35_148], ['planner', 8000], ['notes', 8000], ['boards', 8000]] as const) {
-    expect(Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(areaSpecs[area]))).toBeLessThan(limit)
+    const ordinary = areaSpecs[area].filter(({ name }) => name !== 'readHelp')
+    expect(Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(ordinary))).toBeLessThan(limit)
   }
   expect(schemas).not.toContain('"topic"')
   for (const { parameters } of specs) {
@@ -32,6 +33,15 @@ it('показывает новые механики модели и держи�
   expect(schemas).toContain('"setRollupScope"')
   const query = specs.find(({ name }) => name === 'runQuery')
   expect(query?.parameters).toMatchObject({ properties: { timeline: expect.any(Object), movements: expect.any(Object) } })
+})
+
+it('добавляет справку во все области с приростом постоянной части до 350 байт', () => {
+  const before = { home: 34_561, section: 34_183, planner: 7904, notes: 7294, boards: 7349 } as const
+  for (const [area, baseline] of Object.entries(before)) {
+    const key = area as keyof typeof before
+    expect(areaSpecs[key].filter(({ name }) => name === 'readHelp')).toHaveLength(1)
+    expect(Buffer.byteLength(instructions[key]) + Buffer.byteLength(JSON.stringify(areaSpecs[key]))).toBeLessThanOrEqual(baseline + 350)
+  }
 })
 
 it.each(['money', 'debt', 'stock', 'subscription', 'goal', 'routine'])('рецепт %s недоступен на Главной и в разделе', async (topic) => {

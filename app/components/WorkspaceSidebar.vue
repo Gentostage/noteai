@@ -18,6 +18,7 @@ const props = defineProps<{
   notesPage: boolean
   entryId?: string
   profile: boolean
+  help: boolean
   tree: NotebookTree['items']
   drafts: EntryDraft[]
   groupNames: Record<SidebarGroup, string>
@@ -29,6 +30,7 @@ const emit = defineEmits<{
   search: [opener: HTMLElement]
   select: [id: string | null]
   profile: []
+  help: []
   createSection: []
   openNote: [id: string]
   openBoard: [id: string]
@@ -107,8 +109,10 @@ function showMenu(event: MouseEvent | KeyboardEvent, target: MenuTarget) {
   actions.value?.showMenu(event, target)
 }
 
+const inSection = computed(() => !props.profile && !props.help)
+
 function currentPage(page: PageTarget) {
-  if (props.profile) return false
+  if (!inSection.value) return false
   if (page.type === 'board') return props.activeBoardId === page.board.id
   return !props.activeBoardId && !props.entryId && props.selected === page.section.id
 }
@@ -132,13 +136,13 @@ function openPage(page: PageTarget) {
     </div>
 
     <div ref="scroll" class="sidebar-scroll">
-      <div class="sidebar-row" :class="{ 'is-current': !profile && selected === null && !entryId && !activeBoardId }">
-        <button type="button" class="sidebar-link" data-sidebar-focus="home" :aria-current="!profile && selected === null && !entryId && !activeBoardId ? 'page' : undefined" @click="emit('select', null)">
+      <div class="sidebar-row" :class="{ 'is-current': inSection && selected === null && !entryId && !activeBoardId }">
+        <button type="button" class="sidebar-link" data-sidebar-focus="home" :aria-current="inSection && selected === null && !entryId && !activeBoardId ? 'page' : undefined" @click="emit('select', null)">
           <span class="sidebar-name-text">Главная</span>
         </button>
       </div>
-      <div v-if="planner" class="sidebar-row" :class="{ 'is-current': !profile && selected === planner.id }">
-        <button type="button" class="sidebar-link" :data-sidebar-focus="planner.id" :aria-current="!profile && selected === planner.id ? 'page' : undefined" @click="emit('select', planner.id)">
+      <div v-if="planner" class="sidebar-row" :class="{ 'is-current': inSection && selected === planner.id }">
+        <button type="button" class="sidebar-link" :data-sidebar-focus="planner.id" :aria-current="inSection && selected === planner.id ? 'page' : undefined" @click="emit('select', planner.id)">
           <span class="sidebar-name-text">{{ planner.name }}</span>
         </button>
       </div>
@@ -257,6 +261,11 @@ function openPage(page: PageTarget) {
     </div>
 
     <div class="sidebar-footer">
+      <div class="sidebar-row" :class="{ 'is-current': help }">
+        <button type="button" class="sidebar-link" data-sidebar-focus="help" :aria-current="help ? 'page' : undefined" @click="emit('help')">
+          <span class="sidebar-name-text">Справка</span>
+        </button>
+      </div>
       <div class="sidebar-row" :class="{ 'is-current': profile }">
         <button type="button" class="sidebar-link" data-sidebar-focus="profile" :aria-current="profile ? 'page' : undefined" @click="emit('profile')">
           <span class="sidebar-name-text">Профиль</span>

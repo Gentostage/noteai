@@ -37,6 +37,7 @@ export function readPendingSubmissions(generation: string, storage: ChatStorage)
 
 export function forgetPending(storage: ChatStorage) {
   try {
+    sessionStorage.removeItem(storage.key('help-chat'))
     sessionStorage.removeItem(storage.key('pending-chats'))
     if (storage.legacy) {
       sessionStorage.removeItem('noteai:pending-chats')

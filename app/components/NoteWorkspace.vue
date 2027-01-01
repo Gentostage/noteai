@@ -2,6 +2,7 @@
 import { today } from '@internationalized/date'
 import type { ChatItem, ChatTarget, ChatTransition } from '#shared/chat'
 import type { GoalView } from '#shared/goals'
+import { helpPath, type HelpPageAddress } from '#shared/help'
 import type { DataChange, DataTarget } from '#shared/live'
 import type { Session } from '#shared/model'
 import type { UpcomingItem } from '#shared/upcoming'
@@ -42,7 +43,7 @@ const historyOpen = ref(false)
 const historyOpener = shallowRef<HTMLElement>()
 const tabId = ref(overviewTab)
 const pages = usePlannerPages(tabId, plannerTab, plannerDay)
-const { sectionId, memory, entry: plannerPage, overlay, users } = pages
+const { sectionId, help, memory, entry: plannerPage, overlay, users } = pages
 const mobileSidebar = useTemplateRef('mobileSidebar')
 const searchPanel = computed(() => overlay.value === 'sidebar' ? mobileSidebar.value?.$el : undefined)
 const active = useWorkspaceSection(sectionId, tabId)
@@ -65,12 +66,12 @@ const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Д�
   : isNotebook.value ? 'Запиши заметку «Идеи»' : isBoards.value ? undefined : 'Добавь запись за сегодня')
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value && !isBoards.value)
-const notesPage = computed(() => isNotebook.value && !memory.value && !plannerPage.value)
+const notesPage = computed(() => isNotebook.value && !help.value && !memory.value && !plannerPage.value)
 const versions = computed(() => plannerPage.value?.versions)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes'
   : isBoards.value ? 'boards' : tableScreen.value ? 'tables' : 'other')
 const chatOpen = computed(() => !usersOpen.value && (wide.value ? layout.chats[chatGroup.value] : overlay.value === 'chat'))
-const chatIcon = computed(() => !!memory.value || (isNotebook.value && !!plannerPage.value))
+const chatIcon = computed(() => !!help.value || !!memory.value || (isNotebook.value && !!plannerPage.value))
 const chatLeaving = ref(false)
 watch(chatOpen, (open) => {
   chatLeaving.value = !open && !wide.value && !usersOpen.value && !reducedMotion.matches
@@ -79,6 +80,7 @@ watch([wide, usersOpen], ([isWide, showingUsers]) => {
   if (isWide || showingUsers) chatLeaving.value = false
 })
 const pageKey = computed(() => {
+  if (help.value) return helpPath(help.value)
   if (usersOpen.value) return 'users'
   if (memory.value) return `memory:${sectionId.value}:${memory.value.view}:${memory.value.entry?.key ?? ''}`
   if (plannerPage.value) return `entry:${plannerPage.value.key}${versions.value ? ':versions:' + versions.value : ''}`
@@ -108,7 +110,7 @@ const sidebarProps = computed(() => ({
   planner: catalog.value?.planner, notes: catalog.value?.notes,
   notesPage: notesPage.value, boards: boards.value, activeBoardId: boardWorkspace.id.value,
   selected: sectionId.value, entryId: isNotebook.value ? plannerPage.value?.target.id : undefined,
-  profile: profileOpen.value || usersOpen.value, tree: tree.value, drafts: panel.drafts.value,
+  profile: profileOpen.value || usersOpen.value, help: !!help.value, tree: tree.value, drafts: panel.drafts.value,
   groupNames: groupNames.value, saveGroup: panel.saveGroup, beforeChange: panel.beforeChange,
 }))
 
@@ -166,6 +168,10 @@ watch(overlay, (next, previous) => {
 
 function openSearch(opener?: HTMLElement) {
   search.value?.show(opener)
+}
+
+function openHelp(page: HelpPageAddress, replace?: boolean) {
+  pages.go({ sectionId: sectionId.value, help: page }, replace)
 }
 
 function shortcut(event: KeyboardEvent) {
@@ -282,6 +288,7 @@ const chatStore = useNoteChat((changes) => {
   openChatTarget(target)
 })
 const area = computed(() => chatStore.areaFor(sectionId.value))
+chatStore.keepHelpChat(() => !!help.value, area.value)
 const draft = computed({
   get: () => area.value.selected?.draft ?? '',
   set: (value: string) => { if (area.value.selected) chatStore.editDraft(area.value.selected, value) },
@@ -315,7 +322,7 @@ watch(entryDrafts.revision, () => {
 
 // Пока открыта запись, календарь и список за ней не перерисовываются.
 const visibleListRevision = computed<number>(previous =>
-  plannerPage.value || memory.value ? previous ?? 0 : plannerRevision.value)
+  plannerPage.value || memory.value || help.value ? previous ?? 0 : plannerRevision.value)
 
 const { openEntry, showEntryList, showQuick } = useEntryNavigation(pages, active, tree, plannerTab)
 
@@ -329,7 +336,7 @@ function openNote(id: string) {
 }
 
 watch(plannerPage, (next, previous) => {
-  if (!previous || next || memory.value || cardId.value || overlay.value === 'chat') return
+  if (!previous || next || memory.value || help.value || cardId.value || overlay.value === 'chat') return
   void nextTick(() => {
     if (document.activeElement?.closest('.workspace-sidebar')) return
     const { id, startAt } = previous.target
@@ -343,7 +350,7 @@ watch(plannerPage, (next, previous) => {
 
 function openArea(id: string | null, name?: string) {
   transitionName.value = name
-  if (id === sectionId.value && !memory.value && !plannerPage.value && !usersOpen.value) {
+  if (id === sectionId.value && !help.value && !memory.value && !plannerPage.value && !usersOpen.value) {
     if (overlay.value) pages.back()
     selectTab(overviewTab)
     return
@@ -407,13 +414,13 @@ watch(requestedRecordId, (id) => {
 })
 
 function openTable(id: string, table: string, record?: string) {
-  if (id === sectionId.value && table === tabId.value && !memory.value && !plannerPage.value) {
+  if (id === sectionId.value && table === tabId.value && !help.value && !memory.value && !plannerPage.value) {
     if (record) pages.showOverlay(`record:${record}`)
     else if (overlay.value) pages.back()
     return
   }
   pages.go({ sectionId: id })
-  if (sectionId.value !== id || memory.value || plannerPage.value) return
+  if (sectionId.value !== id || help.value || memory.value || plannerPage.value) return
   selectTab(table)
   requestedRecordId.value = record
 }
@@ -456,6 +463,17 @@ function openChatFromIcon() {
   if (!chat.value?.focusComposer()) void nextTick(() => chat.value?.focusHeading())
 }
 
+function tryExample(text: string) {
+  const state = area.value.selected
+  if (state) chatStore.editDraft(state, state.draft + (state.draft && !state.draft.endsWith('\n') ? '\n' : '') + text)
+  else chatStore.prefillDraft(area.value, text)
+  if (!wide.value) openChatFromIcon()
+  else {
+    void reveal()
+    void nextTick(() => chat.value?.focusComposer())
+  }
+}
+
 function focusChatTrigger() {
   if (chatIcon.value) chatButton.value?.$el.focus({ preventScroll: true })
   else chat.value?.focusOpen()
@@ -478,7 +496,9 @@ function openChatTransition({ sectionId: id, name, draft: text, chatId }: ChatTr
 async function openChatTarget(target: ChatTarget) {
   if (target.unavailable) return
   // На телефоне полноэкранный чат остаётся отдельным шагом «Назад».
-  if (target.kind === 'entry') {
+  if (target.kind === 'help') openHelp({ kind: 'help', slug: target.id }, false)
+  else if (target.kind === 'roadmap') openHelp({ kind: 'roadmap' }, false)
+  else if (target.kind === 'entry') {
     if (!target.area) return
     if (target.area === 'boards') {
       if (await boardWorkspace.fromChat(target.id) && wide.value) void reveal()
@@ -499,7 +519,7 @@ async function openChatTarget(target: ChatTarget) {
 }
 
 function startSection(text = 'Создай раздел ') {
-  if (!isHome.value || memory.value || plannerPage.value || usersOpen.value) openArea(null)
+  if (!isHome.value || help.value || memory.value || plannerPage.value || usersOpen.value) openArea(null)
   if (!area.value.selected) chatStore.create(area.value)
   void reveal()
   void nextTick(() => chat.value?.suggest(text))
@@ -540,6 +560,7 @@ function searchJournal() {
 
 const sidebarEvents = {
   hide: togglePanel, search: openSearch, select: openArea, profile: () => openMemory('profile'),
+  help: () => openHelp({ kind: 'help' }),
   createSection: () => startSection(), openNote, openBoard: boardWorkspace.open,
   boardsChanged, boardDeleted: boardWorkspace.deleted,
   openDraft: (entry: EntryDraft) => {
@@ -585,10 +606,10 @@ const sidebarEvents = {
           aria-label="Показать панель" title="Показать панель" @click="togglePanel"
         />
         <div id="page-actions" class="flex min-w-0 flex-1 items-center gap-1">
-          <h1 v-if="section && !memory && !plannerPage && !boardVisible" class="page-title">{{ section.name }}</h1>
+          <h1 v-if="section && !help && !memory && !plannerPage && !boardVisible" class="page-title">{{ section.name }}</h1>
         </div>
         <UButton
-          v-if="!wide && isHome && !memory && !usersOpen && !plannerPage" icon="i-lucide-search" variant="ghost" color="neutral"
+          v-if="!wide && isHome && !help && !memory && !usersOpen && !plannerPage" icon="i-lucide-search" variant="ghost" color="neutral"
           aria-label="Поиск" title="Поиск" @click="openSearch($event.currentTarget as HTMLElement)"
         />
         <UButton
@@ -596,7 +617,7 @@ const sidebarEvents = {
           title="Новая заметка" @click="openEntry({ area: 'notes' })"
         />
         <SessionControls
-          v-if="section && !memory && !plannerPage" ref="sectionControls"
+          v-if="section && !help && !memory && !plannerPage" ref="sectionControls"
           :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
           :sort-fields="!wide ? fields : undefined" :sort="sectionView?.records?.sort" :overview-editing="overviewEditing"
           @sort="(key, direction) => sectionView?.records?.changeSort(key, direction)"
@@ -614,19 +635,19 @@ const sidebarEvents = {
       </div>
       <div ref="pageContent" class="flex min-h-0 min-w-0 flex-1 flex-col">
         <WorkspaceSection
-          v-if="tableScreen" v-show="!memory" ref="sectionView" :active="active" :data="data" :session="session"
+          v-if="tableScreen" v-show="!help && !memory" ref="sectionView" :active="active" :data="data" :session="session"
           @open="showSource" @open-calculation="showCalculation" @open-goal="showGoal" @suggest="suggestOverview"
         />
         <BoardPage
-          v-if="board && (boardVisible || plannerPage || memory)" :key="board.id" :board="board" :visible="boardVisible"
+          v-if="board && (boardVisible || plannerPage || memory || help)" :key="board.id" :board="board" :visible="boardVisible"
           :time-zone="session.timeZone" :save="boardWorkspace.save" @open="boardWorkspace.showCard"
         />
         <UAlert
-          v-if="isBoards && boardFailed" color="error" variant="soft" title="Не удалось загрузить доску."
+          v-if="isBoards && !help && boardFailed" color="error" variant="soft" title="Не удалось загрузить доску."
           :actions="[{ label: 'Повторить', onClick: boardWorkspace.load }]"
         />
         <PlannerPane
-          v-if="isPlanner && catalog?.planner" v-show="!memory && !plannerPage"
+          v-if="isPlanner && catalog?.planner" v-show="!help && !memory && !plannerPage"
           v-model:tab="plannerTab" v-model:day="plannerDay" class="flex-1"
           :sections="catalog.sections" :desktop="wide" :time-zone="session.timeZone"
           :store="entryDrafts" :drafts="taskDrafts" :revision="visibleListRevision" @changed="treeChanged" @open="openEntry"
@@ -636,7 +657,8 @@ const sidebarEvents = {
           :time-zone="session.timeZone" :desktop="wide" :before-change="panel.beforeChange"
           @open="openNote" @create="openEntry({ area: 'notes' })" @changed="treeChanged"
         />
-        <UsersPage v-if="usersOpen" @updated="refreshAccount" />
+        <LazyHelpPage v-if="help" :page="help" @navigate="openHelp" @try-example="tryExample" />
+        <UsersPage v-else-if="usersOpen" @updated="refreshAccount" />
         <main
           v-else-if="memory" class="min-h-0 min-w-0 flex-1"
           :aria-label="profileOpen ? 'Профиль' : 'Память'"
@@ -683,7 +705,7 @@ const sidebarEvents = {
       v-if="!usersOpen" v-show="!wide || chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
       :class="{ 'chat-icon': chatIcon, 'chat-leaving': chatLeaving }" :inert="!wide && chatIcon && !chatOpen"
       :mobile="!wide" :animate-slide="!wide && !reducedMotion.matches"
-      :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory"
+      :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory && !help"
       :blocked-reason="chatBlocked"
       :memory="!!memory" :home="isHome" :planner="isPlanner" :notebook="isNotebook" :boards="isBoards" :notes-page="notesPage"
       :section-name="sectionName" :sections="sections" :example="memory ? undefined : example"
@@ -705,7 +727,7 @@ const sidebarEvents = {
           ref="search" :catalog="catalog" :tree="tree" :tables-title="groupNames.tables"
           :boards="boards" :boards-title="groupNames.boards"
           :style="{ '--search-top': size?.top, '--search-height': size?.height }"
-          @board="boardWorkspace.open" @open="openNote" @profile="openMemory('profile')" @journal="searchJournal"
+          @board="boardWorkspace.open" @open="openNote" @profile="openMemory('profile')" @journal="searchJournal" @help="openHelp"
           @select="openArea" @table="openTable" @task="id => openEntry({ id, area: 'planner' })" @changed="treeChanged"
         />
       </Teleport>

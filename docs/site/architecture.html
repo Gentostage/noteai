@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="ru" class="architecture">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Архитектура NoteAI</title>
+  <meta name="description" content="Как NoteAI проверяет команды модели, записывает данные и считает в PostgreSQL.">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="architecture.css">
+  <link rel="stylesheet" href="navigation.css">
+  <script src="architecture.js" defer></script>
+</head>
+<body>
+<header class="site-header">
+  <a class="brand" href="../" data-site="/">NoteAI</a>
+  <button type="button" popovertarget="site-menu">Меню</button>
+  <nav id="site-menu" popover aria-label="Разделы сайта">
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/guide.md" data-site="/help">Справка</a>
+    <a href="https://github.com/Gentostage/noteai/blob/main/docs/roadmap.json" data-site="/roadmap">Карта</a>
+    <a aria-current="page" href="architecture.html" data-site="/architecture">Архитектура</a>
+  </nav>
+  <a class="site-login" data-site="/login" hidden>Войти</a>
+</header>
+
+<main class="architecture-main">
+  <div class="architecture-intro">
+    <h1>Архитектура NoteAI</h1>
+    <p>Модель выбирает команду. Проверяет, записывает и считает ядро поверх PostgreSQL.</p>
+  </div>
+
+  <div class="layers">
+    <div class="layer-diagram" role="group" aria-label="Слои NoteAI">
+      <div class="layer-row layer-pair">
+        <button type="button" disabled class="layer-node" data-layer="app" aria-pressed="false" aria-controls="layer-details">
+          <code data-file="app">app/</code>Vue, Nuxt
+        </button>
+        <button type="button" disabled class="layer-node" data-layer="shared" aria-pressed="false" aria-controls="layer-details">
+          <code data-file="shared">shared/</code>Схемы Zod
+        </button>
+      </div>
+      <div class="layer-wire">HTTP и SSE</div>
+      <div class="layer-row">
+        <button type="button" disabled class="layer-node" data-layer="http" aria-pressed="false" aria-controls="layer-details">
+          <code data-file="server/http">server/http</code>Маршруты, сессия, поток событий
+        </button>
+      </div>
+      <div class="layer-wire">сообщения чата</div>
+      <div class="layer-row layer-pair model-row">
+        <button type="button" disabled class="layer-node" data-layer="assistant" aria-pressed="false" aria-controls="layer-details">
+          <code data-file="server/assistant">server/assistant</code>Ход чата
+        </button>
+        <button type="button" disabled class="layer-node" data-layer="openai" aria-pressed="false" aria-controls="layer-details">
+          <code>OpenAI</code>Внешний API
+        </button>
+      </div>
+      <div class="layer-wire">вызовы инструментов</div>
+      <div class="layer-row">
+        <button type="button" disabled class="layer-node" data-layer="engine" aria-pressed="true" aria-controls="layer-details">
+          <code data-file="server/engine">server/engine</code>Права, транзакция, расчёты, журнал
+        </button>
+      </div>
+      <div class="layer-wire">SQL</div>
+      <div class="layer-row layer-pair">
+        <button type="button" disabled class="layer-node" data-layer="system" aria-pressed="false" aria-controls="layer-details">
+          <code>app.*</code>Системная схема
+        </button>
+        <button type="button" disabled class="layer-node" data-layer="data" aria-pressed="false" aria-controls="layer-details">
+          <code>data.*</code>Таблицы человека
+        </button>
+      </div>
+    </div>
+
+    <div class="layer-details" id="layer-details" aria-live="polite">
+      <div data-layer-panel="app" hidden>
+        <h2>Интерфейс на Vue 3</h2>
+        <p>Одно SSE-соединение на вкладку. После COMMIT событие <code>data_changed</code> сообщает, какие данные перечитать. Содержимого записей в нём нет.</p>
+        <dl>
+          <div><dt><code data-file="app/composables/useChatStream.ts">useChatStream</code></dt><dd>соединение и переподключение</dd></div>
+          <div><dt><code data-file="app/composables/useNoteApi.ts">useNoteApi</code></dt><dd>запросы с привязкой к аккаунту</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="shared" hidden>
+        <h2>Общие схемы</h2>
+        <p>Клиент и сервер используют общие типы. Сервер проверяет аргументы инструментов схемами Zod.</p>
+        <dl>
+          <div><dt><code data-file="shared/commands.ts">commands.ts</code></dt><dd>команды изменений</dd></div>
+          <div><dt><code data-file="shared/query.ts">query.ts</code></dt><dd>запросы</dd></div>
+          <div><dt><code data-file="shared/chat.ts">chat.ts</code></dt><dd>события SSE</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="http" hidden>
+        <h2>Граница системы</h2>
+        <p>Сессия определяет базу, с которой работает запрос. Ручные правки из API идут прямо в ядро.</p>
+        <dl>
+          <div><dt><code data-file="server/http/accounts.ts">accounts.ts</code></dt><dd>проверка сессии и выбор аккаунта</dd></div>
+          <div><dt><code data-file="server/http/api.ts">api.ts</code></dt><dd>маршруты к данным аккаунта</dd></div>
+          <div><dt><code data-file="server/http/events.ts">events.ts</code></dt><dd>поток SSE</dd></div>
+          <div><dt><code data-file="server/http/page-policy.ts">page-policy.ts</code></dt><dd>политика CSP</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="assistant" hidden>
+        <h2>Ход чата</h2>
+        <p>Слой собирает контекст, выполняет до 20 шагов модели за ход и сверяет подтверждение записи с журналом.</p>
+        <dl>
+          <div><dt><code data-file="server/assistant/chat.ts">chat.ts</code></dt><dd>очередь ходов аккаунта</dd></div>
+          <div><dt><code data-file="server/assistant/turn-context.ts">turn-context.ts</code></dt><dd>контекст для модели</dd></div>
+          <div><dt><code data-file="server/assistant/tools.ts">tools.ts</code></dt><dd>инструменты и их схемы</dd></div>
+          <div><dt><code data-file="server/assistant/turn.ts">turn.ts</code></dt><dd>цикл хода и проверка ответа</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="openai" hidden>
+        <h2>Responses API</h2>
+        <p>Получает инструкции, данные хода и историю. Возвращает вызов инструмента или ответ.</p>
+        <dl>
+          <div><dt><code>store: false</code></dt><dd>запрос без сохранения ответа для последующего чтения через API</dd></div>
+          <div><dt><code>parallel_tool_calls: false</code></dt><dd>параллельные вызовы инструментов отключены</dd></div>
+          <div><dt><code data-file="server/assistant/openai.ts">openai.ts</code></dt><dd>настройки запроса и работа с API</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="engine">
+        <h2>Ядро без ИИ и HTTP</h2>
+        <p>Одни и те же команды выполняют записи из чата и ручные правки. Для чата ядро дополнительно проверяет доступ к его области.</p>
+        <dl>
+          <div><dt><code data-file="server/engine/index.ts">index.ts</code></dt><dd>выполнение плана в транзакции</dd></div>
+          <div><dt><code data-file="server/engine/scope.ts">scope.ts</code></dt><dd>права чата, ChatAccess</dd></div>
+          <div><dt><code data-file="server/engine/change-journal.ts">change-journal.ts</code></dt><dd>повторы и журнал</dd></div>
+          <div><dt><code data-file="server/engine/query">query/</code></dt><dd>сборка запросов</dd></div>
+          <div><dt><code data-file="server/engine/undo.ts">undo.ts</code></dt><dd>отмена группы</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="system" hidden>
+        <h2>Системная схема</h2>
+        <p>Каталог, чаты, заметки, дела, доски, виджеты и журнал описаны в Drizzle и меняются миграциями.</p>
+        <dl>
+          <div><dt><code>app.collections, app.fields</code></dt><dd>устройство таблиц</dd></div>
+          <div><dt><code>app.change_groups, app.journal</code></dt><dd>история и отмена</dd></div>
+          <div><dt><code>app.entries</code></dt><dd>заметки, дела и доски</dd></div>
+          <div><dt><code data-file="server/db/schema.ts">schema.ts</code></dt><dd>схема базы</dd></div>
+        </dl>
+      </div>
+      <div data-layer-panel="data" hidden>
+        <h2>Таблицы человека</h2>
+        <p>Ядро создаёт обычные таблицы PostgreSQL по проверенным командам. В физическом имени используется UUID без дефисов.</p>
+        <dl>
+          <div><dt><code>data.t_&lt;id&gt;</code></dt><dd>таблица</dd></div>
+          <div><dt><code>f_&lt;id&gt;</code></dt><dd>столбец</dd></div>
+          <div><dt><code>data.r_&lt;id&gt;</code></dt><dd>связь многие ко многим</dd></div>
+          <div><dt><code data-file="server/engine/names.ts">names.ts</code></dt><dd>физические имена</dd></div>
+        </dl>
+      </div>
+    </div>
+  </div>
+
+  <section class="architecture-section">
+    <h2>Путь одного сообщения</h2>
+    <p>Вызов модели идёт вне транзакции, поэтому ожидание ответа не держит базу. В примерах данные выдуманы, идентификаторы сокращены.</p>
+
+    <div class="message-flow" id="message-flow">
+      <div class="example-picker" role="group" aria-label="Примеры сообщений" hidden>
+        <button type="button" data-demo="write" aria-pressed="true" aria-controls="flow-stage">Запись: «обед 450»</button>
+        <button type="button" data-demo="read" aria-pressed="false" aria-controls="flow-stage">Чтение: «сколько на кафе?»</button>
+        <button type="button" data-demo="denied" aria-pressed="false" aria-controls="flow-stage">Отказ: чужая таблица</button>
+      </div>
+      <div class="flow-path" role="group" aria-label="Шаги сообщения" hidden>
+        <button type="button" aria-controls="flow-stage" aria-current="step"><span>HTTP</span></button>
+        <button type="button" aria-controls="flow-stage"><span>Контекст</span></button>
+        <button type="button" aria-controls="flow-stage"><span>Модель</span></button>
+        <button type="button" aria-controls="flow-stage"><span>Проверка</span></button>
+        <button type="button" aria-controls="flow-stage"><span>Транзакция</span></button>
+        <button type="button" aria-controls="flow-stage"><span>Ответ</span></button>
+      </div>
+
+      <div class="flow-stage" id="flow-stage">
+        <div class="flow-example" data-flow="write">
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Принять и поставить в очередь</h3>
+              <p>Сообщение и место для ответа сохраняются до вызова модели. У каждого аккаунта своя очередь, ходы идут по одному.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>POST /api/messages, фрагмент</figcaption>
+              <pre><code>{
+  <span class="code-key">"text"</span>: <span class="code-value">"обед 450"</span>,
+  <span class="code-key">"sectionId"</span>: <span class="code-value">"7ac8…"</span>,
+  <span class="code-key">"clientId"</span>: <span class="code-value">"6b1e…"</span>
+}
+
+<span class="code-comment"># SSE после сохранения</span>
+<span class="code-key">event</span>: accepted</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Собрать контекст области</h3>
+              <p>Контекст включает каталог раздела, действующие правила и историю этого чата. Сервер проверяет размер перед запросом.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption><code data-file="server/assistant/turn-context.ts">server/assistant/turn-context.ts</code>, сокращено</figcaption>
+              <pre><code>provider.<span class="code-key">start</span>({
+  <span class="code-key">instructions</span>: instructions[area],
+  data,     <span class="code-comment">// каталог, правила, дата</span>
+  history,  <span class="code-comment">// сообщения чата</span>
+  tools,    <span class="code-comment">// инструменты области</span>
+})</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Получить вызов инструмента</h3>
+              <p>Модель передаёт аргументы в JSON. Если последняя команда записала данные и черновик <code>reply</code> прошёл проверку, сервер может ответить сразу.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>Вызов applyPlan</figcaption>
+              <pre><code data-example="write">{
+  <span class="code-key">"commands"</span>: [{
+    <span class="code-key">"op"</span>: <span class="code-value">"createRecord"</span>,
+    <span class="code-key">"collectionId"</span>: <span class="code-value">"4be1…"</span>,
+    <span class="code-key">"values"</span>: {
+      <span class="code-key">"a07c…"</span>: <span class="code-value">"Обед"</span>,
+      <span class="code-key">"19d2…"</span>: <span class="code-value">"2027-01-12"</span>,
+      <span class="code-key">"c35f…"</span>: { <span class="code-key">"amount"</span>: <span class="code-value">"450"</span>, <span class="code-key">"currency"</span>: <span class="code-value">"RUB"</span> }
+    }
+  }],
+  <span class="code-key">"expectedSchemaVersion"</span>: 12,
+  <span class="code-key">"reply"</span>: { <span class="code-key">"text"</span>: <span class="code-value">"Записал обед за 450 ₽."</span> }
+}</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Проверить форму и права</h3>
+              <p>Zod проверяет форму плана до транзакции. При выполнении <code>ChatAccess</code> проверяет доступ к указанным объектам. Переданная версия каталога защищает от работы с устаревшей схемой.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption><code data-file="server/engine/index.ts">server/engine/index.ts</code>, сокращено</figcaption>
+              <pre><code><span class="code-key">parse</span>(planSchema, commands)
+
+<span class="code-key">withTransaction</span>(pool, <span class="code-key">async</span> (tx, currentVersion) =&gt; {
+  <span class="code-key">const</span> access = <span class="code-key">await</span> chatAccess(tx, scope)
+  <span class="code-key">const</span> previous = <span class="code-key">await</span> previousOperationResult(…)
+  <span class="code-key">if</span> (previous) <span class="code-key">return</span> previous
+  <span class="code-key">if</span> (expectedSchemaVersion !== undefined
+    &amp;&amp; expectedSchemaVersion !== currentVersion) {
+    <span class="code-key">throw new</span> EngineError(<span class="code-value">'CONFLICT'</span>, …)
+  }
+  …
+})</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Записать данные и журнал</h3>
+              <p>Ядро выполняет весь план в одной транзакции. Новая строка таблицы и её снимок в журнале фиксируются вместе.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>SQL, сокращено</figcaption>
+              <pre><code><span class="code-key">begin</span>;
+<span class="code-key">select</span> … <span class="code-key">from</span> app.catalog_state <span class="code-key">for update</span>;
+<span class="code-key">insert into</span> data.t_4be1…
+  (f_a07c…, f_19d2…, f_c35f…, f_c35f…_currency)
+  <span class="code-key">values</span> ($1, $2, $3, $4) <span class="code-key">returning</span> …;
+<span class="code-key">insert into</span> app.change_groups …;
+<span class="code-key">insert into</span> app.journal …;
+<span class="code-key">commit</span>;</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Сверить ответ с журналом</h3>
+              <p><code>decideReply</code> проверяет изменения этого сообщения. Подтверждение записи требует зафиксированного изменения.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>События SSE, фрагмент</figcaption>
+              <pre><code><span class="code-key">event</span>: data_changed
+<span class="code-key">data</span>: …
+
+<span class="code-key">event</span>: done
+<span class="code-key">data</span>: { …, <span class="code-key">"status"</span>: <span class="code-value">"done"</span>, <span class="code-key">"text"</span>: <span class="code-value">"Записал обед за 450 ₽."</span> }</code></pre>
+            </figure>
+          </div>
+        </div>
+
+        <div class="flow-example" data-flow="read" hidden>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Принять и поставить в очередь</h3>
+              <p>Вопрос попадает в ту же очередь чата раздела, что и просьба о записи.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>POST /api/messages, фрагмент</figcaption>
+              <pre><code>{
+  <span class="code-key">"text"</span>: <span class="code-value">"сколько на кафе?"</span>,
+  <span class="code-key">"sectionId"</span>: <span class="code-value">"7ac8…"</span>,
+  <span class="code-key">"clientId"</span>: <span class="code-value">"91c4…"</span>
+}</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Собрать контекст области</h3>
+              <p>Модель видит структуру таблиц, правила и небольшие справочники. Для расчёта по тратам она вызывает инструмент чтения.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption><code data-file="server/assistant/turn-context.ts">server/assistant/turn-context.ts</code>, сокращено</figcaption>
+              <pre><code><span class="code-key">const</span> areaData = {
+  catalog,      <span class="code-comment">// таблицы и столбцы</span>
+  charts,
+  rules,        <span class="code-comment">// действующие правила</span>
+  declinedRules: declined,
+  alreadyApplied,
+  <span class="code-key">directories</span>: <span class="code-key">await</span> smallDirectories(…),
+}</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Получить описание запроса</h3>
+              <p>Модель описывает отбор и агрегат по схеме в <code data-file="shared/query.ts">shared/query.ts</code>. В примере она выбирает категорию «Кафе» и текущий месяц.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>Вызов runQuery</figcaption>
+              <pre><code data-example="read">{
+  <span class="code-key">"collectionId"</span>: <span class="code-value">"4be1…"</span>,
+  <span class="code-key">"filters"</span>: [
+    { <span class="code-key">"field"</span>: { <span class="code-key">"fieldId"</span>: <span class="code-value">"e81a…"</span> },
+      <span class="code-key">"op"</span>: <span class="code-value">"eq"</span>, <span class="code-key">"value"</span>: <span class="code-value">"70bd…"</span> },
+    { <span class="code-key">"field"</span>: { <span class="code-key">"fieldId"</span>: <span class="code-value">"19d2…"</span> },
+      <span class="code-key">"op"</span>: <span class="code-value">"inDateRange"</span>,
+      <span class="code-key">"value"</span>: { <span class="code-key">"kind"</span>: <span class="code-value">"thisMonth"</span> } }
+  ],
+  <span class="code-key">"aggregates"</span>: [{ <span class="code-key">"key"</span>: <span class="code-value">"total"</span>, <span class="code-key">"op"</span>: <span class="code-value">"sum"</span>,
+    <span class="code-key">"field"</span>: { <span class="code-key">"fieldId"</span>: <span class="code-value">"c35f…"</span> } }]
+}</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Проверить форму и права</h3>
+              <p>Ядро проверяет доступ к полям запроса, включая переходы по ссылкам. Допустимые агрегаты зависят от типа и настроек столбца.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption><code data-file="server/engine/field-types.ts">server/engine/field-types.ts</code>, сокращено</figcaption>
+              <pre><code><span class="code-key">text</span>:    { sqlType: sql<span class="code-value">`text`</span>,    aggregates: [<span class="code-value">'count'</span>] },
+<span class="code-key">decimal</span>: { sqlType: sql<span class="code-value">`numeric`</span>, aggregates: numeric },
+<span class="code-key">money</span>:   { sqlType: sql<span class="code-value">`numeric`</span>, aggregates: numeric },
+<span class="code-key">date</span>:    { sqlType: sql<span class="code-value">`date`</span>,    aggregates: temporal },</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Посчитать в numeric</h3>
+              <p>Ядро собирает параметризованный SQL. Границы месяца учитывают часовой пояс аккаунта. При смешении валют в этом агрегате ядро возвращает ошибку <code>MIXED_CURRENCIES</code>.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>SQL, упрощено</figcaption>
+              <pre><code><span class="code-key">with</span> source_rows <span class="code-key">as</span> (
+  <span class="code-key">select</span> f_c35f… <span class="code-key">as</span> amount,
+         f_c35f…_currency <span class="code-key">as</span> currency
+  <span class="code-key">from</span> data.t_4be1…
+  <span class="code-key">where not</span> deleted <span class="code-key">and</span> f_e81a… = $1
+    <span class="code-key">and</span> f_19d2… &gt;= $2::date <span class="code-key">and</span> f_19d2… &lt; $3::date
+)
+<span class="code-key">select</span> sum(amount), min(currency),
+       count(<span class="code-key">distinct</span> currency) &gt; 1 <span class="code-key">as</span> mixed
+<span class="code-key">from</span> source_rows;</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Вернуть результат модели</h3>
+              <p>Сумма приходит из PostgreSQL строкой, чтобы сохранить точность. Модель формулирует ответ по готовому результату.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>Результат runQuery и ответ модели, фрагменты</figcaption>
+              <pre><code>{
+  <span class="code-key">"columns"</span>: [{ <span class="code-key">"key"</span>: <span class="code-value">"total"</span>, <span class="code-key">"type"</span>: <span class="code-value">"money"</span> }],
+  <span class="code-key">"rows"</span>: [{
+    <span class="code-key">"total"</span>: { <span class="code-key">"amount"</span>: <span class="code-value">"3640"</span>, <span class="code-key">"currency"</span>: <span class="code-value">"RUB"</span> }
+  }]
+}
+
+<span class="code-value">«В этом месяце на кафе ушло 3 640 ₽.»</span></code></pre>
+            </figure>
+          </div>
+        </div>
+
+        <div class="flow-example" data-flow="denied" hidden>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Принять и поставить в очередь</h3>
+              <p>Сообщение отправили в чат раздела «Финансы». В этом примере модель ошибётся при выборе таблицы.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>POST /api/messages, фрагмент</figcaption>
+              <pre><code>{
+  <span class="code-key">"text"</span>: <span class="code-value">"обед 450"</span>,
+  <span class="code-key">"sectionId"</span>: <span class="code-value">"7ac8…"</span>,
+  <span class="code-key">"clientId"</span>: <span class="code-value">"b7f0…"</span>
+}</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Собрать контекст области</h3>
+              <p>В каталоге чата есть только его раздел. При записи ядро отдельно проверит принадлежность таблицы.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption><code data-file="server/assistant/turn-context.ts">server/assistant/turn-context.ts</code>, сокращено</figcaption>
+              <pre><code><span class="code-key">const</span> context = { pool, scope }
+<span class="code-key">const</span> catalog = <span class="code-key">await</span> describeCatalog(context)</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Получить вызов инструмента</h3>
+              <p>Команда проходит проверку формы. Указанная таблица принадлежит другому разделу того же аккаунта.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption>Вызов applyPlan</figcaption>
+              <pre><code data-example="denied">{
+  <span class="code-key">"commands"</span>: [{
+    <span class="code-key">"op"</span>: <span class="code-value">"createRecord"</span>,
+    <span class="code-key">"collectionId"</span>: <span class="code-error">"d92a…"</span>,
+    <span class="code-key">"values"</span>: { <span class="code-key">"8f13…"</span>: <span class="code-value">"Обед"</span> }
+  }]
+}</code></pre>
+            </figure>
+          </div>
+          <div class="flow-step">
+            <div class="step-copy">
+              <h3>Остановить и откатить</h3>
+              <p><code>ChatAccess</code> отклоняет <code>collectionId</code>. Транзакция откатывается, модель получает <code>SCOPE_VIOLATION</code> и может исправить вызов.</p>
+            </div>
+            <figure class="code-card">
+              <figcaption><code data-file="server/engine/scope.ts">server/engine/scope.ts</code>, фрагмент</figcaption>
+              <pre><code><span class="code-key">async</span> collection(id: string, argument = <span class="code-value">'collectionId'</span>) {
+  <span class="code-key">if</span> (this.sectionId !== null
+    &amp;&amp; <span class="code-key">await</span> this.owner(id) !== this.sectionId) {
+    this.reject(id, argument)
+  }
+}
+
+<span class="code-comment">// Ошибка инструмента</span>
+<span class="code-error">SCOPE_VIOLATION</span></code></pre>
+            </figure>
+          </div>
+        </div>
+
+        <div class="flow-controls" hidden>
+          <button type="button" class="next-step" aria-controls="flow-stage">Дальше</button>
+          <span role="status"><span class="step-counter"></span><span class="step-announcement"></span></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="architecture-section">
+    <h2>Как хранятся таблицы</h2>
+    <p>Название живёт в каталоге, физическое имя строится из ID. Переименование меняет только метаданные.</p>
+    <div class="storage-pair">
+      <figure class="code-card">
+        <figcaption>Таблица «Траты», SQL сокращён</figcaption>
+        <pre><code><span class="code-key">create table</span> data.t_4be1… (
+  id uuid <span class="code-key">primary key default</span> gen_random_uuid(),
+  version integer <span class="code-key">not null default</span> 1,
+  deleted boolean <span class="code-key">not null default</span> false,
+  created_at timestamptz <span class="code-key">not null default</span> clock_timestamp(),
+  updated_at timestamptz <span class="code-key">not null default</span> clock_timestamp()
+);
+
+<span class="code-comment">-- «Сумма», тип money. Проверки опущены.</span>
+<span class="code-key">alter table</span> data.t_4be1…
+  <span class="code-key">add column</span> f_c35f… numeric,
+  <span class="code-key">add column</span> f_c35f…_currency text;</code></pre>
+      </figure>
+      <figure class="code-card">
+        <figcaption>Правка суммы в app.journal, фрагмент</figcaption>
+        <pre><code>{
+  <span class="code-key">"kind"</span>: <span class="code-value">"record"</span>,
+  <span class="code-key">"parentId"</span>: <span class="code-value">"4be1…"</span>,
+  <span class="code-key">"before"</span>: { <span class="code-key">"id"</span>: <span class="code-value">"3de0…"</span>, <span class="code-key">"version"</span>: 1, <span class="code-key">"deleted"</span>: false,
+    <span class="code-key">"values"</span>: { <span class="code-key">"c35f…"</span>: { <span class="code-key">"amount"</span>: <span class="code-value">"450"</span>, <span class="code-key">"currency"</span>: <span class="code-value">"RUB"</span> } } },
+  <span class="code-key">"after"</span>: { <span class="code-key">"id"</span>: <span class="code-value">"3de0…"</span>, <span class="code-key">"version"</span>: 2, <span class="code-key">"deleted"</span>: false,
+    <span class="code-key">"values"</span>: { <span class="code-key">"c35f…"</span>: { <span class="code-key">"amount"</span>: <span class="code-value">"480"</span>, <span class="code-key">"currency"</span>: <span class="code-value">"RUB"</span> } } }
+}
+
+<span class="code-comment">// Отмена вернёт прежнюю сумму
+// и создаст новую группу изменений</span></code></pre>
+      </figure>
+    </div>
+  </section>
+
+  <section class="architecture-section">
+    <h2>Гарантии и чем они обеспечены</h2>
+    <table class="guarantees" role="table">
+      <thead role="rowgroup">
+        <tr role="row"><th scope="col" role="columnheader">Ситуация</th><th scope="col" role="columnheader">Механизм</th><th scope="col" role="columnheader"><code data-file="server/engine">server/engine</code></th></tr>
+      </thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <th scope="row" role="rowheader">Повторная отправка</th>
+          <td role="cell">У группы изменений уникальный <code>clientId</code>. При выдаче квитанции чату сервер повторно проверяет права.</td>
+          <td role="cell"><code data-file="server/engine/change-journal.ts">change-journal.ts</code></td>
+        </tr>
+        <tr role="row">
+          <th scope="row" role="rowheader">Правка в двух окнах</th>
+          <td role="cell">Переданный <code>expectedVersion</code> сверяется с версией строки. Несовпадение даёт <code>CONFLICT</code>.</td>
+          <td role="cell"><code data-file="server/engine/records.ts">records.ts</code></td>
+        </tr>
+        <tr role="row">
+          <th scope="row" role="rowheader">Сбой посередине</th>
+          <td role="cell">План и журнал фиксируются одной транзакцией.</td>
+          <td role="cell"><code data-file="server/engine/index.ts">index.ts</code></td>
+        </tr>
+        <tr role="row">
+          <th scope="row" role="rowheader">Точность расчётов</th>
+          <td role="cell">PostgreSQL считает десятичные значения в <code>numeric</code>. Через API они идут строками.</td>
+          <td role="cell"><code data-file="server/engine/query">query/</code></td>
+        </tr>
+        <tr role="row">
+          <th scope="row" role="rowheader">Чужой раздел</th>
+          <td role="cell"><code>ChatAccess</code> проверяет доступ к объектам. Недоступная ссылка даёт <code>SCOPE_VIOLATION</code>.</td>
+          <td role="cell"><code data-file="server/engine/scope.ts">scope.ts</code></td>
+        </tr>
+        <tr role="row">
+          <th scope="row" role="rowheader">Обновление экрана</th>
+          <td role="cell">Уведомление об изменении данных отправляется после COMMIT.</td>
+          <td role="cell"><code data-file="server/engine/index.ts">index.ts</code></td>
+        </tr>
+        <tr role="row">
+          <th scope="row" role="rowheader">Неверное действие ИИ</th>
+          <td role="cell">Если версии позволяют, группа отменяется целиком по снимкам. Отмена тоже попадает в журнал.</td>
+          <td role="cell"><code data-file="server/engine/undo.ts">undo.ts</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="architecture-section">
+    <h2>Изоляция аккаунтов</h2>
+    <p>Общий реестр хранит аккаунты и сессии. По сессии сервер выбирает аккаунт, дальше запрос работает с пулом его базы.</p>
+    <div class="account-map">
+      <div class="registry-node"><strong>Реестр</strong>Сессия определяет аккаунт</div>
+      <div class="account-arrow" aria-hidden="true"></div>
+      <div class="account-lanes">
+        <div class="account-lane"><strong>Аня</strong><span>База</span><span>Роль PostgreSQL</span><span>Папка файлов</span><span>Очередь чата</span></div>
+        <div class="account-lane"><strong>Борис</strong><span>База</span><span>Роль PostgreSQL</span><span>Папка файлов</span><span>Очередь чата</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="architecture-section">
+    <h2>Размер инструкций</h2>
+    <p>У каждой области свой набор инструментов. Размер постоянных инструкций и схем включает <code>readHelp</code>. Один килобайт равен 1 000 байт. Пределы проверяет <code data-file="tests/recipes.test.ts">recipes.test.ts</code>.</p>
+    <dl class="instruction-sizes">
+      <div><dt>Главная</dt><dd data-area="home"><span class="size-bar" aria-hidden="true"></span>34,9</dd></div>
+      <div><dt>Раздел</dt><dd data-area="section"><span class="size-bar" aria-hidden="true"></span>34,5</dd></div>
+      <div><dt>Ежедневник</dt><dd data-area="planner"><span class="size-bar" aria-hidden="true"></span>8,2</dd></div>
+      <div><dt>Доски</dt><dd data-area="boards"><span class="size-bar" aria-hidden="true"></span>7,6</dd></div>
+      <div><dt>Заметки</dt><dd data-area="notes"><span class="size-bar" aria-hidden="true"></span>7,6</dd></div>
+    </dl>
+  </section>
+
+  <footer class="architecture-footer">
+    <p>TypeScript, Nuxt 4, Vue 3, Nitro, PostgreSQL 17, Drizzle, Zod 4. Проверки на Vitest и Playwright. <a href="https://github.com/Gentostage/noteai">Исходный код на GitHub</a></p>
+  </footer>
+</main>
+</body>
+</html>

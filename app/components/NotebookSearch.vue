@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { BoardSummary } from '#shared/boards'
+import type { HelpPageAddress } from '#shared/help'
 import type { Catalog } from '#shared/model'
 import type { NotebookTree } from '#shared/planner'
 import type { SearchGroup, SearchNote } from '#shared/search'
@@ -26,6 +27,7 @@ const emit = defineEmits<{
   open: [id: string]
   task: [id: string]
   board: [boardId: string, cardId?: string]
+  help: [page: HelpPageAddress]
 }>()
 const dialog = useTemplateRef('dialog')
 const field = useTemplateRef('field')
@@ -132,6 +134,8 @@ const destinations = computed<Row[]>(() => {
   for (const board of props.boards) {
     rows.push({ key: board.id, title: board.title, hint: props.boardsTitle, select: () => emit('board', board.id) })
   }
+  rows.push({ key: 'help', title: 'Справка', select: () => emit('help', { kind: 'help' }) },
+    { key: 'roadmap', title: 'Карта', select: () => emit('help', { kind: 'roadmap' }) })
   return matches(rows)
 })
 
@@ -187,6 +191,11 @@ const groups = computed<Group[]>(() => {
   }))
   if (remote.records?.more) records.push(more('records', records.length))
 
+  const help: Row[] = (remote.help?.items ?? []).map(({ slug, title }) => ({
+    key: 'help-' + slug, title, select: () => emit('help', { kind: 'help', slug }),
+  }))
+  if (remote.help?.more) help.push(more('help', help.length))
+
   const actions: Row[] = []
   const retry = failed.value
   if (retry) actions.push({ key: 'retry', title: 'Повторить', hint: 'Не удалось загрузить', action: true,
@@ -197,7 +206,7 @@ const groups = computed<Group[]>(() => {
   return [
     { name: 'Перейти', rows: go }, { name: 'Заметки', rows: noteRows },
     { name: 'Дела', rows: tasks }, { name: 'Карточки', rows: cards },
-    { name: 'Записи', rows: records }, { rows: actions },
+    { name: 'Записи', rows: records }, { name: 'Справка', rows: help }, { rows: actions },
   ].filter(group => group.rows.length)
 })
 

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+export const permissionsPolicy = 'camera=(self), microphone=(self), geolocation=()'
+
 // Скрипты страницы создаёт сборка. Разрешаем ровно их, любой другой встроенный код браузер не выполнит.
 export function pagePolicy(html: string) {
   const inline = [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)]

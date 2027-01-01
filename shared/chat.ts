@@ -11,7 +11,9 @@ export type ChatScope = { chatId: string, sectionId: string | null }
 export type ChatTransition = { sectionId: string | null, draft: string }
 export const maxChatTargets = 20
 export const maxChatTargetLabel = 300
-export type StoredChatTarget = { kind: 'entry' | 'section' | 'collection', id: string, label: string, open?: boolean }
+export const dataChatTargetKinds = ['entry', 'section', 'collection'] as const
+export const chatTargetKinds = [...dataChatTargetKinds, 'help', 'roadmap'] as const
+export type StoredChatTarget = { kind: typeof chatTargetKinds[number], id: string, label: string, open?: boolean }
 export type ChatTarget = StoredChatTarget & {
   originalLabel?: string
   sectionId?: string

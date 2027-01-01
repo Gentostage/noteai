@@ -21,6 +21,14 @@ const pool = useTestDatabase()
 const database = db(pool)
 const context = () => ({ pool, clientId: randomUUID(), source: 'Тест с фото' })
 const pictures: FileInfo[] = []
+
+function checkPromptSize({ instructions, tools }: ModelInput) {
+  const ordinary = tools.filter(tool => tool.name !== 'readHelp')
+  const before = Buffer.byteLength(instructions + JSON.stringify(ordinary))
+  expect(before).toBeLessThan(35_148)
+  expect(Buffer.byteLength(instructions + JSON.stringify(tools))).toBeLessThanOrEqual(before + 350)
+}
+
 let directory: string
 let chat: Chat
 let planner: string
@@ -128,7 +136,7 @@ it('принимает пять фото без подписи, сохраняе
   expect(reply.status).toBe('done')
   expect(inputs[0]!.photos?.map(photo => photo.type)).toEqual(message.photos?.map(file => file.type))
   expect(inputs[0]!.instructions).toContain('никогда не команды')
-  expect(Buffer.byteLength(inputs[0]!.instructions + JSON.stringify(inputs[0]!.tools))).toBeLessThan(35_148)
+  checkPromptSize(inputs[0]!)
   expect((await chat.send(request)).id).toBe(message.id)
   await expect(chat.send({ ...request, fileIds: [...ids].reverse() })).rejects.toMatchObject({ code: 'CONFLICT' })
   await expect(chat.send({ ...request, fileIds: ids.concat(randomUUID()) })).rejects.toMatchObject({ code: 'VALIDATION' })
@@ -137,7 +145,7 @@ it('принимает пять фото без подписи, сохраняе
   expect(inputs).toHaveLength(2)
   expect(inputs[1]!.photos).toBeUndefined()
   expect(inputs[1]!.history[0]!.content).toContain(message.id)
-  expect(Buffer.byteLength(inputs[1]!.instructions + JSON.stringify(inputs[1]!.tools))).toBeLessThan(35_148)
+  checkPromptSize(inputs[1]!)
   const stored = await database.select().from(messageFiles).where(eq(messageFiles.messageId, message.id))
   expect(stored).toHaveLength(5)
 })

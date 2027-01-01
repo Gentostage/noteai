@@ -1,6 +1,18 @@
 # В образ попадает только код. Ключи, данные и снимки остаются снаружи.
 **
 !app
+!docs/help/*.md
+!docs/roadmap.json
+!docs/index.html
+!docs/site/landing.css
+!docs/site/landing.js
+!docs/site/architecture.html
+!docs/site/architecture.css
+!docs/site/architecture.js
+!docs/site/navigation.css
+!docs/site/logo.svg
+!docs/site/onest-*.woff2
+!docs/site/onest-LICENSE.txt
 !drizzle
 !public
 !scripts/build-tools.mjs

@@ -4,7 +4,22 @@ name: Проверка и выкладка
 on:
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '.agents/**', '**.md', LICENSE, 'ios/**', .github/workflows/ios.yml]
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!.agents/**'
+      - '!**.md'
+      - '!LICENSE'
+      - '!ios/**'
+      - '!.github/workflows/ios.yml'
+      - 'docs/help/*.md'
+      - 'docs/roadmap.json'
+      - 'docs/index.html'
+      - 'docs/site/landing.*'
+      - 'docs/site/architecture.*'
+      - 'docs/site/navigation.css'
+      - 'docs/site/logo.svg'
+      - 'docs/site/onest-*'
   workflow_dispatch:
 
 permissions:

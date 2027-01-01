@@ -15,7 +15,7 @@ import { readRequests, type RequestUsage } from './usage'
 type CheckCode = 'ABORTED' | 'TIMEOUT' | 'TURN_FAILED' | 'READ_ONLY_WRITE' | 'STEP_SEQUENCE' | 'JOURNAL_MISMATCH'
   | 'CHAT_MISMATCH'
 const transcriptTools = new Set(['describeCatalog', 'runQuery', 'upcoming', 'periodSummary', 'applyPlan', 'undo', 'listCharts', 'saveChart', 'readRecipe',
-  'removeChart', 'calculate', 'searchNotes', 'readNote', 'saveNote', 'suggestRule',
+  'removeChart', 'calculate', 'searchNotes', 'readNote', 'saveNote', 'suggestRule', 'readHelp',
   'confirmProposal', 'describeWidgets', 'changeWidgets', 'findEntries', 'readEntry', 'changeEntries'])
 
 class EvaluationError extends Error {

@@ -2,6 +2,7 @@ import { deflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openAIProvider } from '../server/assistant/openai'
 import { ModelError, type ModelInput, type ModelPhoto } from '../server/assistant/provider'
+import { specs } from '../server/assistant/tools'
 import { jpeg, png, pngChunk, uint32 } from './image-fixtures'
 
 const fakeKey = 'test-key-not-for-network'
@@ -97,6 +98,19 @@ afterEach(() => {
 })
 
 describe('OpenAI Responses API', () => {
+  it('инструмент справки вместе с новыми видами ссылок добавляет не больше 350 байт даже в HTTP-запросе', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(sse(completed(message)))
+    const provider = openAIProvider({ apiKey: fakeKey, fetch })
+    await provider.start({ ...modelInput, tools: specs }).step(stepInput())
+    const body = JSON.parse(String(fetch.mock.calls[0]![1]?.body))
+    const before = structuredClone(body)
+    before.tools = before.tools.filter((tool: { name: string }) => tool.name !== 'readHelp')
+    const kinds = before.text.format.schema.properties.targets.items.properties.kind
+    expect(kinds.enum).toEqual(expect.arrayContaining(['help', 'roadmap']))
+    kinds.enum = kinds.enum.filter((kind: string) => kind !== 'help' && kind !== 'roadmap')
+    expect(Buffer.byteLength(JSON.stringify(body)) - Buffer.byteLength(JSON.stringify(before))).toBeLessThanOrEqual(350)
+  })
+
   it.each(['Соотнеси детали.', ''])('передаёт фото только с текущим сообщением «%s» и учитывает usage', async (content) => {
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(sse({ type: 'response.completed', response: { output: [message], usage } }))

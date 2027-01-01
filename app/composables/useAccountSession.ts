@@ -4,6 +4,18 @@ import type { RestoreResult } from '#shared/restore'
 import { attachmentUrl } from '#shared/files'
 
 const sessionChangeKey = 'noteai:session-changed'
+const knownDeviceKey = 'noteai:known-device'
+
+export function rememberDevice() {
+  try { localStorage.setItem(knownDeviceKey, '1') }
+  catch { /* Вход работает и без хранилища. */ }
+}
+
+export function knownDevice() {
+  // До появления лендинга при входе и выходе уже ставили метку для остальных вкладок.
+  try { return !!(localStorage.getItem(knownDeviceKey) || localStorage.getItem(sessionChangeKey)) }
+  catch { return false }
+}
 
 export function notifySessionChanged() {
   try { localStorage.setItem(sessionChangeKey, newUuid()) }

@@ -136,7 +136,7 @@ export function createChat({
       const last = previous.findLast(row => row.role === 'assistant')
       const lastTargets = last?.status === 'done'
         ? (await targetsForHistory(pool, scope, [last], now)).get(last.id)?.flatMap(({ kind, id, label, unavailable }) =>
-            unavailable ? [] : [{ kind, id, label }])
+            unavailable || kind === 'help' || kind === 'roadmap' ? [] : [{ kind, id, label }])
         : undefined
       const result = await runTurn({
         pool, provider, message, history, lastTargets, photoHistory, timeZone, currency, signal, requestTimeoutMs, scope,
@@ -151,7 +151,7 @@ export function createChat({
           try {
             const summary = await summarizeStep(pool, messageId, step, timeZone)
             // При очистке быстрой заметки её текст не должен остаться в протоколах чтения.
-            let result = step.result
+            let result = step.name === 'readHelp' ? undefined : step.result
             if (step.ok && step.name === 'findEntries') {
               result = { items: (result as EntryPage).items.map(({ id }) => ({ id })) }
             }

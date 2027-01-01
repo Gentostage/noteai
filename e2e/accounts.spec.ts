@@ -14,10 +14,14 @@ async function enter(page: Page, name: string, password: string) {
   await expect(page.getByTestId('home-page')).toBeVisible()
 }
 
-async function invite(page: Page) {
+async function openUsers(page: Page) {
   await openSection(page, 'Профиль')
   await account(page).getByRole('button', { name: 'Пользователи' }).click()
   await expect(page.getByRole('heading', { name: 'Пользователи' })).toBeVisible()
+}
+
+async function invite(page: Page) {
+  await openUsers(page)
   await page.getByRole('button', { name: 'Добавить', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Имя для входа').fill(guest)
@@ -45,7 +49,7 @@ async function accept(page: Page, invitation: string) {
 }
 
 test('Вход по приглашению в другой вкладке заменяет аккаунт, выход закрывает обе вкладки', async ({ app, page }) => {
-  await page.goto(app.origin)
+  await page.goto(app.origin + '/login')
   await enter(page, 'admin', app.password)
   await openChat(page)
   const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
@@ -65,6 +69,24 @@ test('Вход по приглашению в другой вкладке зам
   await enter(second, guest, password)
   await openSection(second, 'Профиль')
   await expect(account(second)).toContainText(guest)
+})
+
+test('После сброса пароля ссылка открывает выбор пароля поверх знакомой формы входа', async ({ app, page }) => {
+  await openApp(page, app)
+  const other = await app.otherPage()
+  await accept(other, await invite(page))
+  // Список пользователей загружается при открытии. Приглашение принято в другом аккаунте.
+  await openUsers(page)
+  const user = page.getByRole('button', { name: /^Лазурь / })
+  await expect(user).not.toContainText('Ждёт входа')
+  await user.click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Сбросить пароль' }).click()
+  await expect(dialog).toContainText('Новая ссылка позволит задать пароль.')
+  await dialog.getByRole('button', { name: 'Сбросить пароль' }).click()
+  const link = await dialog.getByLabel('Ссылка для входа').inputValue()
+  await expect(signIn(other)).toBeVisible()
+  await accept(other, link)
 })
 
 test('Администратор меняет предел и выключает активного пользователя', async ({ app, page }) => {

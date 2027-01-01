@@ -1,6 +1,11 @@
 <script setup lang="ts">
+import { helpAddress, helpPath, type HelpPageAddress } from '#shared/help'
 import type { Session } from '#shared/model'
 import { takeReminderAddress } from '~/utils/reminderAddress'
+import { afterLogin, installedApp } from '~/utils/siteAddress'
+
+// Один экземпляр рабочей области и один поток событий при переходах по справке.
+definePageMeta({ alias: ['/help/:slug?', '/roadmap', '/login'], key: 'noteai' })
 
 const api = useNoteApi()
 const session = useSession()
@@ -11,6 +16,10 @@ const expired = ref(false)
 const oldSession = ref(false)
 const inviteToken = ref<string>()
 const namedLogin = ref(false)
+const guestPage = shallowRef<HelpPageAddress>()
+const landing = ref(false)
+// Выпущенный клиент iPhone меняет viewport до обновления head при запуске Nuxt.
+const installedAtStart = installedApp()
 let request: AbortController | undefined
 let expires: ReturnType<typeof setTimeout> | undefined
 
@@ -31,12 +40,26 @@ async function checkSession(initial = false) {
       window.location.reload()
       return
     }
+    if (initial) {
+      const url = new URL(window.location.href)
+      if (url.pathname === '/login' || url.pathname === '/login/') {
+        window.history.replaceState(window.history.state, '', afterLogin(url))
+      }
+      rememberDevice()
+    }
     session.value = current
   }
   catch (failure) {
     if (controller.signal.aborted) return
     if (failure instanceof RequestError && failure.status === 401) {
-      if (initial) takeReminderAddress()
+      if (initial) {
+        const url = new URL(window.location.href)
+        const notification = url.hash.startsWith('#reminder=')
+        takeReminderAddress()
+        guestPage.value = helpAddress(url)
+        landing.value = url.pathname === '/' && !notification && !url.searchParams.has('page')
+          && !knownDevice() && !installedAtStart && !installedApp()
+      }
       oldSession.value = initial && failure.code === 'SESSION_EXPIRED'
       expired.value ||= oldSession.value
       session.value = null
@@ -74,6 +97,8 @@ function readHash() {
   request?.abort()
   request = undefined
   const hash = window.location.hash
+  guestPage.value = undefined
+  landing.value = false
   namedLogin.value = hash === '#in'
   inviteToken.value = hash.startsWith('#invite=') ? hash.slice('#invite='.length) : undefined
   if (namedLogin.value || inviteToken.value !== undefined) {
@@ -85,6 +110,15 @@ function readHash() {
   else void checkSession(true)
 }
 
+function navigateGuest(page: HelpPageAddress) {
+  window.history.pushState(window.history.state, '', helpPath(page))
+  guestPage.value = page
+}
+
+function onPop() {
+  if (!session.value) guestPage.value = helpAddress(new URL(window.location.href))
+}
+
 function checkVisible() {
   if (!document.hidden) void checkSession()
 }
@@ -93,6 +127,7 @@ onAccountSessionChanged(() => window.location.reload())
 onMounted(() => {
   readHash()
   window.addEventListener('hashchange', readHash)
+  window.addEventListener('popstate', onPop)
   window.addEventListener('focus', checkVisible)
   window.addEventListener('pageshow', checkVisible)
   document.addEventListener('visibilitychange', checkVisible)
@@ -101,6 +136,7 @@ onBeforeUnmount(() => {
   request?.abort()
   clearTimeout(expires)
   window.removeEventListener('hashchange', readHash)
+  window.removeEventListener('popstate', onPop)
   window.removeEventListener('focus', checkVisible)
   window.removeEventListener('pageshow', checkVisible)
   document.removeEventListener('visibilitychange', checkVisible)
@@ -119,5 +155,7 @@ onBeforeUnmount(() => {
     </template>
   </main>
   <LazyNoteWorkspace v-else-if="session" :key="session.account.id" :session="session" />
+  <LazyHelpPage v-else-if="guestPage" guest :page="guestPage" @navigate="navigateGuest" />
+  <LazyLandingPage v-else-if="landing && !expired" />
   <LoginPanel v-else :key="inviteToken" :invite-token="inviteToken" :expired="expired" :old-session="oldSession" />
 </template>

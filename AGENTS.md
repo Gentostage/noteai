@@ -21,8 +21,9 @@
 | HTTP API, очередь, расход модели, вызов движка | [docs/api.md](docs/api.md), [ответ сразу после записи](docs/plans/fast-reply.md) |
 | Проверки и фразы на модели | [docs/development.md](docs/development.md) |
 | Установка, сервер | [docs/setup.md](docs/setup.md), [deploy/README.md](deploy/README.md) |
-| Как это выглядит для человека | [docs/guide.md](docs/guide.md) |
-| Страница проекта для GitHub Pages | `docs/index.html`, снимки и шрифт в `docs/site/`. Только выдуманные данные |
+| Как это выглядит для человека | [Статьи справки](docs/help), [оглавление](docs/guide.md) |
+| Справка, карта и лендинг на сайте | [План](docs/plans/help.md), [устройство](docs/architecture.md#справка-карта-и-лендинг), [карта](docs/roadmap.json), [порядок функций](docs/plans/roadmap.md) |
+| Страница проекта для GitHub Pages | `docs/index.html`, [архитектура](docs/site/architecture.html), снимки и шрифт в `docs/site/`. Только выдуманные данные |
 
 ## Главные принципы
 
@@ -64,7 +65,8 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 | `app/components/` | `NoteWorkspace.vue` каркас, `HomePage.vue` Главная, `WorkspaceSection.vue` вкладки, `SectionOverview.vue` обзор, `WidgetGrid.vue` общая сетка карточек раздела и Главной, `CollectionRecords.vue` отбор и итоги, `CollectionRecordList.vue` таблица и мобильные карточки, `CollectionRecordDialog.vue` окно записи |
 | `app/components/WorkspaceSidebar.vue` | `SidebarNotesTree.vue` дерево и клавиатура, `SidebarActions.vue` меню и подтверждение, `SidebarFolderPicker.vue` выбор папки, `sidebar-rows.css` общие стили |
 | `app/components/BoardPage.vue` | `BoardColumn.vue` колонки, `BoardCardDialog.vue` карточка, `BoardRelationPicker.vue` выбор связи. `useBoardWorkspace` открывает доску, `useBoardArrange` и `useWidgetArrange` используют общий `useArrangeGesture`. `server/engine/boards.ts` читает список и доску |
-| `app/components/NotebookSearch.vue` | Общий поиск и переходы. `useWorkspaceSearch` догружает группы, `shared/search.ts` задаёт формат `POST /api/search`, `server/engine/search.ts` ищет в заметках, делах, карточках досок и записях таблиц |
+| `app/components/HelpPage.vue` | Статьи и карта из `docs/help/` и `docs/roadmap.json`. Клиент загружает их при открытии через `app/utils/helpContent.ts`, сервер читает через `server/help/content.ts`. Инструмент `readHelp` ищет разделы в `server/assistant/help-search.ts`. За гостевую страницу отвечает `LandingPage.vue`. `/architecture` отдаёт `server/http/architecture-page.ts` из тех же файлов, что GitHub Pages |
+| `app/components/NotebookSearch.vue` | Общий поиск и переходы. `useWorkspaceSearch` догружает группы, `shared/search.ts` задаёт формат `POST /api/search`, `server/engine/search.ts` ищет в заметках, делах, карточках досок, записях таблиц и темах справки |
 | `app/components/NotebookEditor.vue` | `NotebookOutline`, `NotebookFind`, `editor-code.ts` работают поверх CodeMirror. `NotebookVersions.vue` читает историю из `server/engine/entry-versions.ts`, сравнение выполняется в `notebook-diff.worker.ts` |
 | `app/components/` | `ChatPane.vue` чат, `ChatContext.vue` контекст и расход чата, `NotesPane.vue` память и профиль, `PlannerPane.vue` ежедневник, `QuickNotes.vue` быстрые заметки, `PlannerEditor.vue` общая карточка, `NotebookEditor.vue` CodeMirror 6, `PlannerDay.vue` расписание, `PlannerDates.vue` выбор времени |
 | `app/composables/` | `useWorkspaceViewport` размер и клавиатура, `useWorkspaceSection` выбор раздела и вкладки, `useWorkspaceData` каталог, Главная и обзоры, `useAccountSession` аккаунт и квота, `usePlannerPages` переходы, `useMemoryList` список памяти |
@@ -116,6 +118,7 @@ shared/  схемы Zod и типы, общие для клиента и сер�
 - Вкладка держит один SSE через `useChatStream`. При старте и переподключении сначала дождись `ready`, затем перечитай данные. Сохраняй запасную загрузку в `NoteWorkspace` на случай недоступного SSE. Повторяй отправку только для того же поколения данных и действующего соединения.
 - Контекст в шапке и списке чатов — последний известный `input` этого чата. Суммы новых и кешированных токенов за весь чат считай в том же запросе в `server/assistant/threads.ts`. Диктовка добавляет только стоимость. Размер истории для подсказки о новом чате считается отдельно.
 - Ссылки ответа проверяй в `server/assistant/chat-targets.ts` перед записью и при чтении `app.messages.targets`. В `ChatAnswer` используй проверенные ID и подписи. Автоматический переход разрешён только по живому `done` исходной отправки в том же окне, чате и экране. История его не повторяет.
+- Загружай статьи отдельно от рабочей области. Вызов `readHelp` читает только публичные тексты, до двух раз за ход, до 2 500 байт за результат и до 600 байт за список тем. Результат и публичные ссылки не добавляй в контекст следующего хода. Открывай проверенные `help` и `roadmap` только по нажатию.
 - Для переноса мышью и через окно используй один `moveEntry` из `useSidebarEditing`. При закрытии меню или окна возвращай фокус к исходной строке либо ближайшей доступной через `useSidebarFocus`.
 - В ежедневнике `entry-time.ts` рассчитывает сдвиг ветки. После всех команд и при отмене `checkEntryTree` из `entry-tree.ts` проверяет границы ближайшего датированного предка под общей блокировкой.
 - Настройка `app.entries.reminder` входит в журнал. При смене начала или срока, включая сдвиг ветки, обновляй `reminderVersion` и `reminderSetAt` вместе. Отмена возвращает оба значения из снимка. Граница показа не зависит от правок текста и галочек. `app.entry_reminders` хранит закрытия и отсрочки отдельно от версий редактора. За расчёт отвечает `server/engine/reminders.ts`, за карточку приложения — `useReminders`. Сохраняй единственный SSE. Чат меняет только доступные записи через `changeEntries`.
@@ -191,4 +194,15 @@ Vitest берёт `TEST_DATABASE_URL` и сам создаёт временны�
 - Предлагать повторы и расписания платежей: пользователь отказался, учёт строится от факта.
 - Добиваться идеального ответа на одну фразу. Это диалог: важны целостность данных, изоляция, отмена и отсутствие тупиков.
 
-Меняешь устройство, обнови этот файл и связанный документ в `docs/`. Меняется то, что видит человек, поправь `docs/guide.md`. README остаётся одной страницей: подробности в `docs/`.
+## Справка, карта и лендинг
+
+Меняется то, что видит человек, в том же коммите обнови:
+
+1. **Справку** `docs/help/<тема>.md`: что появилось, как сделать, пример фразы. Убери то, что больше не верно. Новая область получает свою статью.
+2. **Карту** `docs/roadmap.json`: взял в работу — `now`, выложил — `done` с датой и темой справки. Новая идея попадает в карту после согласия пользователя.
+3. **Лендинг** `docs/index.html`: если изменилась одна из главных возможностей или ближайшие этапы.
+4. **Страницу архитектуры** `docs/site/architecture.html`: если изменились путь сообщения, хранение, права, слои или размер инструкций. Это нужно и тогда, когда человек разницы не видит.
+
+Без этого функция не готова. Для исправления, которое не меняет поведения для человека, первые три пункта не нужны. Тексты справки, карты и лендинга пишем для человека, без устройства кода. Страница архитектуры техническая, но без лишних подробностей. Примеры только выдуманные. Справку не добавляй в инструкции модели: чат получает нужный раздел через `readHelp`.
+
+Меняешь устройство, обнови этот файл и связанный документ в `docs/`. README остаётся одной страницей: подробности в `docs/`.

@@ -1,8 +1,9 @@
 import { z } from 'zod'
-import { maxChatTargets, replyKinds } from '../../shared/chat'
+import { chatTargetKinds, maxChatTargets, replyKinds } from '../../shared/chat'
+import { helpTargetSlug, maxHelpTargetSlug } from '../../shared/help'
 
 const targetSchema = z.strictObject({
-  kind: z.enum(['entry', 'section', 'collection']), id: z.string(), open: z.boolean(),
+  kind: z.enum(chatTargetKinds), id: z.string(), open: z.boolean(),
 })
 export const replySchema = z.strictObject({
   kind: z.enum(replyKinds), text: z.string(),
@@ -12,7 +13,13 @@ export const replySchema = z.strictObject({
 export type ModelTarget = z.infer<typeof targetSchema>
 export type ModelReply = z.infer<typeof replySchema>
 
-const targetId = z.uuid().toLowerCase()
+const targetIds = {
+  entry: z.uuid().toLowerCase(),
+  section: z.uuid().toLowerCase(),
+  collection: z.uuid().toLowerCase(),
+  help: z.string().max(maxHelpTargetSlug).regex(helpTargetSlug),
+  roadmap: z.literal('roadmap'),
+}
 
 export function modelTargets(input: unknown): ModelTarget[] {
   if (!Array.isArray(input)) return []
@@ -20,10 +27,12 @@ export function modelTargets(input: unknown): ModelTarget[] {
   for (const raw of input) {
     const parsed = targetSchema.safeParse(raw)
     if (!parsed.success) continue
-    const id = targetId.safeParse(parsed.data.id)
+    const { kind } = parsed.data
+    const id = targetIds[kind].safeParse(parsed.data.id)
     if (!id.success) continue
-    const key = parsed.data.kind + '/' + id.data
-    if (!targets.has(key)) targets.set(key, { ...parsed.data, id: id.data, open: input.length === 1 && parsed.data.open })
+    const key = kind + '/' + id.data
+    const open = kind !== 'help' && kind !== 'roadmap' && input.length === 1 && parsed.data.open
+    if (!targets.has(key)) targets.set(key, { kind, id: id.data, open })
     if (targets.size === maxChatTargets) break
   }
   return [...targets.values()]

@@ -144,7 +144,7 @@ it('сокращает контекст и отклоняет незаявлен
   expect(errors.every(code => code === 'SCOPE_VIOLATION')).toBe(true)
   expect(inputs[0]!.tools).toEqual(areaSpecs.planner)
   expect(areaSpecs.planner.map(t => t.name).sort()).toEqual([
-    'changeEntries', 'findEntries', 'periodSummary', 'readEntry', 'readNote', 'saveNote', 'searchNotes', 'suggestRule', 'undo',
+    'changeEntries', 'findEntries', 'periodSummary', 'readEntry', 'readHelp', 'readNote', 'saveNote', 'searchNotes', 'suggestRule', 'undo',
   ])
   expect(JSON.stringify(areaSpecs.planner).length).toBeLessThan(JSON.stringify(specs).length / 2)
   expect(inputs[0]!.data).not.toContain('Скрытая таблица')

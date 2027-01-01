@@ -25,6 +25,7 @@ const page = z.strictObject({
   limit: z.coerce.number().int().min(1).max(50).default(20),
 })
 const labels: Record<string, string> = {
+  readHelp: 'Проверил справку',
   viewPhotos: 'Рассмотрел фото',
   describeWidgets: 'Проверил обзор', changeWidgets: 'Настроил обзор',
   describeCatalog: 'Проверил структуру разделов', runQuery: 'Проверил данные', calculate: 'Выполнил расчёт',
@@ -35,6 +36,7 @@ const labels: Record<string, string> = {
   findEntries: 'Проверил записи', readEntry: 'Прочитал запись', changeEntries: 'Изменил записи',
 }
 const failedLabels = new Map([
+  ['readHelp', 'Не удалось прочитать справку'],
   ['periodSummary', 'Не удалось подвести итоги'],
   ['searchNotes', 'Не удалось проверить память'], ['readNote', 'Не удалось прочитать запись в памяти'],
   ['saveNote', 'Не удалось изменить запись в памяти'], ['suggestRule', 'Не удалось предложить запись в памяти'],

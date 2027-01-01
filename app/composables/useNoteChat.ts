@@ -1,4 +1,5 @@
 import type { ChatEvent, ChatTarget, MessageItem } from '#shared/chat'
+import type { FileInfo } from '#shared/files'
 import type { DataChange } from '#shared/live'
 import { readPendingSubmissions, savePendingSubmissions, type Submission } from '../utils/chatSubmissions'
 import { hasChatDraft, useChatAreas, type ChatArea, type ChatView } from './useChatAreas'
@@ -39,6 +40,45 @@ export function useNoteChat(
     state.pending = pending
     submissions.add(state)
     if (!chatId) areaFor(sectionId).drafts.push(state)
+  }
+
+  // Справка открывается по обычному адресу. При перезагрузке возвращаем выбранную
+  // переписку и текст из этой вкладки, не помещая их в URL, history или очередь отправки.
+  function keepHelpChat(onHelp: () => boolean, area: ChatArea) {
+    const key = storage.key('help-chat')
+    try {
+      const saved = sessionStorage.getItem(key)
+      sessionStorage.removeItem(key)
+      if (saved && onHelp()) {
+        const draft = JSON.parse(saved)
+        if (draft.generation === generation && draft.sectionId === area.sectionId && typeof draft.text === 'string'
+          && (draft.chatId === null || typeof draft.chatId === 'string')) {
+          const pending = draft.pendingId && area.drafts.find(item => item.pending?.clientId === draft.pendingId)
+          const state = draft.chatId ? chatFor(area.sectionId, draft.chatId) : pending || makeChat(area.sectionId)
+          if (!draft.chatId && !pending) area.drafts.push(state)
+          editDraft(state, draft.text)
+          if (typeof draft.voiceDraftId === 'string') state.voice.draftId = draft.voiceDraftId
+          if (Array.isArray(draft.photos)) state.photos = draft.photos.flatMap((file: FileInfo) =>
+            typeof file?.id === 'string' && typeof file.name === 'string' ? [{ id: file.id, name: file.name, file }] : [])
+          area.selected = state
+        }
+      }
+    }
+    catch { /* Без хранилища текст доступен до перезагрузки. */ }
+    function save(event: PageTransitionEvent) {
+      const state = active?.selected
+      if (event.persisted || !onHelp() || !state) return
+      const { chatId, sectionId, draft: text } = state
+      const photos = state.photos.flatMap(photo => photo.file ? [photo.file] : [])
+      try {
+        sessionStorage.setItem(key, JSON.stringify({
+          generation, chatId, sectionId, text, photos, voiceDraftId: state.voice.draftId, pendingId: state.pending?.clientId,
+        }))
+      }
+      catch { /* Вкладка без хранилища. */ }
+    }
+    onMounted(() => window.addEventListener('pagehide', save))
+    onBeforeUnmount(() => window.removeEventListener('pagehide', save))
   }
 
   function acknowledge(state: ChatView) {
@@ -208,7 +248,7 @@ export function useNoteChat(
   onBeforeUnmount(() => { lifetime.alive = false })
 
   return {
-    connected, areaFor, activate, create, openChat, select, changeChat, refreshArea, refresh, loadMore, send, editPending, cancelOpening,
+    connected, areaFor, activate, keepHelpChat, create, openChat, select, changeChat, refreshArea, refresh, loadMore, send, editPending, cancelOpening,
     editDraft, prefillDraft, confirmProposal, decideRule, ruleDecisions, decidePhoto, photoDecisions,
   }
 }

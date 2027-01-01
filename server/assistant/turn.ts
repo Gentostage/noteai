@@ -21,6 +21,7 @@ type PreparedTurn = Awaited<ReturnType<typeof prepareTurn>>
 
 type TurnState = {
   readCalls: number
+  helpCalls: number
   writeCalls: number
   seenCallIds: Set<string>
   toolFailures: number
@@ -36,6 +37,7 @@ type TurnState = {
 
 const maxSteps = 20
 const maxReads = 60
+const maxHelpCalls = 2
 const maxWrites = 20
 const maxFailures = 3
 export const failedAction = 'Не удалось записать.'
@@ -61,6 +63,7 @@ export async function runTurn(turn: Turn): Promise<TurnReply> {
   const { session, proposalId } = context
   const state: TurnState = {
     readCalls: 0,
+    helpCalls: 0,
     writeCalls: 0,
     seenCallIds: new Set(),
     toolFailures: 0,
@@ -147,6 +150,9 @@ async function executeToolCall(
   let extensionQuestion: string | undefined
   let draft: { reply: WriteReply, groupId: string } | undefined
   try {
+    if (call.name === 'readHelp' && ++state.helpCalls > maxHelpCalls) {
+      throw new EngineError('VALIDATION', 'Справка доступна дважды за ход. Ответьте по полученным сведениям.')
+    }
     if (builtin && !tools.some(t => t.name === call.name)) {
       throw new EngineError('SCOPE_VIOLATION', 'Эта команда недоступна во встроенном разделе.')
     }

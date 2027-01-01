@@ -2,7 +2,7 @@ import type { Server } from 'node:http'
 import type { Socket } from 'node:net'
 import { removeResponseHeader } from 'h3'
 import { defineNitroPlugin } from 'nitropack/runtime'
-import { pagePolicy } from '../http/page-policy'
+import { pagePolicy, permissionsPolicy } from '../http/page-policy'
 
 const uploadTimeout = 3600_000
 
@@ -17,7 +17,7 @@ export default defineNitroPlugin((nitro) => {
     removeResponseHeader(event, 'x-powered-by')
     const headers = Object.fromEntries(Object.entries(response.headers ?? {}).filter(([name]) => name.toLowerCase() !== 'x-powered-by'))
     if (typeof response.body === 'string') headers['content-security-policy'] = pagePolicy(response.body)
-    headers['permissions-policy'] = 'camera=(self), microphone=(self), geolocation=()'
+    headers['permissions-policy'] = permissionsPolicy
     response.headers = headers
   })
 })

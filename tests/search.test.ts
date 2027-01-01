@@ -15,8 +15,14 @@ const empty = { items: [], more: false }
 
 it('проверяет запрос и возвращает пустые группы для пустой базы', () => withTemporaryDatabase(async (pool) => {
   const ctx = context(pool)
-  expect(await search({ query: 'Картина' }, ctx)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty })
+  expect(await search({ query: 'Картина' }, ctx)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty, help: empty })
   expect(await search({ query: 'Картина', group: 'records' }, ctx)).toEqual({ records: empty })
+  expect((await search({ query: 'канбан' }, ctx)).help).toEqual({ items: [{ slug: 'boards', title: 'Доски' }], more: false })
+  const first = await search({ query: 'заметк', group: 'help', limit: 1 }, ctx)
+  const second = await search({ query: 'заметк', group: 'help', limit: 1, offset: 1 }, ctx)
+  expect(first.help?.more).toBe(true)
+  expect(second.help?.items).toHaveLength(1)
+  expect(second.help?.items).not.toEqual(first.help?.items)
   await expect(search({ query: '   ' }, ctx)).rejects.toMatchObject({ code: 'VALIDATION' })
   await expect(search({ query: 'ю'.repeat(301) }, ctx)).rejects.toMatchObject({ code: 'VALIDATION' })
   await expect(search({ query: 'картина', limit: 101 }, ctx)).rejects.toMatchObject({ code: 'VALIDATION' })

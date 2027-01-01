@@ -14,6 +14,9 @@ FROM base AS app
 WORKDIR /app
 COPY --from=build /src/.output .output
 COPY --from=build /src/drizzle drizzle
+COPY --from=build /src/docs/help docs/help
+COPY --from=build /src/docs/roadmap.json docs/
+COPY --from=build /src/docs/site/architecture.* /src/docs/site/navigation.css /src/docs/site/logo.svg /src/docs/site/onest-* docs/site/
 RUN mkdir /data && chown node:node /data
 USER node
 ENV NODE_ENV=production HOST=0.0.0.0 NITRO_HOST=0.0.0.0 PORT=3000 NOTEAI_FILES_DIR=/data/files NOTEAI_LOCAL_ACCESS=0

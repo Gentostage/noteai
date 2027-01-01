@@ -1,3 +1,4 @@
+import { helpAddress, helpPath, type HelpPageAddress } from '#shared/help'
 import type { EntryArea, EntryDetail, NotebookTree } from '#shared/planner'
 
 export type EntryTarget = {
@@ -10,6 +11,7 @@ export type MemoryPage = {
 }
 type Page = {
   sectionId: string | null
+  help?: HelpPageAddress
   board?: { id: string, cardId?: string }
   entry?: { key: string, back: string, target: EntryTarget, versions?: 'list' | number }
   memory?: MemoryPage
@@ -26,17 +28,23 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   const historyKey = useAccountStorage().key('page:' + useSession().value!.generation)
   const notebookAddress = () => new URLSearchParams(window.location.search).get('page') === 'notes'
   const saved: Address | undefined = window.history.state?.[historyKey]
+  const publicPage = helpAddress(new URL(window.location.href))
   // При перезагрузке самой заметки восстанавливаем адрес записи. Режим выберет редактор.
   const savedNote = saved?.entry?.target.area === 'notes' && saved.entry.target.id && !saved.entry.versions && !saved.overlay
     ? saved.entry : undefined
-  const page = shallowRef<Page>({
+  const page = shallowRef<Page>(publicPage ? {
+    // У прямой ссылки нет области чата. При перезагрузке сохраняем выбор этой вкладки.
+    sectionId: saved?.help ? saved.sectionId : null,
+    help: publicPage,
+  } : {
     sectionId: savedNote || saved?.board || notebookAddress() ? saved?.sectionId ?? null : null,
     board: saved?.board,
     entry: savedNote,
   })
   let notebookId: string | undefined
-  const overlay = ref<Overlay>()
+  const overlay = ref<Overlay | undefined>(publicPage && saved?.help && saved.overlay === 'chat' ? 'chat' : undefined)
   const sectionId = computed(() => page.value.sectionId)
+  const help = computed(() => page.value.help)
   const board = computed(() => page.value.board)
   const memory = computed(() => page.value.memory)
   const entry = computed(() => page.value.entry)
@@ -55,9 +63,15 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   function save(replace = true, current = page.value) {
     const address: Address = { ...current, tab: tab.value, plannerTab: plannerTab.value, day: day.value, overlay: overlay.value }
     const state = { ...window.history.state, [historyKey]: address }
-    const url = new URL(window.location.href)
-    if (notebookId && sectionId.value === notebookId && !memory.value && !entry.value) url.searchParams.set('page', 'notes')
-    else if (notebookId && notebookAddress()) url.searchParams.delete('page')
+    const url = new URL(current.help ? helpPath(current.help) : '/', window.location.origin)
+    if (!current.help && window.location.pathname === '/') {
+      url.search = window.location.search
+      url.hash = window.location.hash
+    }
+    if (!current.help && notebookId && current.sectionId === notebookId && !current.memory && !current.entry) {
+      url.searchParams.set('page', 'notes')
+    }
+    else if (notebookId) url.searchParams.delete('page')
     if (replace) window.history.replaceState(state, '', url)
     else window.history.pushState(state, '', url)
   }
@@ -121,7 +135,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
     if (next.entry && child?.parentId && next.entry.target.id === child.parentId) {
       next.entry.target.focusChildId = child.id
     }
-    page.value = { sectionId: next.sectionId, entry: next.entry, board: next.board, memory: next.memory, users: next.users }
+    page.value = { sectionId: next.sectionId, help: next.help, entry: next.entry, board: next.board, memory: next.memory, users: next.users }
     overlay.value = next.overlay
     tab.value = next.tab
     plannerTab.value = next.plannerTab
@@ -134,7 +148,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
   })
   onBeforeUnmount(() => window.removeEventListener('popstate', onPop))
   watch([tab, plannerTab, day], () => save())
-  return { sectionId, memory, entry, board, users, overlay, go, moveCard, showOverlay, showVersions, closeVersions, identify, registerNotebook,
+  return { sectionId, help, memory, entry, board, users, overlay, go, moveCard, showOverlay, showVersions, closeVersions, identify, registerNotebook,
     back: () => window.history.back() }
 }
 

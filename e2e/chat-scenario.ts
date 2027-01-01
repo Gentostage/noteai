@@ -21,6 +21,7 @@ export const locateNotePhrase = 'Где схема подсветки?'
 export const noteTitle = 'Схема подсветки'
 export const parallelPhrase = 'Как я могу использовать раздел «Спорт»?'
 export const parallelReply = 'Здесь можно отслеживать тренировки.'
+export const helpPhrase = 'Можно ли перенести карточку на другую доску с экрана?'
 
 const answers = new Map([
   [financePhrase, financeReply],
@@ -47,6 +48,18 @@ function call(name: string, args: unknown) {
 }
 
 export function chatSession(phrase: string): ReturnType<ModelProvider['start']> | undefined {
+  if (phrase === helpPhrase) return {
+    async step({ results }) {
+      if (!results.length) return call('readHelp', { query: phrase })
+      const { sections, roadmap } = JSON.parse(results[0]!.output)
+      const article = sections.find((s: { target: { id: string } }) => s.target.id === 'boards')
+      if (!article || !roadmap?.target) throw new Error('В подсказке нет досок или карты')
+      return { calls: [], reply: {
+        kind: 'answer', text: 'Попросите чат досок перенести карточку. Перенос мышью намечен.',
+        targets: [article.target, roadmap.target],
+      } }
+    },
+  }
   if ([openNotePhrase, heldNotePhrase, locateNotePhrase].includes(phrase)) return {
     async step({ results }) {
       if (!results.length) return call('findEntries', { area: 'notes', query: noteTitle })

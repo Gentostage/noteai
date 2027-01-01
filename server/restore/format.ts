@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { maxChatTargetLabel, maxChatTargets, replyKinds } from '../../shared/chat'
+import { dataChatTargetKinds, maxChatTargetLabel, maxChatTargets, replyKinds } from '../../shared/chat'
+import { helpTargetSlug, maxHelpTargetSlug } from '../../shared/help'
 import { insideSchema, planSchema } from '../../shared/commands'
 import { aggregateSchema, decimalSchema, fieldTypeSchema } from '../../shared/fields'
 import { maxFileSize } from '../../shared/files'
@@ -49,9 +50,12 @@ const pending = z.strictObject({
   commands: planSchema.refine(commands => commands.every(c => ['createRecord', 'updateRecord', 'deleteRecord'].includes(c.op))),
 })
 
-const chatTargets = z.strictObject({
-  kind: z.enum(['entry', 'section', 'collection']), id, label: z.string().min(1).max(maxChatTargetLabel), open: flag.optional(),
-}).array().max(maxChatTargets).refine(targets => targets.filter(target => target.open).length <= 1)
+const chatTargetLabel = z.string().min(1).max(maxChatTargetLabel)
+const chatTargets = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.enum(dataChatTargetKinds), id, label: chatTargetLabel, open: flag.optional() }),
+  z.strictObject({ kind: z.literal('help'), id: z.string().max(maxHelpTargetSlug).regex(helpTargetSlug), label: chatTargetLabel, open: z.literal(false).optional() }),
+  z.strictObject({ kind: z.literal('roadmap'), id: z.literal('roadmap'), label: chatTargetLabel, open: z.literal(false).optional() }),
+]).array().max(maxChatTargets).refine(targets => targets.filter(target => target.open).length <= 1)
 
 // Схемы описывают публичный формат. Вложенные формулы, запросы и роли проверяет
 // движок, когда уже доступны все объекты, в том числе ссылки вперёд.

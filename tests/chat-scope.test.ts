@@ -667,6 +667,7 @@ it.each(specs.map(tool => tool.name))('инструмент %s не приним
     readEntry: { id: savedEntry.refs.item },
     changeEntries: { commands: [{ op: 'move', id: savedEntry.refs.item, parentId: null }] },
     readRecipe: { sectionId: ids.b, mechanics: 'tracking' },
+    readHelp: { sectionId: ids.b, query: 'Как создать доску?' },
     applyPlan: { commands: [{ op: 'createRecord', collectionId: ids.objects, values: {} }] },
     runQuery: chart.query,
     upcoming: { sectionId: ids.b },
@@ -686,7 +687,7 @@ it.each(specs.map(tool => tool.name))('инструмент %s не приним
     calculate: { sectionId: ids.b, op: 'add', left: '1', right: '2' },
   }
   expect(args).toHaveProperty(name)
-  const invalidInput = ['listCharts', 'calculate', 'readRecipe'].includes(name)
+  const invalidInput = ['listCharts', 'calculate', 'readRecipe', 'readHelp'].includes(name)
   await expect(callTool({ id: name, name, arguments: JSON.stringify(args[name]) }, {
     ...context(garden, await message(garden)), scope: garden, now: new Date(),
   })).rejects.toMatchObject(invalidInput ? { code: 'VALIDATION' } : denied)

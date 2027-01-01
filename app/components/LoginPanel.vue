@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { afterLogin } from '~/utils/siteAddress'
+
 const props = defineProps<{ inviteToken?: string, expired?: boolean, oldSession?: boolean }>()
 const api = useNoteApi()
 const form = reactive({ name: '', password: '', repeat: '' })
@@ -46,7 +48,7 @@ async function submit() {
       : { name: form.name.trim(), password: form.password, mode: 'cookie' }
     await api(invitation.value ? '/auth/invite' : '/auth/login', { method: 'POST', body, signal: request.signal })
     notifySessionChanged()
-    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+    window.history.replaceState(window.history.state, '', afterLogin(new URL(window.location.href)))
     window.location.reload()
   }
   catch (failure) {
