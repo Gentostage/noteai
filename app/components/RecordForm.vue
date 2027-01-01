@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { today, toCalendarDate, type DateValue } from '@internationalized/date'
+import type { BoardColor } from '#shared/boards'
 import type { Catalog, FieldMeta, RecordRow } from '#shared/model'
 import { temporalCalendarValue, temporalDraftValue, temporalInputValue, type RecordEdit } from '~/utils/recordForm'
 
@@ -33,12 +34,13 @@ watch(() => props.edit, (edit) => {
 const currentDay = today(props.timeZone)
 const midnight = temporalCalendarValue(currentDay, '', true)
 const noValue = 'none'
-const emptyOption = { label: 'Не указано', value: noValue }
-const booleanOptions = [emptyOption, { label: 'Да', value: 'true' }, { label: 'Нет', value: 'false' }]
+type FormOption = { label: string, value: string, color?: BoardColor }
+const emptyOption: FormOption = { label: 'Не указано', value: noValue }
+const booleanOptions: FormOption[] = [emptyOption, { label: 'Да', value: 'true' }, { label: 'Нет', value: 'false' }]
 const itemsByField = computed(() => Object.fromEntries(props.fields.filter(field => field.type === 'choice').map(field => [
   field.id,
   [emptyOption, ...props.catalog.options.filter(option => option.fieldId === field.id)
-    .map(option => ({ label: option.name, value: option.id }))],
+    .map(option => ({ label: option.name, value: option.id, color: option.color }))],
 ])))
 const currencyItems = computed(() => {
   const names = new Intl.DisplayNames(['ru'], { type: 'currency' })
@@ -138,7 +140,15 @@ defineExpose({ showFieldError })
         class="min-h-11 w-full text-[15px] focus-visible:ring-2 focus-visible:ring-primary"
         :class="!compact && 'ps-0'"
         @update:model-value="setSelected(field.id, $event)"
-      />
+      >
+        <template v-if="field.type === 'choice'" #default="{ item }">
+          <span class="flex min-w-0 items-center gap-2">
+            <OptionDot :color="item?.color" />
+            <span class="truncate">{{ item?.label ?? emptyOption.label }}</span>
+          </span>
+        </template>
+        <template #item-leading="{ item }"><OptionDot :color="item.color" /></template>
+      </USelect>
       <RecordPicker
         v-else-if="field.type === 'link'"
         v-model="draft[field.id]!.value"

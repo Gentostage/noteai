@@ -134,7 +134,8 @@
         <h2>Системная схема</h2>
         <p>Каталог, чаты, заметки, дела, доски, виджеты и журнал описаны в Drizzle и меняются миграциями.</p>
         <dl>
-          <div><dt><code>app.collections, app.fields</code></dt><dd>устройство таблиц</dd></div>
+          <div><dt><code>app.collections, app.fields</code></dt><dd>устройство таблиц и видимость столбцов</dd></div>
+          <div><dt><code>app.options, app.table_filters</code></dt><dd>варианты с цветами и сохранённые отборы</dd></div>
           <div><dt><code>app.change_groups, app.journal</code></dt><dd>история и отмена</dd></div>
           <div><dt><code>app.agent_calls</code></dt><dd>обращения агентов за 30 дней</dd></div>
           <div><dt><code>app.entries</code></dt><dd>заметки, дела и доски</dd></div>
@@ -558,7 +559,7 @@
     <p>У каждой области свой набор инструментов. Размер постоянных инструкций и схем включает <code>readHelp</code>. Один килобайт равен 1 000 байт. Пределы проверяет <code data-file="tests/recipes.test.ts">recipes.test.ts</code>.</p>
     <dl class="instruction-sizes">
       <div><dt>Главная</dt><dd data-area="home"><span class="size-bar" aria-hidden="true"></span>34,9</dd></div>
-      <div><dt>Раздел</dt><dd data-area="section"><span class="size-bar" aria-hidden="true"></span>34,1</dd></div>
+      <div><dt>Раздел</dt><dd data-area="section"><span class="size-bar" aria-hidden="true"></span>34,4</dd></div>
       <div><dt>Ежедневник</dt><dd data-area="planner"><span class="size-bar" aria-hidden="true"></span>8,2</dd></div>
       <div><dt>Доски</dt><dd data-area="boards"><span class="size-bar" aria-hidden="true"></span>8,0</dd></div>
       <div><dt>Заметки</dt><dd data-area="notes"><span class="size-bar" aria-hidden="true"></span>7,6</dd></div>

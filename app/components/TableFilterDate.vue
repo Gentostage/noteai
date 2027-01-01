@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { parseDate, today } from '@internationalized/date'
 
-const props = defineProps<{ label: string, prefix: string, timeZone: string }>()
+const props = defineProps<{ label: string, prefix: string, timeZone: string, disabled?: boolean }>()
 const model = defineModel<string>({ required: true })
 const day = computed(() => model.value ? parseDate(model.value) : undefined)
 const current = computed(() => today(props.timeZone))
@@ -10,7 +10,7 @@ const current = computed(() => today(props.timeZone))
 <template>
   <UInputDate
     :range="false" :model-value="day ?? null" :default-placeholder="current" granularity="day" locale="ru-RU"
-    :aria-label="label" size="sm" class="min-h-11 min-w-0 flex-1 justify-center gap-0 py-0 ps-7 pe-11 tabular-nums sm:text-sm"
+    :aria-label="label" :disabled="disabled" size="sm" class="min-h-11 min-w-0 flex-1 justify-center gap-0 py-0 ps-7 pe-11 tabular-nums sm:text-sm"
     :ui="{
       leading: 'ps-2 text-muted', trailing: 'pe-0',
       segment: 'inline-flex min-h-11 items-center justify-center data-[segment=day]:w-5 data-[segment=month]:w-5 data-[segment=year]:w-9',
@@ -21,7 +21,7 @@ const current = computed(() => today(props.timeZone))
     <template #trailing>
       <UPopover :content="{ align: 'end', sideOffset: 6 }" :ui="{ content: 'p-2 shadow-none' }">
         <UButton
-          :aria-label="`Календарь: ${label}`" icon="i-lucide-calendar-days" color="neutral" variant="ghost"
+          :aria-label="`Календарь: ${label}`" icon="i-lucide-calendar-days" color="neutral" variant="ghost" :disabled="disabled"
           class="size-11 justify-center text-muted"
         />
         <template #content="{ close }">

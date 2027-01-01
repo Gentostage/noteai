@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { rollupSchema, type ComputedField } from '../../shared/commands'
 import { eventSchema, type EventSpec } from '../../shared/events'
@@ -7,10 +8,11 @@ import { formulaFields, formulaSchema, type FormulaInput, type FormulaNode } fro
 import { goalPeriodSchema } from '../../shared/goal-period'
 import { goalDirection, goalQuery } from '../../shared/goals'
 import type { QueryColumn, QueryResult } from '../../shared/model'
-import type { Query } from '../../shared/query'
+import { tableConditionsSchema, type Query } from '../../shared/query'
+import { isTableColumnField } from '../../shared/table-columns'
 import { widgetBlockSchema, widgetBlocks, widgetDefinitionSchema, widgetInputs, widgetLimits, widgetSlots, type WidgetInput, type WidgetView } from '../../shared/widgets'
 import type { Tx } from '../db'
-import { collections, fields, goals, goalTargets, options, relations, sections, widgets, widgetTemplates, type Field, type Relation, type Widget } from '../db/schema'
+import { collections, fields, goals, goalTargets, options, relations, sections, tableFilters, widgets, widgetTemplates, type Field, type Relation, type Widget } from '../db/schema'
 import { validateCollectionField, type CatalogLookup } from '../engine/catalog'
 import { EngineError, parse } from '../engine/errors'
 import { validateEventSpec } from '../engine/event-config'
@@ -20,6 +22,7 @@ import { allowedAggregates } from '../engine/field-types'
 import { goalPeriods } from '../engine/goal-period'
 import { goalTargetAmount, initialGoalTargetDate, validateGoalQuery } from '../engine/goals'
 import { validateInside } from '../engine/inside'
+import { validateSavedFilter } from '../engine/table-filters'
 import { validateSchedules } from '../engine/obligation-data'
 import { schedulesFrom, type EventTable } from '../engine/obligation-query'
 import { validateComputedField, validateQueryColumns } from '../engine/query'
@@ -211,6 +214,48 @@ async function validateWidget(tx: Tx, row: Widget, catalog: CatalogLookup, calen
   checkWidgetBlocks(view, (_slot, error) => { throw error }, { allowEmptyChart: false })
 }
 
+async function validateTableSettings(
+  tx: Tx, tables: (typeof collections.$inferSelect)[], fields: Map<string, Field>, variants: (typeof options.$inferSelect)[],
+) {
+  const collections = byId(tables)
+  const available = { fields, collections }
+  for (const table of tables) {
+    const seen = new Set<string>()
+    for (const { fieldId } of table.columns ?? []) {
+      const field = fields.get(fieldId)
+      const owner = field && collections.get(field.collectionId)
+      if (!field || !owner || !isTableColumnField(table, field, owner, true) || seen.has(fieldId)) {
+        invalid(`Проверьте порядок столбцов таблицы «${table.name}».`)
+      }
+      seen.add(fieldId)
+    }
+  }
+  const choices = byId(variants)
+  const links: { id: string, target: string }[] = []
+  for (const view of await tx.select().from(tableFilters)) {
+    await check(`Отбор «${view.name}»`, () => {
+      const table = collections.get(view.collectionId)!
+      const filter = parseStored(tableConditionsSchema, view.filter)
+      for (const { field, condition } of validateSavedFilter(available, table, { filter, groupBy: view.groupBy }, true)) {
+        if (field.type !== 'link' && field.type !== 'choice') continue
+        const values = condition.op === 'in' ? condition.values : condition.op === 'eq' ? [String(condition.value)] : []
+        for (const value of values) {
+          const id = value.toLowerCase()
+          if (field.type === 'link') links.push({ id, target: field.targetCollectionId! })
+          else if (choices.get(id)?.fieldId !== field.id) invalid('Вариант принадлежит другому столбцу.')
+        }
+      }
+    })
+  }
+  // Удалённой цели в архиве нет. Сохраняем её ID, но не принимаем ID чужой таблицы.
+  if (links.length) {
+    const wrong = await tx.execute(sql`select 1 from jsonb_to_recordset(${JSON.stringify(links)}::jsonb) as link(id text, target text)
+      join restore_rows s on s.item ? 'id' and s.kind <> 'computed' and s.item->>'id' = link.id
+      where s.kind <> 'records' or s.item->>'collectionId' <> link.target limit 1`)
+    if (wrong.rowCount) invalid('В отборе указана запись другой таблицы.')
+  }
+}
+
 export async function validateCatalog(tx: Tx, timeZone: string, now: Date) {
   const calendar = queryCalendar(timeZone, now)
   const groups = byId(await tx.select().from(sections))
@@ -253,6 +298,7 @@ export async function validateCatalog(tx: Tx, timeZone: string, now: Date) {
   const activeTableIds = new Set(activeTableRows.map(table => table.id))
   const activeFields = byId(columns.filter(field => !field.archived && activeTableIds.has(field.collectionId)))
   const allFields = byId(columns)
+  await validateTableSettings(tx, tables, allFields, optionRows)
   const byCollection = Map.groupBy(columns, row => row.collectionId)
   const bySection = Map.groupBy(tables, row => row.sectionId)
   const allTables = new Map(tables.map(meta => [meta.id, { meta, fields: byId(byCollection.get(meta.id) ?? []) }]))

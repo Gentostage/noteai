@@ -16,7 +16,8 @@ import { restoreGoal } from './goals'
 import { validateComputedField } from './query'
 import { writeEdge, writeRecord } from './records'
 import { restoreRule } from './rules'
-import { scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
+import { isTableLayoutChange, scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
+import { restoreTableFilter } from './table-filters'
 import { restoreWidget } from './widgets'
 
 // Миграция 0015 меняет только каталог. Снимки в журнале сохраняют исходный формат.
@@ -43,6 +44,7 @@ async function estimateVersion(tx: Tx, snapshot: RecordSnapshot, position: numbe
 async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change | undefined> {
   const { kind, parentId, before, after } = change
   if (kind === 'goal') return restoreGoal(tx, change, expectedVersion, access)
+  if (kind === 'table_filter') return restoreTableFilter(tx, change, expectedVersion)
   if (kind === 'entry') return restoreEntry(tx, change, expectedVersion, access, now)
   if (kind === 'tag') return restoreTag(tx, change, expectedVersion)
   if (kind === 'rule') return restoreRule(tx, change, expectedVersion, access)
@@ -61,6 +63,9 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
   }
   if (kind === 'chart' || kind === 'widget' || kind === 'template') {
     return restoreWidget(tx, change, timeZone, expectedVersion, access, now)
+  }
+  if (isTableLayoutChange(change) && before && 'titleFieldId' in before) {
+    return changeCatalog(tx, 'collection', after.id, { columns: before.columns ?? null }, { expectedVersion, creation: false })
   }
   if (kind === 'edge' || kind === 'record') throw new EngineError('DATABASE', 'Повреждён журнал изменений.')
   if (kind === 'field' && before && 'computed' in before && !before.computed && 'computed' in after && after.computed) {
@@ -89,6 +94,7 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
           position: before.position, ...('hiddenOnHome' in before ? { hiddenOnHome: before.hiddenOnHome } : {}),
         } : {}),
         ...('titleFieldId' in before ? { titleFieldId: before.titleFieldId } : {}),
+        ...(kind === 'option' && 'color' in before && before.color ? { color: before.color } : {}),
         ...('required' in before ? { required: before.required } : {}),
         ...('inside' in before ? { inside: before.inside } : {}),
         ...('excludeFromTotalsFieldId' in before ? { excludeFromTotalsFieldId: before.excludeFromTotalsFieldId } : {}),

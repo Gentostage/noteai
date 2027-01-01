@@ -14,7 +14,7 @@ const collectionId = randomUUID()
 const dateFieldId = randomUUID()
 const table = {
   id: collectionId, sectionId, name: 'Занятия', position: 1, archived: false,
-  version: 1, titleFieldId: null, excludeFromTotalsFieldId: null, event: null,
+  version: 1, titleFieldId: null, excludeFromTotalsFieldId: null, event: null, columns: null,
 }
 
 it('показывает новые механики модели и держит постоянную часть меньше прежней', () => {
@@ -33,6 +33,18 @@ it('показывает новые механики модели и держи�
   expect(schemas).toContain('"setRollupScope"')
   const query = specs.find(({ name }) => name === 'runQuery')
   expect(query?.parameters).toMatchObject({ properties: { timeline: expect.any(Object), movements: expect.any(Object) } })
+})
+
+it('даёт чату раздела управление столбцами и цветом в пределах 600 байт, отборы остаются на экране', () => {
+  const before = { home: 34_865, section: 34_136 }
+  for (const area of ['home', 'section'] as const) {
+    const tools = JSON.stringify(areaSpecs[area])
+    expect(tools.includes('"setColumns"')).toBe(area === 'section')
+    expect(tools.includes('"setOptionColor"')).toBe(area === 'section')
+    expect(tools).not.toContain('"saveTableFilter"')
+    expect(tools).not.toContain('"archiveTableFilter"')
+    expect(Buffer.byteLength(instructions[area]) + Buffer.byteLength(tools)).toBeLessThanOrEqual(before[area] + 600)
+  }
 })
 
 it('добавляет справку во все области с приростом постоянной части до 350 байт', () => {

@@ -109,6 +109,9 @@ function openSource(event: MouseEvent) {
   if (hasCalculation.value && event.currentTarget instanceof HTMLElement) emit('openCalculation', event.currentTarget)
   else if (source.value && canOpen.value) emit('open', source.value)
 }
+function openRows(target: WidgetSource) {
+  if (!props.pending && !props.editing) emit('open', target)
+}
 </script>
 
 <template>
@@ -141,7 +144,10 @@ function openSource(event: MouseEvent) {
         :class="{ 'pt-10': !readOnly && !home && !startsWithTitle, 'widget-no-title': home && !startsWithTitle }"
       >
         <h3 v-if="isChart" class="min-w-0 text-base font-medium wrap-anywhere">{{ widget.title }}</h3>
-        <WidgetBlocks ref="blocks" :block="widget.root" :widget="widget" :catalog="catalog" :time-zone="timeZone" :accent="accent" />
+        <WidgetBlocks
+          ref="blocks" :block="widget.root" :widget="widget" :catalog="catalog" :time-zone="timeZone" :accent="accent"
+          :open-rows="readOnly || editing ? undefined : openRows"
+        />
       </div>
       <template v-if="!readOnly">
         <UButton

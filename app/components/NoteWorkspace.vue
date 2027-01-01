@@ -49,7 +49,7 @@ const mobileSidebar = useTemplateRef('mobileSidebar')
 const searchPanel = computed(() => overlay.value === 'sidebar' ? mobileSidebar.value?.$el : undefined)
 const active = useWorkspaceSection(sectionId, tabId)
 const {
-  catalog, isHome, isPlanner, isNotebook, isBoards, sections, section, collection, fields, overviewEditing,
+  catalog, isHome, isPlanner, isNotebook, isBoards, sections, section, collection, overviewEditing,
   selectTab, configureOverview, widgetSource, requestedRecordId,
 } = active
 const boardWorkspace = useBoardWorkspace(pages, active, panel)
@@ -627,9 +627,7 @@ const sidebarEvents = {
         />
         <SessionControls
           v-if="section && !help && !memory && !plannerPage && !boardVisible" ref="sectionControls"
-          :section="section" :collection="collection" :schema-version="catalog?.schemaVersion"
-          :sort-fields="!wide ? fields : undefined" :sort="sectionView?.records?.sort" :overview-editing="overviewEditing"
-          @sort="(key, direction) => sectionView?.records?.changeSort(key, direction)"
+          :section="section" :schema-version="catalog?.schemaVersion" :overview-editing="overviewEditing"
           @changed="refresh" @memory="openMemory('section')" @quick-archive="pages.showOverlay('archive')"
           @configure-overview="configureOverview"
         />

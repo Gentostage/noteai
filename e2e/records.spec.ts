@@ -108,8 +108,8 @@ test('страницы чата и таблицы, ручное добавлен
   await expect(sample).toBeVisible()
   async function sortPages(arrow: '↑' | '↓') {
     if (isMobile) {
-      await page.getByRole('button', { name: 'Меню раздела', exact: true }).tap()
-      await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
+      await page.getByRole('button', { name: 'Действия с таблицей', exact: true }).tap()
+      await page.getByRole('menuitem', { name: 'Порядок', exact: true }).tap()
       await page.getByRole('menuitemcheckbox', { name: 'Страниц ' + arrow, exact: true }).tap()
       return
     }
@@ -137,7 +137,7 @@ test('страницы чата и таблицы, ручное добавлен
   await overview.click()
   await expect(total.getByText('32', { exact: true })).toBeVisible()
   await booksTab.click()
-  await created.click()
+  await (isMobile ? created : created.getByTestId('record-actions')).click()
   await expect(form.getByLabel('Название', { exact: true })).toHaveValue('Сборник рассказов')
   await expect(form.getByLabel('Страниц', { exact: true })).toHaveValue('120')
   await expect(form.getByLabel('Цена', { exact: true })).toHaveValue('9007199254740993.19')

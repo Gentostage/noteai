@@ -210,7 +210,8 @@ test('Тренировки через чат, восстановление св�
   })
 
   await test.step('Ручную правку нельзя затереть отменой старой группы', async () => {
-    await second.click()
+    const openSecond = isMobile ? second : second.getByTestId('record-actions')
+    await openSecond.click()
     await expectWorkoutForm('15')
     await dialog.getByRole('button', { name: 'Календарь: Дата', exact: true }).click()
     const clearDate = page.getByRole('button', { name: 'Очистить дату', exact: true })
@@ -232,7 +233,7 @@ test('Тренировки через чат, восстановление св�
     await expect(reply.getByRole('alert')).toHaveText('После этого запись уже меняли. Отменить нельзя.')
     await expect(reply.getByText('Отменено', { exact: true })).toHaveCount(0)
     if (isMobile) await closeChat(page)
-    await second.click()
+    await openSecond.click()
     await expectWorkoutForm('17')
     await closeRecord()
   })

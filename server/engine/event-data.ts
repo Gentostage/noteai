@@ -9,7 +9,7 @@ import { column, currencyColumn, table } from './names'
 import { validateSchedules } from './obligation-data'
 import { loadSchedules } from './obligation-query'
 import { queryCalendar } from './query/filters'
-import type { ChatAccess } from './scope'
+import { isTableLayoutChange, type ChatAccess } from './scope'
 
 type Test = { fails: SQL, hint: string }
 type FieldMap = Map<string, Field>
@@ -100,9 +100,10 @@ export async function validateEventRows(tx: Tx, id: string, event: EventSpec, fi
 // заполнить разные части одной строки или перенастроить её зависимости.
 export async function finishEvents(tx: Tx, batches: Change[][], timeZone: string, now: Date, access?: ChatAccess) {
   const touched = new Set<string>()
-  for (const { kind, parentId, after } of batches.flat()) {
+  for (const change of batches.flat()) {
+    const { kind, parentId, after } = change
     if (kind === 'record' && parentId) touched.add(parentId)
-    if (kind === 'collection') touched.add(after.id)
+    if (kind === 'collection' && !isTableLayoutChange(change)) touched.add(after.id)
     if (kind === 'field' && 'collectionId' in after) touched.add(after.collectionId)
   }
   if (!touched.size) return

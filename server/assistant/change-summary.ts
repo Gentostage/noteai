@@ -17,6 +17,7 @@ const forms: Record<DisplayKind, [string, string, string, 'm' | 'f' | 'n']> = {
   entryToPlanner: ['запись из заметок в ежедневник', 'записи из заметок в ежедневник', 'записей из заметок в ежедневник', 'f'],
   section: ['раздел', 'раздела', 'разделов', 'm'],
   collection: ['таблица', 'таблицы', 'таблиц', 'f'],
+  table_filter: ['отбор', 'отбора', 'отборов', 'm'],
   field: ['столбец', 'столбца', 'столбцов', 'm'],
   option: ['вариант', 'варианта', 'вариантов', 'm'],
   relation: ['тип связи', 'типа связи', 'типов связи', 'm'],
@@ -75,7 +76,7 @@ export function changeAction({ kind, before, after }: Entry): Action {
     if (before.body === after.body && marks) return marks > 0 ? 'mark' : 'unmark'
     return 'edit'
   }
-  if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule', 'goal', 'tag'].includes(kind) ? 'delete' : 'archive'
+  if (hidden(after)) return 'deleted' in after || ['chart', 'widget', 'template', 'rule', 'goal', 'tag', 'table_filter'].includes(kind) ? 'delete' : 'archive'
   return hidden(before) ? 'restore' : 'edit'
 }
 

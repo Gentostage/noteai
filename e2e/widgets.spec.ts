@@ -120,7 +120,7 @@ test('Виджет открывает отфильтрованные запис�
   const entries = isMobile
     ? records.getByTestId('record')
     : records.getByRole('row').filter({ has: page.getByTestId('record-actions') })
-  const filters = page.getByTestId('widget-filters')
+  const source = records.getByTestId('table-source-chip')
   const openSource = (target: Locator) => target.getByTestId('widget-open').click()
 
   await expect(tab('Обзор')).toHaveAttribute('aria-selected', 'true')
@@ -134,13 +134,13 @@ test('Виджет открывает отфильтрованные запис�
 
   await openSource(primary)
   await expect(tab('Операции')).toHaveAttribute('aria-selected', 'true')
-  await expect(filters).toContainText(mainCard)
+  await expect(source).toHaveText(`Из карточки «${mainCard}»`)
   await expect(entries).toHaveCount(1)
   await expect(entries.getByText('Пополнение', { exact: true })).toBeVisible()
   await tab('Обзор').click()
 
   await openSource(personal)
-  await expect(filters).toContainText(personalList)
+  await expect(source).toHaveText(`Из карточки «${personalList}»`)
   await expect(entries).toHaveCount(2)
   await expect(entries.getByText('Обмен', { exact: true })).toBeVisible()
   await entries.getByText('Пополнение', { exact: true }).click()
@@ -151,8 +151,8 @@ test('Виджет открывает отфильтрованные запис�
   await form.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(form).toBeHidden()
   await expect(entries).toHaveCount(2)
-  await page.getByRole('button', { name: 'Сбросить фильтры', exact: true }).click()
-  await expect(filters).toBeHidden()
+  await source.getByRole('button', { name: `Убрать источник «${personalList}»`, exact: true }).click()
+  await expect(source).toBeHidden()
   await expect(entries).toHaveCount(3)
   await expect(entries.getByText('Командировка', { exact: true })).toBeVisible()
 
@@ -361,7 +361,7 @@ test('Первоначальный обзор обновляется после 
 
   await activate(rubCard.getByTestId('widget-open'))
   await expect(tab('Операции')).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByTestId('widget-filters')).toContainText('Фильтры виджета «Остаток»')
+  await expect(page.getByTestId('table-source-chip')).toHaveText('Из карточки «Остаток»')
   await expect(entries).toHaveCount(3)
   for (const title of [operation, 'Остаток на карте', 'Овощи на рынке']) {
     await expect(entries.getByText(title, { exact: true })).toBeVisible()

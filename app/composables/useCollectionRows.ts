@@ -1,5 +1,6 @@
-import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow } from '#shared/model'
-import type { Query, TableFilter } from '#shared/query'
+import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow, TableGroup } from '#shared/model'
+import type { Query, TableCondition, TableFilter } from '#shared/query'
+import { conditionField } from '~/utils/tableFilters'
 import { isDateField } from '~/utils/collectionColumns'
 import { formatRecordReference } from '~/utils/recordLabels'
 import { recordPartTables } from '~/utils/recordParts'
@@ -28,8 +29,12 @@ export function useCollectionRows(props: {
   const { read } = useChatHighlights()
   const api = useNoteApi()
   const search = ref('')
-  const from = ref('')
-  const to = ref('')
+  const conditions = shallowRef<TableCondition[]>([])
+  const groupBy = ref<string>()
+  const collapsed = shallowRef<string[]>([])
+  const visibleCollapsed = shallowRef(new Set<string>())
+  const groups = shallowRef<TableGroup[]>([])
+  const editing = ref(false)
   const searchText = computed(() => search.value.trim())
   const rows = shallowRef<RecordRow[]>([])
   const totals = shallowRef<QueryResult['totals']>()
@@ -52,19 +57,22 @@ export function useCollectionRows(props: {
   })
   const tableFilter = computed<TableFilter | undefined>(() => {
     const text = searchText.value
-    const dates = eventDateFieldId.value
-      ? { ...(from.value && { from: from.value }), ...(to.value && { to: to.value }) }
-      : {}
-    if (text || dates.from || dates.to) return { ...(text && { text }), ...dates }
-    return undefined
+    const metric = props.widgetSource?.tableFilter?.metric
+    if (!text && !conditions.value.length && !groupBy.value && !metric) return
+    return {
+      ...(text && { text }),
+      ...(conditions.value.length && { conditions: conditions.value }),
+      ...(groupBy.value && { groupBy: groupBy.value }),
+      ...(collapsed.value.length && { collapsed: collapsed.value }),
+      ...(metric && { metric }),
+    }
   })
   const filterActive = computed(() => !!tableFilter.value)
   const filterError = computed(() => {
-    const { from, to } = tableFilter.value ?? {}
-    if ([from, to].some(date => date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-')))) {
-      return 'Введите дату с годом от 1 до 9999.'
+    if (conditions.value.some(({ field }) => !conditionField(field, props.collection.id, props.catalog))
+      || (groupBy.value && !storedFields.value.some(field => field.id === groupBy.value))) {
+      return 'Столбец отбора или группы недоступен. Сбросьте отбор или верните столбец из архива.'
     }
-    if (from && to && from > to) return 'Конец периода раньше начала.'
     return ''
   })
   const chosenOrder = shallowRef<Sort[]>([])
@@ -75,6 +83,9 @@ export function useCollectionRows(props: {
     const field = storedFields.value.find(field => field.id === first.key)
     return field && isDateField(field) ? [first, { key: 'createdAt', direction: 'desc' }] : [first]
   })
+  // С возвратом столбца открытая таблица ещё содержит строки без его значений.
+  // Их нельзя передавать форме или редактору ячейки вместе с новой схемой.
+  const fieldIds = computed(() => props.fields.map(field => field.id).join(','))
   const selection = computed(() => {
     const fields = props.fields.map(field => ({ key: field.id, field: { fieldId: field.id } }))
     const extra = props.widgetSource?.extraSelect?.filter(item => rowOrder.value.some(order => order.key === item.key))
@@ -86,8 +97,48 @@ export function useCollectionRows(props: {
   let nextOffset = 0
   let refreshAt = Infinity
   const scheduleRows = useTimeBoundary(refresh, 'sse')
+  let pending: 'refresh' | 'first-page' | undefined
+
+  // Версия и место редактируемой строки остаются прежними до выхода из ячейки.
+  function beginEdit() {
+    editing.value = true
+    if (loading.value || filterTimer) pending = 'refresh'
+    rowRequest?.abort()
+    loading.value = undefined
+    clearTimeout(filterTimer)
+    filterTimer = undefined
+  }
+
+  function resetPage() {
+    rowRequest?.abort()
+    clearTimeout(filterTimer)
+    filterTimer = undefined
+    rows.value = []
+    groups.value = []
+    totals.value = undefined
+    plannedIds.value = new Set()
+    nextOffset = 0
+    hasMore.value = false
+    hasLoaded.value = false
+    loading.value = undefined
+    loadError.value = ''
+    refreshAt = Infinity
+    scheduleRows()
+  }
+
+  async function endEdit() {
+    editing.value = false
+    const mode = pending
+    pending = undefined
+    if (mode === 'first-page') resetPage()
+    if (mode) await loadRows(mode)
+  }
 
   async function loadRows(mode: 'refresh' | 'append' | 'first-page' = 'refresh') {
+    if (editing.value) {
+      if (mode === 'first-page' || !pending) pending = mode === 'first-page' ? mode : 'refresh'
+      return
+    }
     const append = mode === 'append'
     if (filterError.value || (append && loading.value)) return
     clearTimeout(filterTimer)
@@ -110,6 +161,7 @@ export function useCollectionRows(props: {
       const fetched: RecordRow[] = []
       const fetchedPlans = new Set<string>()
       let fetchedTotals: QueryResult['totals']
+      let fetchedGroups: QueryResult['groups']
       let deadline = append ? refreshAt : Infinity
       while (fetched.length <= wanted) {
         const limit = Math.min(1000, wanted + 1 - fetched.length)
@@ -135,6 +187,7 @@ export function useCollectionRows(props: {
         }
         fetched.push(...response.rows)
         fetchedTotals = response.totals
+        fetchedGroups = response.groups
         for (const id of response.plannedIds ?? []) fetchedPlans.add(id)
         deadline = Math.min(deadline, timeBoundary(response))
         if (response.rows.length < limit) break
@@ -143,6 +196,7 @@ export function useCollectionRows(props: {
       if (track) {
         page.forEach(track)
         track(fetchedTotals)
+        fetchedGroups?.forEach(track)
       }
       const existing = append ? rows.value : []
       const visiblePlans = new Set(append ? plannedIds.value : [])
@@ -151,6 +205,8 @@ export function useCollectionRows(props: {
         else visiblePlans.delete(row.id)
       }
       rows.value = [...new Map([...existing, ...page].map(row => [row.id, row])).values()]
+      groups.value = fetchedGroups ?? []
+      visibleCollapsed.value = new Set(filter?.collapsed)
       totals.value = fetchedTotals
       plannedIds.value = visiblePlans
       nextOffset = offset + page.length
@@ -169,6 +225,12 @@ export function useCollectionRows(props: {
 
   function refresh() {
     if (filterTimer === undefined) void loadRows()
+  }
+
+  function toggleGroup(key: string) {
+    collapsed.value = collapsed.value.includes(key)
+      ? collapsed.value.filter(value => value !== key)
+      : [...collapsed.value, key]
   }
 
   function sortAvailable({ key }: Sort) {
@@ -202,42 +264,40 @@ export function useCollectionRows(props: {
     rowRequest?.abort()
   })
 
-  watch([() => props.collection.id, eventDateFieldId], ([collectionId], [priorId]) => {
-    chosenOrder.value = []
-    if (collectionId !== priorId) search.value = ''
-    from.value = ''
-    to.value = ''
-  }, { flush: 'sync' })
+  watch(eventDateFieldId, () => { chosenOrder.value = [] }, { flush: 'sync' })
+  watch([() => props.collection.id, () => props.widgetSource], ([id, source], [priorId]) => {
+    chosenOrder.value = source?.orderBy ?? []
+    if (id !== priorId || source) {
+      search.value = ''
+      conditions.value = source?.tableFilter?.conditions ?? []
+      groupBy.value = undefined
+    }
+  }, { immediate: true, flush: 'sync' })
+  watch(groupBy, () => { collapsed.value = [] }, { flush: 'sync' })
 
   watch([
-    () => props.collection.id, () => props.widgetSource, () => props.revision, () => props.catalog.schemaVersion, () => props.timeZone,
-    searchText, from, to, eventDateFieldId,
-  ], ([collectionId, source, , , , text, start, end], [priorId, priorSource, , , , priorText, priorStart, priorEnd]) => {
-    const sourceChanged = collectionId !== priorId || source !== priorSource
-    if (sourceChanged) chosenOrder.value = source?.orderBy ?? []
+    () => props.collection.id, () => props.widgetSource, searchText, conditions, groupBy, filterError,
+    collapsed, fieldIds, () => props.revision, () => props.catalog.schemaVersion, () => props.timeZone, eventDateFieldId,
+  ], ([id, source, text, filters, group, error, hidden, ids], [oldId, oldSource, oldText, oldFilters, oldGroup, oldError, oldHidden, oldIds]) => {
     if (!chosenOrder.value.every(sortAvailable)) chosenOrder.value = []
-    const datesChanged = start !== priorStart || end !== priorEnd
-    if (!sourceChanged && !datesChanged && text === priorText) return refresh()
-    rowRequest?.abort()
-    clearTimeout(filterTimer)
-    filterTimer = undefined
-    rows.value = []
-    totals.value = undefined
-    plannedIds.value = new Set()
-    nextOffset = 0
-    hasMore.value = false
-    hasLoaded.value = false
-    loading.value = undefined
-    loadError.value = ''
-    refreshAt = Infinity
-    scheduleRows()
+    const replace = id !== oldId || ids !== oldIds || source !== oldSource || filters !== oldFilters || group !== oldGroup || error !== oldError
+    if (!replace && text === oldText) {
+      if (hidden !== oldHidden) void loadRows('first-page')
+      else refresh()
+      return
+    }
+    if (editing.value && id === oldId) {
+      pending = 'first-page'
+      return
+    }
+    resetPage()
     if (filterError.value) return
-    if (sourceChanged || datesChanged || !text) void loadRows('first-page')
+    if (replace || !text) void loadRows('first-page')
     else filterTimer = setTimeout(() => { void loadRows('first-page') }, 250)
   }, { immediate: true })
 
   return {
     rows, totals, plannedIds, hasLoaded, hasMore, loading, loadError, loadRows, loadRecord, refresh,
-    search, from, to, filterActive, filterError, storedFields, partFields, eventDateFieldId, defaultDateFieldId, sort, changeSort,
+    search, conditions, groupBy, groups, visibleCollapsed, toggleGroup, beginEdit, endEdit, filterActive, filterError, storedFields, partFields, eventDateFieldId, defaultDateFieldId, sort, changeSort,
   }
 }

@@ -1,20 +1,15 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from '@nuxt/ui'
-import type { CollectionMeta, FieldMeta, SectionMeta } from '#shared/model'
+import type { SectionMeta } from '#shared/model'
 import type { Command } from '#shared/commands'
-import type { Query } from '#shared/query'
 
 const props = defineProps<{
   section: SectionMeta
-  collection?: CollectionMeta
   schemaVersion?: number
-  sortFields?: FieldMeta[]
-  sort?: Query['orderBy'][number]
   overviewEditing?: boolean
 }>()
 const emit = defineEmits<{
   changed: []
-  sort: [key: string, direction: 'asc' | 'desc']
   memory: []
   quickArchive: []
   configureOverview: [editing: boolean]
@@ -29,7 +24,7 @@ let retry: { command: string, clientId: string } | undefined
 let focusOverviewDone = false
 let openingScreen: 'memory' | 'archive' | undefined
 const selection = shallowRef<{
-  target: SectionMeta | CollectionMeta
+  target: SectionMeta
   archive: boolean
   title: string
   schemaVersion?: number
@@ -38,10 +33,10 @@ const dialogDescription = computed(() => {
   const selected = selection.value
   if (!selected) return undefined
   if (!selected.archive) return selected.target.name
-  return 'sectionId' in selected.target ? 'Вернуть её будет нельзя.' : 'Вернуть его будет нельзя.'
+  return 'Вернуть его будет нельзя.'
 })
 
-function choose(target: SectionMeta | CollectionMeta, title: string, archive: boolean) {
+function choose(target: SectionMeta, title: string, archive: boolean) {
   retry = undefined
   name.value = target.name
   error.value = ''
@@ -79,48 +74,18 @@ async function finishOverviewEditing() {
   focusMenu()
 }
 
-function sortOption(label: string, key: string, direction: 'asc' | 'desc'): DropdownMenuItem {
-  return {
-    type: 'checkbox', label,
-    checked: props.sort?.key === key && props.sort.direction === direction,
-    onSelect: () => emit('sort', key, direction),
-  }
-}
-
 const items = computed(() => {
-  const groups: DropdownMenuItem[][] = []
-  const { section, collection, sortFields } = props
-  if (section) {
-    groups.push([
-      { label: 'Память', onSelect: () => { openingScreen = 'memory' } },
-      ...(section.builtin === 'planner'
-        ? [{ label: 'Архив быстрых заметок', onSelect: () => { openingScreen = 'archive' } }]
-        : section.builtin || props.overviewEditing ? [] : [{ label: 'Настроить обзор', onSelect: startOverviewEditing }]),
-    ])
-  }
-  if (collection && sortFields) {
-    groups.push([{
-      label: 'Сортировка',
-      children: [
-        sortOption('Сначала новые', 'createdAt', 'desc'),
-        sortOption('Сначала старые', 'createdAt', 'asc'),
-        ...sortFields.filter(field => !field.computed).flatMap(field => [
-          sortOption(field.name + ' ↑', field.id, 'asc'),
-          sortOption(field.name + ' ↓', field.id, 'desc'),
-        ]),
-      ],
-    }])
-  }
-  if (section && !section.builtin) {
+  const { section } = props
+  const groups: DropdownMenuItem[][] = [[
+    { label: 'Память', onSelect: () => { openingScreen = 'memory' } },
+    ...(section.builtin === 'planner'
+      ? [{ label: 'Архив быстрых заметок', onSelect: () => { openingScreen = 'archive' } }]
+      : section.builtin || props.overviewEditing ? [] : [{ label: 'Настроить обзор', onSelect: startOverviewEditing }]),
+  ]]
+  if (!section.builtin) {
     groups.push([
       { label: 'Переименовать раздел', onSelect: () => choose(section, 'Переименовать раздел', false) },
       { label: 'Убрать раздел', onSelect: () => choose(section, `Убрать раздел «${section.name}»?`, true) },
-    ])
-  }
-  if (collection) {
-    groups.push([
-      { label: 'Переименовать таблицу', onSelect: () => choose(collection, 'Переименовать таблицу', false) },
-      { label: 'Убрать таблицу', onSelect: () => choose(collection, `Убрать таблицу «${collection.name}»?`, true) },
     ])
   }
   return groups
@@ -136,11 +101,8 @@ async function submit() {
   const title = name.value.trim()
   if (!archive && title === target.name) return close()
   if (!archive && !title) return
-  const command: Command = 'sectionId' in target
-    ? archive ? { op: 'archiveCollection', collectionId: id }
-      : { op: 'renameCollection', collectionId: id, name: title }
-    : archive ? { op: 'archiveSection', sectionId: id }
-      : { op: 'renameSection', sectionId: id, name: title }
+  const command: Command = archive ? { op: 'archiveSection', sectionId: id }
+    : { op: 'renameSection', sectionId: id, name: title }
   busy.value = true
   error.value = ''
   const fingerprint = JSON.stringify(command)

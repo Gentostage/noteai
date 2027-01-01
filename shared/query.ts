@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { aggregateSchema, moneySchema } from './fields'
+import { aggregateSchema, decimalSchema, moneySchema } from './fields'
 import { timelineSchema } from './events'
 
 const resultKeySchema = z.string().trim().min(1).max(100)
@@ -113,10 +113,65 @@ export const querySchema = z.strictObject({
 })
 
 const tableDate = z.iso.date().refine(date => !date.startsWith('0000-'), 'Укажите дату нашей эры.')
-const tableFilterSchema = z.strictObject({
-  text: z.string().trim().optional(),
+const tableDates = {
   from: tableDate.optional(),
   to: tableDate.optional(),
+}
+const currency = moneySchema.shape.currency
+
+export const tableConditionSchema = z.discriminatedUnion('op', [
+  z.strictObject({
+    field: fieldReferenceSchema,
+    op: z.literal('in'),
+    values: z.array(idSchema),
+    empty: z.boolean().optional(),
+  }).refine(({ values, empty }) => values.length > 0 || empty, 'Выберите значения или «Пусто».'),
+  z.strictObject({ field: fieldReferenceSchema, op: z.literal('isNull') }),
+  z.strictObject({
+    field: fieldReferenceSchema,
+    op: z.literal('eq'),
+    value: z.union([z.boolean(), z.string(), z.number()]),
+  }),
+  z.strictObject({
+    field: fieldReferenceSchema,
+    op: z.literal('contains'),
+    value: z.string().trim().min(1),
+  }),
+  z.strictObject({
+    field: fieldReferenceSchema,
+    op: z.literal('range'),
+    from: decimalSchema.optional(),
+    to: decimalSchema.optional(),
+    currency: currency.optional(),
+  }).refine(({ from, to, currency }) => from !== undefined || to !== undefined || currency, 'Укажите границу или валюту.'),
+  z.strictObject({
+    field: fieldReferenceSchema,
+    op: z.literal('dates'),
+    ...tableDates,
+  }).refine(({ from, to }) => (from || to) && (!from || !to || from <= to),
+    'Укажите начало или конец периода в порядке дат.'),
+  z.strictObject({
+    field: fieldReferenceSchema,
+    op: z.literal('inDateRange'),
+    value: relativeDateSchema,
+  }),
+])
+
+export const tableConditionsSchema = z.array(tableConditionSchema).refine((conditions) => {
+  const columns = conditions.map(({ field }) => [field.via, field.fieldId].join('/'))
+  return new Set(columns).size === columns.length
+}, 'Для столбца можно указать одно условие.')
+
+export const tableFilterSchema = z.strictObject({
+  text: z.string().trim().optional(),
+  ...tableDates,
+  conditions: tableConditionsSchema.optional(),
+  groupBy: idSchema.optional(),
+  collapsed: z.array(z.string()).optional(),
+  metric: z.discriminatedUnion('op', [
+    z.strictObject({ op: z.literal('count') }),
+    z.strictObject({ op: z.enum(['sum', 'avg', 'min', 'max']), field: fieldReferenceSchema, currency: currency.optional() }),
+  ]).optional(),
 }).refine(({ from, to }) => !from || !to || from <= to, 'Начало периода должно быть раньше окончания или совпадать с ним.')
 
 export const tableQuerySchema = querySchema.extend({
@@ -126,5 +181,6 @@ export const tableQuerySchema = querySchema.extend({
 })
 
 export type Query = z.infer<typeof querySchema> & { excludeMarkers?: boolean }
+export type TableCondition = z.infer<typeof tableConditionSchema>
 export type TableFilter = z.infer<typeof tableFilterSchema>
 export type QueryField = z.infer<typeof fieldReferenceSchema>

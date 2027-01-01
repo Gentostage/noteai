@@ -6,7 +6,8 @@ import { init, use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { formatCell } from '#shared/format'
 import type { Catalog, ChartMeta, QueryResult } from '#shared/model'
-import { chartColumns, chartNumber, chartOptions } from '../utils/chart-render'
+import { chartColumns, chartNumber, chartOptions, chartRows } from '../utils/chart-render'
+import type { WidgetRows } from '../utils/widget-rows'
 
 const props = defineProps<{
   type: ChartMeta['type']
@@ -18,7 +19,9 @@ const props = defineProps<{
   timeZone: string
   sparkColor?: string
   measureKey?: string
+  sourceFor?: (row: QueryResult['rows'][number], key?: string) => WidgetRows | undefined
 }>()
+const emit = defineEmits<{ open: [source: WidgetRows] }>()
 const colorMode = useColorMode()
 const { vChatNumber } = useChatHighlights()
 use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
@@ -28,6 +31,11 @@ const plotElement = useTemplateRef<HTMLDivElement>('plot')
 const mobileWidth = ref<number>()
 const rows = computed(() => props.result?.rows ?? [])
 const columns = computed(() => chartColumns(props.query, props.catalog, props.result?.columns ?? []))
+const destinations = computed(() => rows.value.map(row => props.sourceFor?.(row)))
+function selectRow(_: Event, row: { index: number }) {
+  const source = destinations.value[row.index]
+  if (source) emit('open', source)
+}
 const tableColumns = computed<TableColumn<QueryResult['rows'][number]>[]>(() => {
   const timeZone = props.timeZone
   return columns.value.map((column, index) => ({
@@ -61,6 +69,18 @@ defineExpose({ toggleLabel, toggleTable })
 watch(plotElement, (element, _, onCleanup) => {
   if (!element) return
   const plot = init(element)
+  plot.on('click', { seriesType: 'bar' }, (event) => {
+    if (!props.sourceFor || !props.query.groupBy.length) return
+    const { plotRows } = chartRows(props.query, rows.value, columns.value)
+    const row = plotRows[event.dataIndex]
+    const column = columns.value.find(item => item.label === event.seriesName)
+    const source = row && column && props.sourceFor(row, column.key)
+    if (!source) return
+    // ECharts сообщает о нажатии уже на touchend. Следующий click попал бы в открывшуюся таблицу.
+    const native = event.event?.event
+    if (native?.type === 'touchend' && native.cancelable) native.preventDefault()
+    emit('open', source)
+  })
   const mobile = window.matchMedia('(max-width: 820px)')
   const updateWidth = () => { mobileWidth.value = mobile.matches ? element.clientWidth : undefined }
   updateWidth()
@@ -91,6 +111,7 @@ watch(plotElement, (element, _, onCleanup) => {
       data-testid="chart-table"
       :data="rows"
       :columns="tableColumns"
+      :on-select="destinations.some(Boolean) ? selectRow : undefined"
       :ui="{ td: 'text-default' }"
       class="pointer-events-auto max-h-80 w-full overflow-auto"
     />

@@ -1,5 +1,6 @@
 import { getTableColumns, sql, type SQL } from 'drizzle-orm'
 import type { PgTable } from 'drizzle-orm/pg-core'
+import { boardColors } from '../../shared/boards'
 import type { Tx } from '../db'
 import * as app from '../db/schema'
 import { relationTable, table } from '../engine/names'
@@ -15,6 +16,7 @@ const destinations = {
   collections: app.collections,
   fields: app.fields,
   options: app.options,
+  tableFilters: app.tableFilters,
   tags: app.tags,
   relations: app.relations,
   goals: app.goals,
@@ -121,6 +123,17 @@ async function insertRows(tx: Tx, key: keyof typeof destinations) {
 }
 
 export async function restoreMetadata(tx: Tx, archive: Prepared) {
+  if (archive.info.formatVersion < 4) {
+    // Как в миграции 0032. Порядок элементов в файле не влияет на цвет.
+    await tx.execute(sql`with ordered as (
+      select item->>'id' as id, row_number() over (
+        partition by item->>'fieldId' order by (item->>'position')::int, item->>'id'
+      ) - 1 as n from restore_rows where kind = 'options'
+    )
+    update restore_rows s set item = s.item || jsonb_build_object('color',
+      (${sql.param(boardColors)}::text[])[1 + (ordered.n % ${boardColors.length}::int)::int])
+    from ordered where s.kind = 'options' and s.item->>'id' = ordered.id and not (s.item ? 'color')`)
+  }
   for (const key of Object.keys(destinations) as (keyof typeof destinations)[]) await insertRows(tx, key)
   await tx.execute(sql`update app.catalog_state set version = ${archive.info.schemaVersion}`)
   await tx.execute(sql`update app.collections c set

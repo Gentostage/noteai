@@ -44,7 +44,7 @@ test('Клавиатура обходит карточки разного раз
   await expect(target(cards[3].title).getByText('1 234 567 890 123 456,78 ₽', { exact: true })).toBeVisible()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('tab', { name: 'Расчёты', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await expect(page.getByTestId('widget-filters')).toContainText(cards[3].title)
+  await expect(page.getByTestId('table-source-chip')).toHaveText(`Из карточки «${cards[3].title}»`)
   const records = page.getByTestId('records')
   const rows = isMobile
     ? records.getByTestId('record')

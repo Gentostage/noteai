@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { Aggregate, FieldType } from '../../../shared/fields'
-import type { Query } from '../../../shared/query'
+import type { Query, QueryField } from '../../../shared/query'
 import { EngineError } from '../errors'
 import { currencyName, fieldProjection, project, type Projection, type projectionNames, valueName } from './projection'
 import type { QuerySource } from './source'
@@ -8,7 +8,7 @@ import type { QuerySource } from './source'
 export type Aggregation = Projection & { op: Aggregate | 'relatedCount' }
 type Ratio = Projection & { numerator: Aggregation, denominator: Aggregation }
 
-const aggregateOperations = {
+export const aggregateOperations = {
   count: sql`count`,
   sum: sql`sum`,
   avg: sql`avg`,
@@ -18,6 +18,16 @@ const aggregateOperations = {
 
 export function isNumeric(type: FieldType) {
   return type === 'decimal' || type === 'integer' || type === 'money'
+}
+
+export function validateAggregateReference(op: Aggregate, field: QueryField) {
+  if (field.via && (op === 'sum' || op === 'avg')) {
+    throw new EngineError(
+      'INVALID_AGGREGATE',
+      'Выполняйте расчёт от коллекции-владельца поля и используйте relatedCount для подсчёта связанных записей',
+      { fieldId: field.fieldId, operation: op },
+    )
+  }
 }
 
 export async function prepareAggregate(
@@ -34,14 +44,7 @@ export async function prepareAggregate(
     return { column: { key, type: 'decimal' }, index, op }
   }
 
-  if (selection.field.via && (op === 'sum' || op === 'avg')) {
-    throw new EngineError(
-      'INVALID_AGGREGATE',
-      'Выполняйте расчёт от коллекции-владельца поля и используйте relatedCount для подсчёта связанных записей',
-      { fieldId: selection.field.fieldId, operation: op },
-    )
-  }
-
+  validateAggregateReference(op, selection.field)
   const field = await source.resolve(selection.field)
   const { type, aggregates, id } = field.metadata
   if (!aggregates.includes(op)) {

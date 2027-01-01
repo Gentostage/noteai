@@ -54,6 +54,11 @@ async function fixture() {
   const template = await changeWidgets([{
     op: 'saveTemplate', sectionId, widgetId: chartId, expectedVersion: 1, name: 'Шаблон маршрута',
   }], context())
+  await applyPlan([{
+    op: 'saveTableFilter', collectionId: refs.categories, name: 'По сложности', filter: [], groupBy: refs.level,
+  }], context())
+  const filterId = (await describeCatalog({ pool })).tableFilters?.[0]?.id
+  if (!filterId) throw new Error('В тестовой базе отсутствует сохранённый отбор.')
 
   // Сымитировать старые метаданные, чтобы проверить команды по ID дочерних объектов.
   await db(pool).update(collections).set({ sectionId: planner.id }).where(eq(collections.id, refs.categories!))
@@ -61,7 +66,7 @@ async function fixture() {
   await db(pool).update(widgets).set({ sectionId: planner.id }).where(eq(widgets.id, chartId))
   await db(pool).update(widgetTemplates).set({ sectionId: planner.id }).where(eq(widgetTemplates.id, template.refs.template!))
   return {
-    planner, refs, chart, chartId, template, chartGroupId: saved.groupId,
+    planner, refs, chart, chartId, template, filterId, chartGroupId: saved.groupId,
     home: await chat(null), local: await chat(sectionId), plannerChat: await chat(planner.id),
   }
 }
@@ -96,7 +101,7 @@ it('разрешает сохранить и прочитать правило �
 })
 
 it('защищает встроенный раздел во всём реестре команд плана', async () => {
-  const { planner, refs } = data
+  const { planner, refs, filterId } = data
   const sectionId = planner.id
   const collectionId = refs.categories!
   const fieldId = refs.level!
@@ -116,6 +121,9 @@ it('защищает встроенный раздел во всём реест�
     createCollection: { op: 'createCollection', sectionId, name: 'Календарь' },
     renameCollection: { op: 'renameCollection', collectionId, name: 'Категория' },
     setTitleField: { op: 'setTitleField', collectionId, fieldId },
+    setColumns: { op: 'setColumns', collectionId, expectedVersion: 1, columns: [{ fieldId }] },
+    saveTableFilter: { op: 'saveTableFilter', collectionId, name: 'Подборка', filter: [], groupBy: fieldId },
+    archiveTableFilter: { op: 'archiveTableFilter', filterId, expectedVersion: 1 },
     setExclusionField: { op: 'setExclusionField', collectionId, fieldId },
     setEvent: { op: 'setEvent', collectionId, event: null },
     setRollupScope: { op: 'setRollupScope', fieldId, timeline: 'current' },
@@ -132,6 +140,7 @@ it('защищает встроенный раздел во всём реест�
     addOption: { op: 'addOption', fieldId, name: 'Тяжёлая' },
     renameOption: { op: 'renameOption', optionId: refs.option!, name: 'Простая' },
     archiveOption: { op: 'archiveOption', optionId: refs.option! },
+    setOptionColor: { op: 'setOptionColor', optionId: refs.option!, color: 'blue', expectedVersion: 1 },
     createRelation: { op: 'createRelation', sourceCollectionId: collectionId, targetCollectionId: refs.routes!, name: 'Маршруты' },
     renameRelation: { op: 'renameRelation', relationId, name: 'Другая связь' },
     archiveRelation: { op: 'archiveRelation', relationId },

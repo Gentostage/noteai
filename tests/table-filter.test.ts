@@ -1,5 +1,6 @@
 import { beforeAll, expect, it } from 'vitest'
 import { applyPlan, runQuery } from '../server/engine'
+import type { TableCondition } from '../shared/query'
 import { useTestDatabase } from './database'
 
 const pool = useTestDatabase()
@@ -75,7 +76,7 @@ beforeAll(async () => {
     { op: 'createRecord', collectionId: '$events', ref: 'noAmount', values: {
       $at: '2026-03-09T05:00:00Z', $from: '$a',
     } },
-    { op: 'createRecord', collectionId: '$events', values: {
+    { op: 'createRecord', collectionId: '$events', ref: 'extra', values: {
       $at: '2026-03-09T06:00:00Z', $from: '$a', $money: rub('1000'),
     } },
     { op: 'createCollection', sectionId: '$section', name: 'Дни', ref: 'days' },
@@ -96,6 +97,13 @@ beforeAll(async () => {
     { op: 'createRecord', collectionId: '$ordinary', values: {
       $material: 'Гранулы', $recordDate: '2026-03-11', $weight: '0.2', $quantity: 5, $rate: '300',
     } },
+    { op: 'createCollection', sectionId: '$section', name: 'Часы', ref: 'clocks' },
+    { op: 'addField', collectionId: '$clocks', type: 'datetime', name: 'Момент', ref: 'clock' },
+    { op: 'createRecord', collectionId: '$clocks', ref: 'previousDay', values: { $clock: '2024-11-03T03:59:59.999999Z' } },
+    { op: 'createRecord', collectionId: '$clocks', ref: 'firstMidnight', values: { $clock: '2024-11-03T04:05:00Z' } },
+    { op: 'createRecord', collectionId: '$clocks', ref: 'secondMidnight', values: { $clock: '2024-11-03T05:05:00Z' } },
+    { op: 'createRecord', collectionId: '$clocks', ref: 'lastMoment', values: { $clock: '2024-11-04T04:59:59.999999Z' } },
+    { op: 'createRecord', collectionId: '$clocks', ref: 'nextDay', values: { $clock: '2024-11-04T05:00:00Z' } },
   ], { ...calendar, clientId: 'table-filter-fixture', source: 'Тестовый отбор строк и итогов' })
   ids = refs
 })
@@ -163,4 +171,102 @@ it('по отдельному параметру исключает отметк
   const first = await runQuery({ ...read, excludeMarkers: true }, calendar)
   expect(first.rows.map(row => row.id)).toEqual([ids.choiceMatch])
   expect((await runQuery({ ...read, excludeMarkers: true, offset: 1 }, calendar)).rows).toEqual([])
+})
+
+async function selected(collectionId: string, conditions: TableCondition[], text?: string) {
+  const result = await runQuery({ collectionId, tableFilter: { text, conditions } }, calendar)
+  expect(result.totals?.count).toBe(result.rows.length)
+  return result.rows.map(row => row.id).sort()
+}
+
+it('сочетает условия выбора и связей с пустыми значениями, поиском и вводимым столбцом по ссылке', async () => {
+  expect(await selected(ids.events!, [
+    { field: { fieldId: ids.kind! }, op: 'in', values: [ids.option!], empty: true },
+    { field: { fieldId: ids.from! }, op: 'in', values: [ids.a!, ids.b!] },
+    { field: { fieldId: ids.at! }, op: 'dates', from: day, to: day },
+  ], literal)).toEqual([ids.opening, ids.textMatch, ids.choiceMatch, ids.transfer, ids.labelMatch, ids.noAmount, ids.extra].sort())
+  expect(await selected(ids.events!, [
+    { field: { fieldId: ids.title!, via: ids.from }, op: 'contains', value: literal },
+    { field: { fieldId: ids.kind! }, op: 'in', values: [ids.markOption!], empty: true },
+    { field: { fieldId: ids.money! }, op: 'range', currency: 'USD' },
+  ])).toEqual([ids.labelMatch])
+  expect(await selected(ids.events!, [
+    { field: { fieldId: ids.mark! }, op: 'eq', value: true },
+  ])).toEqual([ids.opening])
+  expect(await selected(ids.events!, [
+    { field: { fieldId: ids.mark! }, op: 'eq', value: false },
+  ])).toEqual([])
+  expect(await selected(ids.events!, [
+    { field: { fieldId: ids.money! }, op: 'isNull' },
+  ])).toEqual([ids.noAmount])
+})
+
+it('сравнивает границы числа, суммы и даты включительно', async () => {
+  const amount = '9007199254740993.123456789012345678'
+  expect(await selected(ids.events!, [
+    { field: { fieldId: ids.money! }, op: 'range', from: amount, to: amount, currency: 'RUB' },
+  ])).toEqual([ids.textMatch])
+  expect(await selected(ids.days!, [
+    { field: { fieldId: ids.day! }, op: 'dates', from: day, to: day },
+    { field: { fieldId: ids.reading! }, op: 'range', from: '19.4' },
+  ])).toEqual([ids.today])
+  const exact = await runQuery({
+    collectionId: ids.ordinary, tableFilter: { conditions: [
+      { field: { fieldId: ids.quantity }, op: 'range', from: '1.9', to: '2' },
+    ] },
+  }, calendar)
+  expect(exact.totals).toMatchObject({ count: 1, sums: [{ amount: '0.1' }, { amount: '2' }] })
+})
+
+it('сравнивает абсолютный и относительный отбор в день повторной полуночи', async () => {
+  const filter = (condition: TableCondition, now = new Date('2024-11-03T04:10:00Z')) => runQuery({
+    collectionId: ids.clocks,
+    select: [{ key: 'at', field: { fieldId: ids.clock } }],
+    orderBy: [{ key: 'at', direction: 'asc' }],
+    tableFilter: { conditions: [condition] },
+  }, { pool, timeZone: 'America/Havana', now })
+  const field = { fieldId: ids.clock! }
+  const absolute = await filter({ field, op: 'dates', from: '2024-11-03', to: '2024-11-03' })
+  const relative = await filter({ field, op: 'inDateRange', value: { kind: 'today' } })
+  expect(absolute.rows.map(row => row.id)).toEqual([ids.firstMidnight, ids.secondMidnight, ids.lastMoment])
+  expect(relative.rows).toEqual(absolute.rows)
+  expect(relative.nextChangeAt).toBe('2024-11-04T05:00:00.000Z')
+  const before = await filter({ field, op: 'inDateRange', value: { kind: 'today' } }, new Date('2024-11-03T03:59:00Z'))
+  expect(before.rows.map(row => row.id)).toEqual([ids.previousDay])
+  expect(before.nextChangeAt).toBe('2024-11-03T04:00:00.000Z')
+})
+
+it('отклоняет несовместимые и повторные условия и сохраняет границу запроса чата', async () => {
+  const field = { fieldId: ids.note }
+  const condition = { field, op: 'contains', value: 'Синяя' }
+  for (const conditions of [
+    [condition, condition],
+    [{ field, op: 'range', from: '0' }],
+    [{ field: { fieldId: ids.money }, op: 'range', from: '0' }],
+    [{ field: { fieldId: ids.money }, op: 'eq', value: '5' }],
+    [{ field: { fieldId: ids.money }, op: 'eq', value: 5 }],
+    [{ field: { fieldId: ids.mark }, op: 'eq', value: 'true' }],
+    [{ field: { fieldId: ids.from }, op: 'eq', value: 'Название' }],
+  ]) {
+    await expect(runQuery({ collectionId: ids.events, tableFilter: { conditions } }, calendar))
+      .rejects.toMatchObject({ code: 'VALIDATION' })
+  }
+  await expect(runQuery({
+    collectionId: ids.owners, tableFilter: { conditions: [{ field: { fieldId: ids.balance }, op: 'isNull' }] },
+  }, calendar)).rejects.toMatchObject({ code: 'VALIDATION' })
+  await expect(runQuery({ collectionId: ids.ordinary, tableFilter: {
+    conditions: [{ field: { fieldId: ids.quantity }, op: 'range', from: '0', currency: 'RUB' }],
+  } }, calendar)).rejects.toMatchObject({ code: 'VALIDATION' })
+  await expect(runQuery({ collectionId: ids.events, tableFilter: { conditions: [condition] } },
+    { ...calendar, scope: { chatId: ids.section!, sectionId: ids.section! } })).rejects.toMatchObject({ code: 'VALIDATION' })
+})
+
+it('показывает исходную строку движения один раз и включает обе стороны в сумму виджета', async () => {
+  const result = await runQuery({
+    collectionId: ids.events, recordIds: [ids.transfer], movements: true,
+    tableFilter: { metric: { op: 'sum', field: { fieldId: ids.money }, currency: 'RUB' }, groupBy: ids.from },
+  }, calendar)
+  expect(result.rows.map(row => row.id)).toEqual([ids.transfer])
+  expect(result.totals).toEqual({ count: 1, sums: [{ fieldId: ids.money, amount: '0', currency: 'RUB' }] })
+  expect(result.groups).toMatchObject([{ key: ids.a, count: 1, offset: 0, sums: result.totals?.sums }])
 })

@@ -1,7 +1,9 @@
-import type { EventSpec } from '#shared/events'
-import type { FieldMeta } from '#shared/model'
+import type { EventSpec } from '../../shared/events'
+import type { FieldMeta } from '../../shared/model'
+import type { TableColumn } from '../../shared/table-columns'
 
 type Column = { field: FieldMeta, width: number }
+export const tableDesktopMedia = '(min-width: 768px)'
 
 export function isDateField(field: FieldMeta) {
   return field.type === 'date' || field.type === 'datetime'
@@ -27,4 +29,33 @@ export function fitCollectionColumns(columns: Column[], capacity: number, event?
     used += width
   }
   return columns.filter(({ field }) => chosen.has(field.id)).map(({ field }) => field)
+}
+
+export function tableColumnLayout(
+  fields: FieldMeta[], automatic: FieldMeta[], saved: TableColumn[] | null | undefined, titleId: string | undefined,
+): TableColumn[] {
+  const active = new Set(fields.map(field => field.id))
+  const initial = new Set(automatic.map(field => field.id))
+  const known: TableColumn[] = saved ?? automatic.map(field => ({ fieldId: field.id }))
+  const layout = new Map(known.filter(column => active.has(column.fieldId)).map(column => [column.fieldId, column]))
+  for (const { id } of fields) {
+    if (!layout.has(id)) layout.set(id, { fieldId: id, ...(!saved && !initial.has(id) && { hidden: true }) })
+  }
+  if (!titleId || !layout.has(titleId)) return [...layout.values()]
+  const { hidden: _hidden, ...title } = layout.get(titleId)!
+  layout.delete(titleId)
+  return [title, ...layout.values()]
+}
+
+export function moveTableColumn(
+  layout: TableColumn[], fieldId: string, targetId: string, after: boolean, titleId: string | undefined,
+) {
+  if (fieldId === targetId || fieldId === titleId || (targetId === titleId && !after)) return layout
+  const field = layout.find(column => column.fieldId === fieldId)
+  if (!field) return layout
+  const next = layout.filter(column => column.fieldId !== fieldId)
+  const index = next.findIndex(column => column.fieldId === targetId)
+  if (index < 0) return layout
+  next.splice(index + Number(after), 0, field)
+  return next.every((column, i) => column === layout[i]) ? layout : next
 }

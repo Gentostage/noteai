@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
+import { and, eq } from 'drizzle-orm'
+import { boardColors } from '../../shared/boards'
 import type { Command, RollupField } from '../../shared/commands'
 import type { Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
@@ -8,7 +10,7 @@ import { fulfill } from './fulfill'
 import { createGoal, changeGoal } from './goals'
 import { asTransfer } from './as-transfer'
 import { markValue, trackValue } from './track-value'
-import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, moveSection } from './catalog'
+import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, getOption, moveSection } from './catalog'
 import { setFormula } from './set-formula'
 import { addColumn, createRelationTable, createTable } from './ddl'
 import { EngineError } from './errors'
@@ -18,6 +20,8 @@ import { validateComputedField } from './query'
 import { writeEdge, writeRecord } from './records'
 import { createRule } from './rules'
 import { scopeViolation, setupRuleLimit, setupRuleTextLimit, type ChatAccess } from './scope'
+import { setColumns } from './table-column-settings'
+import { archiveTableFilter, saveTableFilter } from './table-filters'
 
 type Commands = { [C in Command as C['op']]: C }
 export type CommandContext = {
@@ -168,9 +172,12 @@ const registry: Registry = {
     return { kind: 'collection', parentId: null, before: null, after: collection! }
   },
   renameCollection: ({ tx, resolve }, cmd) =>
-    changeCatalog(tx, 'collection', resolve(cmd.collectionId), { name: cmd.name }),
+    changeCatalog(tx, 'collection', resolve(cmd.collectionId), { name: cmd.name }, { expectedVersion: cmd.expectedVersion }),
   setTitleField: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'collection', resolve(cmd.collectionId), { titleFieldId: cmd.fieldId ? resolve(cmd.fieldId) : null }),
+  setColumns,
+  saveTableFilter,
+  archiveTableFilter,
   setExclusionField: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'collection', resolve(cmd.collectionId), { excludeFromTotalsFieldId: cmd.fieldId ? resolve(cmd.fieldId) : null }),
   async setEvent({ tx, resolve, access, autoEventRoles, now, planStartedAt }, cmd) {
@@ -212,7 +219,7 @@ const registry: Registry = {
     return changeCatalog(tx, 'field', field.id, { computed })
   },
   archiveCollection: ({ tx, resolve, access }, cmd) =>
-    changeCatalog(tx, 'collection', resolve(cmd.collectionId), { archived: true }, undefined, access),
+    changeCatalog(tx, 'collection', resolve(cmd.collectionId), { archived: true }, { expectedVersion: cmd.expectedVersion }, access),
 
   async addField({ tx, resolve, access }, cmd) {
     const { type, name, unit } = cmd
@@ -242,7 +249,7 @@ const registry: Registry = {
   },
   setFormula,
   renameField: ({ tx, resolve }, cmd) =>
-    changeCatalog(tx, 'field', resolve(cmd.fieldId), { name: cmd.name }),
+    changeCatalog(tx, 'field', resolve(cmd.fieldId), { name: cmd.name }, { expectedVersion: cmd.expectedVersion }),
   async setFieldRequired({ tx, resolve }, cmd) {
     const field = await getField(tx, resolve(cmd.fieldId))
     checkVersion(field, cmd.expectedVersion)
@@ -265,21 +272,31 @@ const registry: Registry = {
     return changeCatalog(tx, 'field', field.id, { inside })
   },
   archiveField: ({ tx, resolve, access }, cmd) =>
-    changeCatalog(tx, 'field', resolve(cmd.fieldId), { archived: true }, undefined, access),
+    changeCatalog(tx, 'field', resolve(cmd.fieldId), { archived: true }, { expectedVersion: cmd.expectedVersion }, access),
 
   async addOption({ tx, resolve }, cmd) {
     const field = await getField(tx, resolve(cmd.fieldId))
     if (field.type !== 'choice') {
       throw new EngineError('VALIDATION', 'Варианты доступны только для поля выбора.', {}, 'commands[].fieldId, нужно поле выбора')
     }
-    const [option] = await tx.insert(options).values({ fieldId: field.id, name: cmd.name }).returning()
+    const active = cmd.color ? [] : await tx.select({ color: options.color }).from(options)
+      .where(and(eq(options.fieldId, field.id), eq(options.archived, false)))
+    const used = new Set(active.map(option => option.color))
+    const color = cmd.color ?? boardColors.find(color => !used.has(color)) ?? boardColors[0]
+    const [option] = await tx.insert(options).values({ fieldId: field.id, name: cmd.name, color }).returning()
     return { kind: 'option', parentId: null, before: null, after: option! }
   },
 
   renameOption: ({ tx, resolve }, cmd) =>
-    changeCatalog(tx, 'option', resolve(cmd.optionId), { name: cmd.name }),
+    changeCatalog(tx, 'option', resolve(cmd.optionId), { name: cmd.name }, { expectedVersion: cmd.expectedVersion }),
   archiveOption: ({ tx, resolve, access }, cmd) =>
-    changeCatalog(tx, 'option', resolve(cmd.optionId), { archived: true }, undefined, access),
+    changeCatalog(tx, 'option', resolve(cmd.optionId), { archived: true }, { expectedVersion: cmd.expectedVersion }, access),
+  async setOptionColor({ tx, resolve }, cmd) {
+    const option = await getOption(tx, resolve(cmd.optionId))
+    checkVersion(option, cmd.expectedVersion)
+    if (option.color === cmd.color) return []
+    return changeCatalog(tx, 'option', option.id, { color: cmd.color })
+  },
 
   async createRelation({ tx, resolve, access }, cmd) {
     const source = await getCollection(tx, resolve(cmd.sourceCollectionId))
@@ -321,6 +338,17 @@ async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: C
     case 'setSectionHome':
     case 'moveSection':
       access.homeSettings()
+      break
+    case 'saveTableFilter':
+    case 'archiveTableFilter':
+      return scopeViolation()
+    case 'setColumns':
+      if (!access.sectionId || cmd.columns.some(column => column.width !== undefined)) scopeViolation()
+      await access.collection(resolve(cmd.collectionId))
+      break
+    case 'setOptionColor':
+      if (!access.sectionId) scopeViolation()
+      await access.entity('option', resolve(cmd.optionId))
       break
     case 'renameSection':
     case 'archiveSection':

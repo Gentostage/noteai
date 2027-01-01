@@ -11,6 +11,7 @@ import type { queryCalendar } from './filters'
 import { baseAlias, type QuerySource } from './source'
 
 export type QueryCalendar = ReturnType<typeof queryCalendar> & {
+  eventDates?: Map<string, string | undefined>
   page?: {
     catalog: Pick<Awaited<ReturnType<typeof readCatalog>>, 'collections' | 'fields'>
     tables: Map<string, EventTable>
@@ -61,6 +62,7 @@ export function historyDate(query: RowQuery, table?: EventTable) {
 export async function timeSelection(
   query: RowQuery, event: EventSpec | null, source: QuerySource, calendar: QueryCalendar, grouped: boolean, saved: boolean,
 ) {
+  if (!saved) calendar.eventDates?.set(query.collectionId, event?.dateFieldId)
   // У прежних сводов режим отсутствует. Назначение даты таблице не должно менять их историю.
   const mode = query.timeline ?? (!saved && grouped && event?.dateFieldId ? 'current' : 'all')
   const cutoff = saved ? calendar.before : undefined
@@ -116,8 +118,17 @@ export function refreshBoundary(tx: Tx, calendar: QueryCalendar, always: true): 
 export function refreshBoundary(tx: Tx, calendar: QueryCalendar): Promise<TimeBoundary>
 export async function refreshBoundary(tx: Tx, calendar: QueryCalendar, always = false): Promise<TimeBoundary> {
   if (!calendar.clocks.size && !always) return {}
-  const midnight = sql`SELECT (date_trunc('day', ${calendar.now}::timestamptz AT TIME ZONE ${calendar.timeZone})
-    + interval '1 day') AT TIME ZONE ${calendar.timeZone} AS instant`
+  const { now, timeZone } = calendar
+  const localDay = sql`date_trunc('day', ${now}::timestamptz AT TIME ZONE ${timeZone})`
+  // При повторной полуночи PostgreSQL выбирает стандартное смещение.
+  // Сегодняшнее смещение даёт первое наступление завтрашнего дня.
+  const midnight = sql`SELECT CASE
+      WHEN (same_offset AT TIME ZONE ${timeZone}) = tomorrow
+        THEN least(same_offset, tomorrow AT TIME ZONE ${timeZone})
+      ELSE tomorrow AT TIME ZONE ${timeZone}
+    END AS instant
+    FROM (SELECT ${localDay} + interval '1 day' AS tomorrow,
+      (${localDay} AT TIME ZONE ${timeZone}) + interval '24 hours' AS same_offset) AS dates`
   const { rows } = await tx.execute<{ at: string }>(sql`
     SELECT to_timestamp(ceil(extract(epoch FROM min(instant)) * 1000) / 1000) AS at FROM (${sql.join([midnight, ...calendar.clocks.values()], sql` UNION ALL `)}) AS boundaries
   `)

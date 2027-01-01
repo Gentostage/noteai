@@ -49,6 +49,7 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     let attachmentBytes = 0
     let oldFields = false
     let missingBoardFields = false
+    let missingTableFields = false
     for await (const part of readManifest(manifest, signal)) {
       const key = part.key
       if ('value' in part) {
@@ -77,7 +78,11 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
             counts.files++
             break
           }
-          case 'collections': counts.tables++; break
+          case 'collections':
+            counts.tables++
+            missingTableFields ||= !('columns' in row)
+            break
+          case 'options': missingTableFields ||= !('color' in row); break
           case 'records': counts.records++; break
           case 'chats': counts.chats++; break
           case 'relations': counts.links++; break
@@ -106,10 +111,12 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
       if (found.has(name) || name === 'sidebarGroups') continue
       if (info.formatVersion === 1 && oldOptional.has(name)) continue
       if (info.formatVersion < 3 && name === 'tags') continue
+      if (info.formatVersion < 4 && name === 'tableFilters') continue
       invalid()
     }
     if (oldFields && info.formatVersion !== 1) invalid()
     if (missingBoardFields && info.formatVersion >= 3) invalid('Проверьте теги, сроки, архив и цвета записей в noteai.json.')
+    if (missingTableFields && info.formatVersion >= 4) invalid('Проверьте настройки столбцов и цвета вариантов в noteai.json.')
     queryCalendar(info.timeZone, new Date(info.exportedAt))
     signal.throwIfAborted()
     const preview: RestorePreview = { id: randomUUID(), exportedAt: info.exportedAt, counts }

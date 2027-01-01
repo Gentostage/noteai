@@ -41,8 +41,10 @@ function chatScope({ scope }: ToolContext) {
   return scope
 }
 
-const describedOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
+const commonOperations = ['trackValue', 'markValue', 'asTransfer', 'setFormula', 'setSectionHome', 'moveSection',
   'createGoal', 'setGoalTarget', 'removeGoal', 'setInside'] as const
+const describedOperations = [...commonOperations, 'setColumns', 'setOptionColor'] as const
+const screenOnly = new Set(['saveTableFilter', 'archiveTableFilter'])
 const compactValues = z.looseObject({}).optional()
 const cursor = z.int().nonnegative().optional()
 
@@ -159,6 +161,57 @@ function entryChangeTool(withBoards: boolean | 'agent') {
     })) }))
 }
 
+function applyPlanTool(withColumns: boolean) {
+  return tool('applyPlan', 'Настройки и записи атомарно. reply.show: до 3 вычисляемых значений, recordId допускает $ref.',
+    z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
+    async ({ commands, expectedSchemaVersion }, ctx) => {
+      if (ctx.photos?.sourceId) {
+        if (!ctx.messageId) throw new EngineError('VALIDATION', 'Не найдено сообщение с фото.')
+        ctx.photos.draft = undefined
+        const draft = await previewPhotoPlan(commands, ctx.photos.sourceId, { ...ctx, scope: chatScope(ctx), messageId: ctx.messageId, expectedSchemaVersion })
+        ctx.photos.draft = draft
+        return { needsConfirmation: true, details: draft.details }
+      }
+      const result = await applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true })
+      if (!result.formulaChanges) return result
+      // Полная сверка живёт в журнале. Большая таблица не должна занять весь контекст.
+      return { ...result, formulaChanges: result.formulaChanges.map(({ rows, ...field }) => {
+        const changed = rows.filter(row => row.changed)
+        return { ...field, total: rows.length, changed: changed.length, rows: (changed.length ? changed : rows).slice(0, 20) }
+      }) }
+    },
+    z.strictObject({
+      reply: planReply.optional(),
+      // Подробности сложных действий даны в инструкциях и readRecipe. Сервер валидирует полный planSchema.
+      commands: z.array(z.union([
+        ...commandSchema.options.filter(({ shape }) => !screenOnly.has(shape.op.value)
+          && !describedOperations.some(op => op === shape.op.value)).map((command) => {
+          const { shape } = command
+          // Дополнительные параметры окна таблицы не раздувают схемы прежних команд чата.
+          if ('expectedVersion' in shape && /^(rename|archive)/.test(shape.op.value)) {
+            const { expectedVersion: _version, ...model } = shape
+            return z.strictObject(model)
+          }
+          if ('color' in shape) {
+            const { color: _color, ...model } = shape
+            return z.strictObject(model)
+          }
+          if ('event' in shape) return z.strictObject({ ...shape, event: z.looseObject({}).nullable() })
+          if ('targets' in shape) {
+            const target = shape.targets.element.shape
+            return z.strictObject({ ...shape, targets: z.array(z.strictObject({ ...target, values: compactValues })).min(1) })
+          }
+          if ('remainderValues' in shape) {
+            return z.strictObject({ ...shape, date: z.string().optional(), values: compactValues, remainderValues: compactValues })
+          }
+          return command
+        }),
+        z.looseObject({ op: z.enum(withColumns ? describedOperations : commonOperations) }),
+      ])).min(1),
+      expectedSchemaVersion: z.int().nonnegative().optional(),
+    }))
+}
+
 const tools = [
   tool('readHelp', 'О функциях NoteAI. Кратко с targets. Нет — скажи, дай обход. «Намечено» без обещаний.',
     z.strictObject({ query: z.string().trim().min(1).max(300) }), false, async ({ query }) => readHelp(query),
@@ -198,44 +251,7 @@ const tools = [
     (input, ctx) => upcoming(input, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })),
   tool('periodSummary', '«Как прошла неделя» — previous:true. on — дата периода. При sign сравни + и − отдельно. Кратко с датами, строки покажет экран.',
     periodSummarySchema, false, periodSummary),
-  tool('applyPlan', 'Настройки и записи атомарно. reply.show: до 3 вычисляемых значений, recordId допускает $ref.',
-    z.strictObject({ commands: planSchema, expectedSchemaVersion: z.int().nonnegative().optional() }), true,
-    async ({ commands, expectedSchemaVersion }, ctx) => {
-      if (ctx.photos?.sourceId) {
-        if (!ctx.messageId) throw new EngineError('VALIDATION', 'Не найдено сообщение с фото.')
-        ctx.photos.draft = undefined
-        const draft = await previewPhotoPlan(commands, ctx.photos.sourceId, { ...ctx, scope: chatScope(ctx), messageId: ctx.messageId, expectedSchemaVersion })
-        ctx.photos.draft = draft
-        return { needsConfirmation: true, details: draft.details }
-      }
-      const result = await applyPlan(commands, { ...ctx, expectedSchemaVersion, buildOverview: true })
-      if (!result.formulaChanges) return result
-      // Полная сверка живёт в журнале. Большая таблица не должна занять весь контекст.
-      return { ...result, formulaChanges: result.formulaChanges.map(({ rows, ...field }) => {
-        const changed = rows.filter(row => row.changed)
-        return { ...field, total: rows.length, changed: changed.length, rows: (changed.length ? changed : rows).slice(0, 20) }
-      }) }
-    },
-    z.strictObject({
-      reply: planReply.optional(),
-      // Подробности сложных действий даны в инструкциях и readRecipe. Сервер валидирует полный planSchema.
-      commands: z.array(z.union([
-        ...commandSchema.options.filter(({ shape }) => !describedOperations.some(op => op === shape.op.value)).map((command) => {
-          const { shape } = command
-          if ('event' in shape) return z.strictObject({ ...shape, event: z.looseObject({}).nullable() })
-          if ('targets' in shape) {
-            const target = shape.targets.element.shape
-            return z.strictObject({ ...shape, targets: z.array(z.strictObject({ ...target, values: compactValues })).min(1) })
-          }
-          if ('remainderValues' in shape) {
-            return z.strictObject({ ...shape, date: z.string().optional(), values: compactValues, remainderValues: compactValues })
-          }
-          return command
-        }),
-        z.looseObject({ op: z.enum(describedOperations) }),
-      ])).min(1),
-      expectedSchemaVersion: z.int().nonnegative().optional(),
-    })),
+  applyPlanTool(true),
   tool('describeWidgets', 'Виджеты и команды. values:true — текущие числа. На Главной для чисел нужен sectionId, без него — видимые карточки.',
     z.strictObject({ sectionId: z.uuid().toLowerCase().optional(), values: z.boolean().optional() }), false, async (input, ctx) => {
       const sectionId = input.sectionId ?? ctx.scope.sectionId
@@ -319,7 +335,7 @@ const plannerNames = new Set([
 ])
 const plannerSpecs = withoutBoards.filter(tool => plannerNames.has(tool.name))
 export const areaSpecs: Record<ChatArea, ToolSpec[]> = {
-  home: specs,
+  home: specs.map(tool => tool.name === 'applyPlan' ? applyPlanTool(false).spec : tool),
   // Предложения пересылки бывают только на Главной.
   section: withoutBoards.filter(tool => tool.name !== 'confirmProposal'),
   planner: plannerSpecs,

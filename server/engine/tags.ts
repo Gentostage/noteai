@@ -55,7 +55,7 @@ export async function writeTag(tx: Tx, section: string, cmd: TagChange) {
 }
 
 export async function restoreTag(tx: Tx, { parentId, after, before }: Change, expectedVersion?: number) {
-  if (!parentId || (before && !('name' in before && 'color' in before))) {
+  if (!parentId || (before && !('name' in before && 'color' in before && !('fieldId' in before)))) {
     throw new EngineError('DATABASE', 'Повреждён тег в журнале.')
   }
   if (before) return save(tx, parentId, await current(tx, after.id, expectedVersion), before)

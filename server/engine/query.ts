@@ -100,10 +100,14 @@ export async function prepareQuery(
     )`)
     resultTable = 'labeled_rows'
   }
-  const orderBy = compileOrder(query, visible, dimensions, grouped)
+  const orderBy = compileOrder(query, visible, dimensions, grouped, prepared.tableGrouped)
   const guard = prepared.currencyCheck ? { cte: sql`currency_guard`, on: sql`NOT guard.mixed`, column: sql`guard.mixed` }
     : prepared.totals ? { cte: sql`table_totals`, on: sql`TRUE`, column: sql`guard.totals` } : undefined
   const selected = guard ? [guard.column, sql`result.present`] : [sql`TRUE AS present`]
+  // Полный список групп передаём один раз, включая ответ с пустой страницей.
+  if (prepared.tableGrouped) {
+    selected.push(sql`CASE WHEN row_number() OVER (${orderBy}) = 1 THEN guard.groups END AS groups`)
+  }
   if (prepared.unitGuard) selected.push(sql`${prepared.unitGuard} AS incompatible`)
   if (!grouped) {
     selected.push(sql`result.record_id`, sql`result.record_version`)
@@ -168,6 +172,10 @@ export async function runQuery(
       }
       result.parts = await partPreviews(tx, query.collectionId, result.rows.flatMap(row => typeof row.id === 'string' ? [row.id] : []))
     }
-    return { ...result, ...await refreshBoundary(tx, calendar) }
+    const relative = tableFilter && [...(tableFilter.conditions ?? []), ...query.filters].some(
+      condition => condition.op === 'inDateRange' && condition.value.kind !== 'all',
+    )
+    const refresh = relative ? await refreshBoundary(tx, calendar, true) : await refreshBoundary(tx, calendar)
+    return { ...result, ...refresh }
   }, 'read')
 }

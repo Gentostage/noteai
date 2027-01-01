@@ -101,7 +101,7 @@ test('события в обзоре, таблице и карточках от�
 
   const dialog = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
   const save = dialog.getByRole('button', { name: 'Сохранить', exact: true })
-  await planned.click()
+  await (isMobile ? planned : planned.getByTestId('record-actions')).click()
   for (const name of ['Проценты', 'Основная часть', 'Вне итогов']) {
     await expect(dialog.getByText(name, { exact: true })).toBeVisible()
   }
@@ -126,7 +126,7 @@ test('события в обзоре, таблице и карточках от�
   await expect(object.getByText(baselineTime, { exact: true })).toHaveCount(0)
   for (const name of serviceFields) await expect(records.getByText(name, { exact: true })).toHaveCount(0)
 
-  await object.click()
+  await (isMobile ? object : object.getByTestId('record-actions')).click()
   await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue('Сборы')
   await expect(dialog.getByText('Остаток, отметка', { exact: true })).toHaveCount(0)
   await expect(dialog.getByText('Остаток, на момент', { exact: true })).toHaveCount(0)

@@ -102,7 +102,7 @@ test('планы становятся фактом по местной полу�
   const mark = (row: typeof plan) => row.getByRole('img', { name: 'План', exact: true })
   await expect(plan).toBeVisible()
   await expect(fact).toHaveCount(0)
-  await button('Сбросить фильтры').click()
+  await button('Убрать источник «Запланированные задания»').click()
   await expect(fact).toBeVisible()
   await expect(mark(fact)).toHaveCount(0)
   await expect(mark(plan)).toBeVisible()

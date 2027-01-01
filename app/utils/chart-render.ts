@@ -133,17 +133,7 @@ function escapeTooltip(text: string) {
   return text.replace(/[&<>"']/g, character => htmlEntities[character]!)
 }
 
-export function chartOptions({ type, query, rows, columns, timeZone, dark, sparkColor, measureKey, mobileWidth }: {
-  type: 'line' | 'bar'
-  query: Query
-  rows: QueryResult['rows']
-  columns: DisplayColumn[]
-  timeZone: string
-  dark: boolean
-  sparkColor?: string
-  measureKey?: string
-  mobileWidth?: number
-}): PlotOption | undefined {
+export function chartRows(query: Query, rows: QueryResult['rows'], columns: DisplayColumn[]) {
   const groups = new Set(query.groupBy.map(({ key }) => key))
   const groupedDimensions = columns.filter(column => groups.has(column.key))
   const valueDimensions = columns.filter(column => !isChartNumber(column))
@@ -155,6 +145,21 @@ export function chartOptions({ type, query, rows, columns, timeZone, dark, spark
     return Number.isFinite(time) ? [{ row, time }] : []
   }).sort((a, b) => a.time - b.time) : undefined
   const plotRows = timed ? timed.map(({ row }) => row) : rows
+  return { groups, dimensions, timeDimension, timed, plotRows }
+}
+
+export function chartOptions({ type, query, rows, columns, timeZone, dark, sparkColor, measureKey, mobileWidth }: {
+  type: 'line' | 'bar'
+  query: Query
+  rows: QueryResult['rows']
+  columns: DisplayColumn[]
+  timeZone: string
+  dark: boolean
+  sparkColor?: string
+  measureKey?: string
+  mobileWidth?: number
+}): PlotOption | undefined {
+  const { groups, dimensions, timeDimension, timed, plotRows } = chartRows(query, rows, columns)
   // Для одной точки ECharts сам добавляет два соседних дня и может скрыть нужную дату.
   const timeline = timed?.length === 1 ? undefined : timed
   const measureColumns = columns.filter(column => !groups.has(column.key) && isChartNumber(column)

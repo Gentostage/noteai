@@ -1,90 +1,49 @@
 <script setup lang="ts">
-import type { TableColumn } from '@nuxt/ui'
-import type { CollectionMeta, FieldMeta, RecordRow } from '#shared/model'
-import type { Query } from '#shared/query'
+import type { Catalog, CollectionMeta, FieldMeta, RecordRow, TableGroup } from '#shared/model'
 import { selectRecordLabels } from '#shared/record-labels'
-import { fitCollectionColumns, isDateField } from '~/utils/collectionColumns'
-import { eventRecordPreview, hasRecordValue, mobilePreviewFields, mobileRecordPreview, tablePreviewFields } from '~/utils/recordPreview'
+import { isNumericField, isSingleLineValue } from '~/composables/useRecordPreview'
+import { eventRecordPreview, hasRecordValue, mobilePreviewFields, mobileRecordPreview } from '~/utils/recordPreview'
+import type { formattedTotals } from '~/utils/tableTotals'
 
-type Sort = Query['orderBy'][number]
 const props = defineProps<{
   collection: CollectionMeta
-  page: Pick<ReturnType<typeof useCollectionRows>, 'rows' | 'plannedIds' | 'defaultDateFieldId' | 'sort' | 'partFields'>
+  catalog: Catalog
+  page: ReturnType<typeof useCollectionRows>
   preview: ReturnType<typeof useRecordPreview>
-  tableLayout?: { width: number, measure?: (value: string) => number }
+  columns: ReturnType<typeof useTableColumns>
+  formatTotals: ReturnType<typeof formattedTotals>
+  desktop: boolean
+  timeZone: string
+  currency: string
+  refreshCatalog: () => Promise<void>
 }>()
-
-const emit = defineEmits<{ open: [event: Event, row: RecordRow], sort: [key: string, direction: Sort['direction']] }>()
-const { rows, plannedIds, defaultDateFieldId, sort, partFields } = props.page
-const isPart = (field: FieldMeta) => partFields.value.some(part => part.id === field.id)
-const { usefulFields, computedFields, directions, display } = props.preview
+const emit = defineEmits<{ open: [event: Event, row: RecordRow], changed: [], filter: [field: FieldMeta] }>()
+const { rows, sort, partFields, groups, groupBy, visibleCollapsed, changeSort, toggleGroup } = props.page
+const { usefulFields, computedFields, directions, display, isPlannedDate, displayTableCell } = props.preview
 const { vChatRow, vChatNumber } = useChatHighlights()
+const { active, fields, title, editable, activate, finish, cancel } = useTableCell(props, () => emit('changed'))
+const { configured } = props.columns
 const event = computed(() => props.collection.event)
-const tableFieldLimit = 5
-const visibleTableFields = computed(() => tablePreviewFields(usefulFields.value,
-  tableFieldLimit - computedFields.value.length - partFields.value.length, { ...event.value, dateFieldId: defaultDateFieldId.value }, directions.value.size > 0))
-const tableFields = computed(() => {
-  const stored = visibleTableFields.value
-  const fields = [...stored, ...computedFields.value]
-  if (partFields.value.length) {
-    const first = stored[0]
-    const beforeText = !first || (first.type === 'text' && first.id !== props.collection.titleFieldId)
-    fields.splice(beforeText ? 0 : 1, 0, ...partFields.value)
-    fields.splice(tableFieldLimit)
+const colors = computed(() => new Map(props.catalog.options.map(option => [option.id, option.color])))
+const groupField = computed(() => props.catalog.fields.find(field => field.id === groupBy.value))
+const batches = computed(() => {
+  if (!groups.value.length) return [{ group: undefined, records: rows.value }]
+  return groups.value.map(group => ({
+    group, records: visibleCollapsed.value.has(group.key) ? [] : rows.value.slice(group.offset, group.offset + group.count),
+  }))
+})
+
+function groupHeader(group: TableGroup) {
+  return {
+    group, field: groupField.value, color: colors.value.get(group.key),
+    collapsed: visibleCollapsed.value.has(group.key), formatTotals: props.formatTotals,
   }
-  const columns = fields.map(field => ({ field, width: minimumColumnWidth(field, field === stored[0]) }))
-  return fitCollectionColumns(columns, props.tableLayout?.width ?? Infinity, event.value)
-})
-const cards = computed(() => {
-  const mobileFields = mobilePreviewFields(usefulFields.value, rows.value)
-  const labelById = event.value ? selectRecordLabels(rows.value, mobileFields, props.collection.titleFieldId, event.value.labelFieldId) : undefined
-  return rows.value.map((row) => {
-    const text = directions.value.get(row.id) ?? labelById?.get(row.id)?.text
-    const { title, facts } = event.value ? eventRecordPreview(row, mobileFields, event.value, !!text)
-      : mobileRecordPreview(row, mobileFields, props.collection.titleFieldId)
-    const parts = partFields.value.flatMap(field => row[field.id] ? [String(row[field.id])] : []).join(' · ')
-    const formattedFacts = facts.filter(field => !parts || field.type !== 'text').map(field => ({
-      id: field.id, value: display(row, field), type: field.type, planned: isPlannedDate(row, field.id),
-    }))
-    const wideNumber = !event.value ? formattedFacts.find(fact =>
-      (fact.type === 'money' || fact.type === 'decimal' || fact.type === 'integer') && fact.value.length >= 20)
-      : undefined
-    return {
-      row, parts,
-      title: text ?? (title ? display(row, title) : 'Запись'),
-      titlePlanned: title && isPlannedDate(row, title.id),
-      number: wideNumber?.value,
-      facts: formattedFacts.filter(fact => fact !== wideNumber),
-      computedFacts: computedFields.value.map(field => ({
-        id: field.id, name: field.name, value: display(row, field), type: field.type,
-      })),
-    }
-  })
-})
-const openerField = computed(() => tableFields.value.find(field => !field.computed && !isPart(field)))
-const tableSorting = computed(() => [{ id: sort.value.key, desc: sort.value.direction === 'desc' }])
-const columns = computed<TableColumn<RecordRow>[]>(() => [
-  ...(openerField.value ? [] : [{ id: 'record', header: 'Запись' }]),
-  ...tableFields.value.map(field => ({
-    id: field.id,
-    header: field.name,
-    enableSorting: !field.computed && !isPart(field),
-    accessorFn: (row: RecordRow) => row[field.id],
-    meta: { class: { td: isNumericField(field) ? 'max-w-none text-end tabular-nums' : isDateField(field) ? 'max-w-none' : undefined } },
-  })),
-])
-
-function isPlannedDate(row: RecordRow, fieldId: string) {
-  return fieldId === event.value?.dateFieldId && plannedIds.value.has(row.id)
 }
 
-function displayTableCell(row: RecordRow, field: FieldMeta) {
-  const direction = field.id === event.value?.transfer?.fromFieldId ? directions.value.get(row.id) : undefined
-  return direction ?? display(row, field)
-}
-
-function isNumericField(field: Pick<FieldMeta, 'type'>) {
-  return field.type === 'money' || field.type === 'decimal' || field.type === 'integer'
+function optionColor(row: RecordRow, field?: FieldMeta) {
+  if (field?.type !== 'choice') return
+  const value = row[field.id]
+  if (value && typeof value === 'object' && 'id' in value) return colors.value.get(value.id)
 }
 
 function recordNumber(row: RecordRow, field: Pick<FieldMeta, 'id' | 'type'>, text: string) {
@@ -93,150 +52,236 @@ function recordNumber(row: RecordRow, field: Pick<FieldMeta, 'id' | 'type'>, tex
   return { snapshot: row, value: value == null || (typeof value === 'object' && 'error' in value) ? undefined : text }
 }
 
-function isSingleLineValue(row: RecordRow, field: FieldMeta) {
-  const value = row[field.id]
-  return (isDateField(field) || isNumericField(field)) && !(value && typeof value === 'object' && 'error' in value)
+// Фиксированная раскладка не даёт длинному значению или редактору
+// раздвинуть столбец. Свободное место достаётся столбцам без заданной ширины.
+const widths = computed(() => fields.value.map(field => props.columns.width(field.id)))
+const tableStyle = computed(() => {
+  if (!configured.value) return
+  const automatic = widths.value.some(width => !width)
+  const minimum = widths.value.reduce<number>((sum, width) => sum + (width ?? 144), 0)
+  return { minWidth: minimum + 'px', width: automatic ? '100%' : minimum + 'px' }
+})
+
+function cellLabel(row: RecordRow, field: FieldMeta) {
+  if (field === title.value) return 'Изменить запись'
+  const value = hasRecordValue(row[field.id]) ? displayTableCell(row, field) : 'пусто'
+  const label = `${field.name}: ${value}`
+  return editable(row, field) ? label : `Открыть запись · ${label}`
 }
 
-function minimumColumnWidth(field: FieldMeta, first: boolean) {
-  if (!isDateField(field) && !isNumericField(field)) return first || field.type === 'boolean' ? 76 : 108
-  let width = 84
-  for (const row of rows.value) {
-    if (!isSingleLineValue(row, field)) continue
-    const text = displayTableCell(row, field)
-    const textWidth = props.tableLayout?.measure?.(text) ?? text.length * 8
-    width = Math.max(width, textWidth + 26 + (isPlannedDate(row, field.id) ? 20 : 0))
+async function select(event: Event, row: RecordRow, field?: FieldMeta) {
+  if (!field || !editable(row, field)) {
+    if (active.value && !await finish()) return
+    const latest = rows.value.find(item => item.id === row.id)
+    if (latest) emit('open', event, latest)
   }
-  return width
+  else await activate(row, field)
 }
 
-function toggleSort(key: string) {
-  emit('sort', key, sort.value.key === key && sort.value.direction === 'asc' ? 'desc' : 'asc')
-}
+const cards = computed(() => {
+  const ordinary = mobilePreviewFields(usefulFields.value, rows.value)
+  const selected = fields.value.filter(field => field.collectionId === props.collection.id && !field.computed)
+  const mobileFields = configured.value ? selected : ordinary
+  const mainNumber = selected.find(field => field.id !== title.value?.id && isNumericField(field))
+  const labelById = event.value && !configured.value
+    ? selectRecordLabels(rows.value, mobileFields, props.collection.titleFieldId, event.value.labelFieldId) : undefined
+  const parts = configured.value ? fields.value.filter(field => field.collectionId !== props.collection.id) : partFields.value
+  const computed = configured.value ? fields.value.filter(field => field.computed) : computedFields.value
+  return batches.value.map(({ group, records }) => ({
+    group,
+    items: records.map((row) => {
+      const direction = configured.value ? undefined : directions.value.get(row.id)
+      const label = direction ? undefined : labelById?.get(row.id)
+      const text = direction ?? label?.text
+      const { title: first, facts } = configured.value
+        ? { title: title.value, facts: mobileFields.filter(field => field.id !== title.value?.id && hasRecordValue(row[field.id])) }
+        : event.value ? eventRecordPreview(row, mobileFields, event.value, !!text)
+          : mobileRecordPreview(row, mobileFields, props.collection.titleFieldId)
+      const partText = parts.flatMap(field => row[field.id] ? [String(row[field.id])] : []).join(' · ')
+      const formatted = facts.filter(field => configured.value || !partText || field.type !== 'text').map(field => ({
+        id: field.id, type: field.type, planned: isPlannedDate(row, field.id), color: optionColor(row, field),
+        value: configured.value && field.type === 'boolean' ? field.name + ': ' + display(row, field).toLowerCase() : display(row, field),
+      }))
+      const number = configured.value ? formatted.find(fact => fact.id === mainNumber?.id)
+        : !event.value ? formatted.find(fact => isNumericField(fact) && fact.value.length >= 20) : undefined
+      return {
+        row, parts: partText, color: optionColor(row, label ? mobileFields.find(field => field.id === label.fieldId) : first),
+        title: text ?? (first ? display(row, first) : 'Запись'),
+        titlePlanned: first && isPlannedDate(row, first.id), number: number?.value,
+        facts: formatted.filter(fact => fact !== number && !(configured.value && fact.type === 'boolean' && row[fact.id] === true)),
+        description: formatted.map(fact => fact.planned ? `${fact.value} · План` : fact.value),
+        computedFacts: computed.map(field => ({
+          id: field.id, name: field.name, value: display(row, field), type: field.type,
+        })),
+      }
+    }),
+  }))
+})
+
+defineExpose({ finishEdit: () => finish() })
 </script>
 
 <template>
-  <UTable
-    v-if="tableLayout"
-    :data="rows"
-    :columns="columns"
-    :sorting="tableSorting"
-    :sorting-options="{ manualSorting: true }"
-    :get-row-id="row => row.id"
-    :caption="`Записи: ${collection.name}`"
-    :meta="{ class: { tr: 'cursor-pointer' } }"
-    :ui="{ th: 'px-1 py-1 whitespace-normal', td: 'max-w-72 px-3 py-1 text-default whitespace-normal wrap-anywhere' }"
-    class="w-full min-w-0 max-w-full"
-    @select="(event, row) => emit('open', event, row.original)"
-  >
-    <template v-for="field in tableFields" :key="field.id" #[`${field.id}-header`]>
-      <span
-        v-if="field.computed || isPart(field)" class="flex min-h-11 items-center px-2 font-semibold wrap-anywhere whitespace-normal"
-        :class="field.computed ? 'justify-end text-end' : 'text-start'"
-      >
-        <InlineText :text="field.name" />
-      </span>
-      <UButton
-        v-else
-        :trailing-icon="sort.key === field.id ? sort.direction === 'asc' ? 'i-lucide-arrow-up' : 'i-lucide-arrow-down' : undefined"
-        :aria-pressed="sort.key === field.id"
-        :title="field.name"
-        color="neutral" variant="ghost" class="min-h-11 min-w-11 px-2 text-start font-semibold whitespace-normal"
-        :ui="{ trailingIcon: 'size-3.5 shrink-0 text-muted' }"
-        @click="toggleSort(field.id)"
-      >
-        <InlineText :text="field.name" class="line-clamp-2 min-w-0 max-w-48 wrap-anywhere" />
-      </UButton>
-    </template>
-    <template v-for="field in tableFields" :key="field.id" #[`${field.id}-cell`]="{ row }">
-      <UButton
-        v-if="field === openerField"
-        v-chat-row:tr="row.original"
-        data-testid="record-actions"
-        aria-label="Изменить запись"
-        :aria-description="isPlannedDate(row.original, field.id) ? `${display(row.original, field)} · План` : undefined"
-        tabindex="-1"
-        color="neutral"
-        variant="link"
-        class="min-h-11 min-w-11 p-0 text-start text-default"
-        :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'whitespace-normal wrap-anywhere'"
-        @click="emit('open', $event, row.original)"
-      >
-        <span
-          v-chat-number="recordNumber(row.original, field, displayTableCell(row.original, field))"
-          :class="{ 'line-clamp-2': !isSingleLineValue(row.original, field) }"
-        >
-          <InlineText :text="hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : '—'" />
-        </span>
-        <PlannedMark v-if="isPlannedDate(row.original, field.id)" />
-      </UButton>
-      <span
-        v-else v-chat-number="recordNumber(row.original, field, displayTableCell(row.original, field))"
-        :class="isSingleLineValue(row.original, field) ? 'whitespace-nowrap wrap-normal' : 'line-clamp-2'"
-      >
-        <InlineText :text="field.computed || hasRecordValue(row.original[field.id]) ? displayTableCell(row.original, field) : ''" />
-        <PlannedMark v-if="isPlannedDate(row.original, field.id)" class="ms-1" />
-      </span>
-    </template>
-    <template #record-cell="{ row }">
-      <UButton
-        v-chat-row:tr="row.original"
-        data-testid="record-actions" aria-label="Изменить запись" tabindex="-1"
-        variant="link" color="neutral" class="min-h-11 min-w-11 p-0 text-default"
-        @click="emit('open', $event, row.original)"
-      >Запись</UButton>
-    </template>
-  </UTable>
+  <div v-if="desktop || active" class="max-w-full overflow-x-auto overscroll-x-contain">
+    <table class="records-table w-full text-start" :class="{ configured }" :style="tableStyle">
+      <caption class="sr-only">Записи: {{ collection.name }}</caption>
+      <thead>
+        <tr>
+          <th v-if="!title" scope="col" class="px-2">Запись</th>
+          <th
+            v-for="(field, index) in fields" :key="field.id" :data-field-id="field.id" scope="col" :aria-label="field.name"
+            :style="{ width: widths[index] ? widths[index] + 'px' : undefined }" :class="{ pinned: field === title }"
+            :aria-sort="sort.key === field.id ? sort.direction === 'asc' ? 'ascending' : 'descending' : undefined"
+          >
+            <TableColumnHeader
+              :field="field" :columns="columns" :sort="sort" :part="field.collectionId !== collection.id" :group-by="groupBy"
+              @sort="changeSort" @filter="emit('filter', $event)" @group="groupBy = $event"
+            />
+          </th>
+        </tr>
+      </thead>
+      <tbody v-for="{ group, records } in batches" :key="group?.key ?? 'all'">
+        <tr v-if="group">
+          <th :colspan="fields.length + Number(!title)" scope="rowgroup">
+            <TableGroupHeader v-bind="groupHeader(group)" @toggle="toggleGroup(group.key)" />
+          </th>
+        </tr>
+        <tr v-for="row in records" :key="row.id" v-chat-row="row" :data-record-id="row.id" class="group">
+          <td v-if="!title">
+            <button type="button" class="min-h-11 px-2" data-testid="record-actions" aria-label="Изменить запись" @click="select($event, row)">Запись</button>
+          </td>
+          <td v-for="field in fields" :key="field.id" :class="{ pinned: field === title, 'text-end tabular-nums': isNumericField(field) }">
+            <TableCellEditor
+              v-if="active && active.row.id === row.id && active.field.id === field.id"
+              :cell="active" :catalog="catalog" :label="display(row, field)" @accept="finish" @cancel="cancel"
+            />
+            <button
+              v-else type="button" :data-cell="field.id" :data-testid="field === title ? 'record-actions' : undefined"
+              :aria-label="cellLabel(row, field)" :aria-haspopup="!editable(row, field) ? 'dialog' : undefined"
+              :aria-description="isPlannedDate(row, field.id) ? display(row, field) + ' · План' : field === title ? displayTableCell(row, field) : undefined"
+              class="flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-start outline-primary hover:bg-elevated"
+              :class="{ 'font-medium': field === title, 'justify-end text-end': isNumericField(field) }"
+              @mousedown="active && $event.preventDefault()" @click="select($event, row, field)"
+            >
+              <OptionDot :color="optionColor(row, field)" />
+              <UIcon v-if="field !== title && field.type === 'boolean' && row[field.id] === true" name="i-lucide-check" class="size-4 text-muted" />
+              <span
+                v-if="field === title || field.type !== 'boolean'"
+                v-chat-number="recordNumber(row, field, displayTableCell(row, field))"
+                :class="isSingleLineValue(row, field) ? (configured ? 'min-w-0 wrap-anywhere' : 'whitespace-nowrap') : 'line-clamp-2 min-w-0 wrap-anywhere'"
+              >
+                <InlineText :text="field.computed || hasRecordValue(row[field.id]) ? displayTableCell(row, field) : field === title ? '—' : ''" />
+              </span>
+              <PlannedMark v-if="isPlannedDate(row, field.id)" />
+            </button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 
   <div v-else class="divide-y divide-default">
-    <UButton
-      v-for="{ row, title, titlePlanned, number, facts, computedFacts, parts } in cards" :key="row.id"
-      v-chat-row="row"
-      data-testid="record" aria-label="Изменить запись"
-      :aria-description="[titlePlanned ? `${title} · План` : title, parts, number, ...facts.map(fact => fact.planned ? `${fact.value} · План` : fact.value), ...computedFacts.map(fact => `${fact.name}: ${fact.value}`)].filter(Boolean).join(', ')"
-      color="neutral" variant="ghost"
-      class="flex min-h-11 w-full flex-col items-stretch justify-center gap-1 rounded-none px-2 py-2 text-start font-normal text-default whitespace-nowrap"
-      @click="emit('open', $event, row)"
-    >
-      <span v-if="event" class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span class="min-w-0 font-medium wrap-anywhere whitespace-normal">
-          <InlineText :text="title" />
-          <PlannedMark v-if="titlePlanned" class="ms-1" />
+    <template v-for="{ group, items } in cards" :key="group?.key ?? 'all'">
+      <TableGroupHeader v-if="group" v-bind="groupHeader(group)" @toggle="toggleGroup(group.key)" />
+      <UButton
+        v-for="{ row, title: heading, titlePlanned, number, facts, computedFacts, parts, color, description } in items" :key="row.id"
+        v-chat-row="row"
+        data-testid="record" aria-label="Изменить запись"
+        :aria-description="[titlePlanned ? `${heading} · План` : heading, parts, ...description, ...computedFacts.map(fact => `${fact.name}: ${fact.value}`)].filter(Boolean).join(', ')"
+        color="neutral" variant="ghost"
+        class="flex min-h-11 w-full flex-col items-stretch justify-center gap-1 rounded-none px-2 py-2 text-start font-normal text-default whitespace-nowrap"
+        @click="emit('open', $event, row)"
+      >
+        <template v-if="configured">
+          <span class="flex min-w-0 items-center gap-2 font-semibold whitespace-normal">
+            <OptionDot :color="color" />
+            <InlineText :text="heading" class="line-clamp-2 min-w-0 wrap-anywhere" />
+            <PlannedMark v-if="titlePlanned" />
+            <FormattedValue v-if="number" v-chat-number="{ snapshot: row, value: number }" :value="number" class="ms-auto text-end tabular-nums" />
+          </span>
+          <span v-if="facts.length" class="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
+            <span v-for="fact in facts" :key="fact.id" class="flex min-w-0 items-center gap-1">
+              <OptionDot :color="fact.color" />
+              <span v-chat-number="recordNumber(row, fact, fact.value)" class="truncate">{{ fact.value }}</span>
+              <PlannedMark v-if="fact.planned" />
+            </span>
+          </span>
+        </template>
+        <span v-else-if="event" class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span class="min-w-0 font-medium wrap-anywhere whitespace-normal">
+            <OptionDot :color="color" />
+            <InlineText :text="heading" />
+            <PlannedMark v-if="titlePlanned" class="ms-1" />
+          </span>
+          <span v-if="facts.length" class="ms-auto flex min-w-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-1 text-end text-muted tabular-nums">
+            <FormattedValue v-for="fact in facts" :key="fact.id" v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value">
+              <PlannedMark v-if="fact.planned" class="ms-1" />
+            </FormattedValue>
+          </span>
         </span>
-        <span v-if="facts.length" class="ms-auto flex min-w-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-1 text-end text-muted tabular-nums">
-          <FormattedValue v-for="fact in facts" :key="fact.id" v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value">
-            <PlannedMark v-if="fact.planned" class="ms-1" />
-          </FormattedValue>
+        <span v-else class="flex min-w-0 items-center gap-3">
+          <span class="flex min-w-0 flex-1 items-center gap-1 font-medium">
+            <OptionDot :color="color" />
+            <InlineText :text="heading" class="truncate" />
+            <PlannedMark v-if="titlePlanned" />
+          </span>
+          <span v-if="number" v-chat-number="{ snapshot: row, value: number }" class="flex max-w-[80%] shrink-0 text-end tabular-nums">
+            <FormattedValue :value="number" />
+          </span>
+          <span v-else-if="facts.length" class="flex max-w-[65%] shrink-0 items-center gap-3 text-end tabular-nums">
+            <span v-for="fact in facts" :key="fact.id" class="flex min-w-0 items-center gap-1">
+              <OptionDot :color="fact.color" />
+              <span v-chat-number="recordNumber(row, fact, fact.value)" class="truncate">{{ fact.value }}</span>
+              <PlannedMark v-if="fact.planned" />
+            </span>
+          </span>
         </span>
-      </span>
-      <span v-else class="flex min-w-0 items-center gap-3">
-        <span class="flex min-w-0 flex-1 items-center gap-1 font-medium">
-          <InlineText :text="title" class="truncate" />
-          <PlannedMark v-if="titlePlanned" />
-        </span>
-        <span v-if="number" v-chat-number="{ snapshot: row, value: number }" class="flex max-w-[80%] shrink-0 text-end tabular-nums">
-          <FormattedValue :value="number" />
-        </span>
-        <span v-else-if="facts.length" class="flex max-w-[65%] shrink-0 items-center gap-3 text-end tabular-nums">
-          <span v-for="fact in facts" :key="fact.id" class="flex min-w-0 items-center gap-1">
-            <span v-chat-number="recordNumber(row, fact, fact.value)" class="truncate">{{ fact.value }}</span>
+        <span v-if="parts" class="line-clamp-2 text-muted wrap-anywhere whitespace-normal">{{ parts }}</span>
+        <span v-if="!configured && number && facts.length" class="flex flex-wrap justify-end gap-x-3 text-end text-muted">
+          <span v-for="fact in facts" :key="fact.id" class="inline-flex min-w-0 items-center gap-1">
+            <OptionDot :color="fact.color" />
+            <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" />
             <PlannedMark v-if="fact.planned" />
           </span>
         </span>
-      </span>
-      <span v-if="parts" class="line-clamp-2 text-muted wrap-anywhere whitespace-normal">{{ parts }}</span>
-      <span v-if="number && facts.length" class="flex flex-wrap justify-end gap-x-3 text-end text-muted">
-        <span v-for="fact in facts" :key="fact.id" class="inline-flex min-w-0 items-center gap-1">
-          <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" />
-          <PlannedMark v-if="fact.planned" />
+        <span v-if="computedFacts.length" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)] gap-x-3 gap-y-1 wrap-anywhere whitespace-normal">
+          <template v-for="fact in computedFacts" :key="fact.id">
+            <InlineText :text="fact.name" class="text-muted" />
+            <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" class="text-end tabular-nums" />
+          </template>
         </span>
-      </span>
-      <span v-if="computedFacts.length" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)] gap-x-3 gap-y-1 wrap-anywhere whitespace-normal">
-        <template v-for="fact in computedFacts" :key="fact.id">
-          <InlineText :text="fact.name" class="text-muted" />
-          <FormattedValue v-chat-number="recordNumber(row, fact, fact.value)" :value="fact.value" class="text-end tabular-nums" />
-        </template>
-      </span>
-    </UButton>
+      </UButton>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.records-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--ui-text);
+}
+.records-table :is(th, td) {
+  padding: 0;
+  border-bottom: 1px solid var(--ui-border);
+  text-align: start;
+}
+.records-table td {
+  max-width: 18rem;
+}
+.records-table th {
+  color: var(--ui-text-highlighted);
+}
+.records-table.configured {
+  table-layout: fixed;
+}
+.records-table.configured .pinned {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--ui-bg);
+}
+.records-table [data-record-id]:hover td {
+  background-color: var(--ui-bg-muted);
+}
+</style>

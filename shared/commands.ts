@@ -1,17 +1,21 @@
 import { z } from 'zod'
 import { aggregateSchema, decimalSchema, fieldTypeSchema, moneySchema, valueSchema } from './fields'
 import { formulaSchema, type FormulaNode } from './formula'
-import { queryFilter, sinceLastSchema } from './query'
+import { queryFilter, sinceLastSchema, tableConditionsSchema } from './query'
 import { eventSchema, timelineSchema } from './events'
 import { ruleTextSchema, ruleTitleSchema } from './rules'
 import { goalDirection, goalQuery, goalTarget } from './goals'
 import { goalPeriodSchema } from './goal-period'
+import { boardColors } from './boards'
+import { tableColumnSchema } from './table-columns'
 
 const name = z.string().trim().min(1).max(200)
 const ref = z.string().regex(/^[\p{L}][\p{L}\p{N}_-]{0,62}$/u)
 const id = z.union([z.uuid(), z.string().startsWith('$').refine(v => ref.safeParse(v.slice(1)).success)])
 const values = z.record(id, valueSchema)
-const expectedVersion = z.int().positive().optional()
+const version = z.int().positive()
+const expectedVersion = version.optional()
+const color = z.enum(boardColors)
 const create = { ref: ref.optional(), name }
 const pair = { relationId: id, sourceId: id, targetId: id }
 
@@ -51,12 +55,23 @@ export const commandSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('setSectionHome'), sectionId: id, hidden: z.boolean(), expectedVersion }),
   z.strictObject({ op: z.literal('moveSection'), sectionId: id, beforeId: id.nullable(), expectedVersion }),
   z.strictObject({ op: z.literal('createCollection'), sectionId: id, ...create }),
-  z.strictObject({ op: z.literal('renameCollection'), collectionId: id, name }),
+  z.strictObject({ op: z.literal('renameCollection'), collectionId: id, name, expectedVersion }),
   z.strictObject({ op: z.literal('setTitleField'), collectionId: id, fieldId: id.nullable() }),
+  z.strictObject({
+    op: z.literal('setColumns'), collectionId: id,
+    columns: z.array(tableColumnSchema.extend({ fieldId: id })).min(1), expectedVersion: version,
+  }),
+  z.strictObject({
+    op: z.literal('saveTableFilter'), collectionId: id, filterId: z.uuid().toLowerCase().optional(),
+    name, filter: tableConditionsSchema, groupBy: z.uuid().toLowerCase().nullable(), expectedVersion,
+  }).refine(c => c.filterId ? c.expectedVersion !== undefined : c.expectedVersion === undefined, {
+    path: ['expectedVersion'], message: 'Укажите версию при изменении сохранённого отбора.',
+  }),
+  z.strictObject({ op: z.literal('archiveTableFilter'), filterId: z.uuid().toLowerCase(), expectedVersion: version }),
   z.strictObject({ op: z.literal('setExclusionField'), collectionId: id, fieldId: id.nullable() }),
   z.strictObject({ op: z.literal('setEvent'), collectionId: id, event: eventSchema(id).nullable() }),
   z.strictObject({ op: z.literal('setRollupScope'), fieldId: id, timeline: timelineSchema, movements: z.boolean().optional() }),
-  z.strictObject({ op: z.literal('archiveCollection'), collectionId: id }),
+  z.strictObject({ op: z.literal('archiveCollection'), collectionId: id, expectedVersion }),
   z.strictObject({
     op: z.literal('addField'), collectionId: id, ...create, type: fieldTypeSchema,
     required: z.boolean().optional(),
@@ -70,16 +85,17 @@ export const commandSchema = z.discriminatedUnion('op', [
     ref: ref.optional(), expectedVersion, formula: formulaSchema(id), seedMarkers: z.literal(true).optional(),
   }).refine(c => c.fieldId ? !c.collectionId && !c.name : c.collectionId && c.name && !c.seedMarkers && !c.expectedVersion,
     'Для замены задайте fieldId. Для создания нужны collectionId и name.'),
-  z.strictObject({ op: z.literal('renameField'), fieldId: id, name }),
+  z.strictObject({ op: z.literal('renameField'), fieldId: id, name, expectedVersion }),
   z.strictObject({ op: z.literal('setFieldRequired'), fieldId: id, required: z.boolean(), expectedVersion }),
   z.strictObject({ op: z.literal('setInside'), fieldId: id, expectedVersion, inside: insideSchema(id).nullable() })
     .refine(c => c.expectedVersion !== undefined || c.fieldId.startsWith('$'), {
       path: ['expectedVersion'], message: 'Укажите версию существующего столбца.',
     }),
-  z.strictObject({ op: z.literal('archiveField'), fieldId: id }),
-  z.strictObject({ op: z.literal('addOption'), fieldId: id, ...create }),
-  z.strictObject({ op: z.literal('renameOption'), optionId: id, name }),
-  z.strictObject({ op: z.literal('archiveOption'), optionId: id }),
+  z.strictObject({ op: z.literal('archiveField'), fieldId: id, expectedVersion }),
+  z.strictObject({ op: z.literal('addOption'), fieldId: id, ...create, color: color.optional() }),
+  z.strictObject({ op: z.literal('renameOption'), optionId: id, name, expectedVersion }),
+  z.strictObject({ op: z.literal('archiveOption'), optionId: id, expectedVersion }),
+  z.strictObject({ op: z.literal('setOptionColor'), optionId: id, color, expectedVersion: version }),
   z.strictObject({ op: z.literal('createRelation'), sourceCollectionId: id, targetCollectionId: id, ...create }),
   z.strictObject({ op: z.literal('renameRelation'), relationId: id, name }),
   z.strictObject({ op: z.literal('archiveRelation'), relationId: id }),

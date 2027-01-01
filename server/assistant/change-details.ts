@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { boardColorNames } from '../../shared/boards'
 import type { ChangeDetail } from '../../shared/chat'
 import type { RollupField } from '../../shared/commands'
 import type { EventSpec } from '../../shared/events'
@@ -13,7 +14,7 @@ import { changeAction } from './change-summary'
 type Action = ReturnType<typeof changeAction>
 
 const object = {
-  section: 'раздел', collection: 'таблицу', field: 'столбец', option: 'вариант',
+  section: 'раздел', collection: 'таблицу', table_filter: 'отбор', field: 'столбец', option: 'вариант',
   relation: 'тип связи', edge: 'связь', chart: 'график', rule: 'запись в памяти', record: 'запись',
   widget: 'виджет', template: 'шаблон', entry: 'запись в ежедневнике', goal: 'цель', tag: 'тег',
 }
@@ -138,6 +139,15 @@ function describeStructure(after: Extract<Snapshot, { name: string }>, before: S
     return details
   }
   if (action === 'edit' && before && 'name' in before) {
+    if ('columns' in after && !isDeepStrictEqual('columns' in before ? before.columns : null, after.columns)) {
+      return [{ label: `Настроил столбцы таблицы «${after.name}»` }]
+    }
+    if (kind === 'option' && 'color' in after && after.color && 'color' in before && before.color !== after.color) {
+      return [{ label: `Цвет варианта «${after.name}»`, value: transition(before.color ? boardColorNames[before.color] : '—', boardColorNames[after.color]) }]
+    }
+    if (kind === 'table_filter' && before.name === after.name) {
+      return [{ label: `Обновил отбор «${after.name}»` }]
+    }
     if ('formulaChange' in after && after.formulaChange) {
       const { name, rows } = after.formulaChange
       const title = `Изменил расчёт «${name}»`

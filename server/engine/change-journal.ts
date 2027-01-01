@@ -4,7 +4,7 @@ import { catalogState, changeGroups, journal, type Change } from '../db/schema'
 import type { AgentScope } from './agent-access'
 import { operationResult, type Operation, type OperationChanges } from './change-operation'
 import { EngineError } from './errors'
-import { scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
+import { isOptionColorChange, isTableLayoutChange, scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
 
 type ChangeRequest = { clientId: string, source: string, messageId?: string, agent?: AgentScope['key'] }
 
@@ -46,8 +46,19 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
       setupRules = setupRuleOwners(original)
     }
   }
+  if ('commands' in operation) {
+    const resolve = (id: string) => id.startsWith('$') ? refs[id.slice(1)] ?? scopeViolation() : id.toLowerCase()
+    for (const command of operation.commands) {
+      if (command.op === 'setColumns') {
+        await access.collection(resolve(command.collectionId))
+        for (const { fieldId } of command.columns) await access.field(resolve(fieldId), 'columns[].fieldId')
+      }
+      if (command.op === 'setOptionColor') await access.entity('option', resolve(command.optionId))
+    }
+  }
   for (const entry of entries) {
-    if (entry.kind === 'entry' || entry.kind === 'tag' || entry.kind === 'goal') await access.changeOwner(entry)
+    if (entry.kind === 'entry' || entry.kind === 'tag' || entry.kind === 'goal' || entry.kind === 'table_filter'
+      || isTableLayoutChange(entry) || isOptionColorChange(entry)) await access.changeOwner(entry)
     else if (entry.kind === 'rule') {
       if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
     }
@@ -60,8 +71,10 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
   }
 }
 
-export async function recordOperation(tx: Tx, { refs, batches }: OperationChanges, { clientId, source, messageId, agent, currentVersion }: ChangeRequest & {
-  currentVersion: number,
+export async function recordOperation(tx: Tx, { refs, batches }: OperationChanges, {
+  clientId, source, messageId, agent, currentVersion, rememberEmpty,
+}: ChangeRequest & {
+  currentVersion: number, rememberEmpty: boolean,
 }) {
   const affectsSchema = batches.some(b => b.changes.some(c => !['record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'tag', 'goal'].includes(c.kind)))
   const schemaVersion = affectsSchema ? currentVersion + 1 : currentVersion
@@ -81,9 +94,9 @@ export async function recordOperation(tx: Tx, { refs, batches }: OperationChange
   }
   // Квитанция без строк журнала не показывается как правка. Иначе повтор
   // пустого плана после чужих изменений мог бы изменить данные.
-  if (agent && !groupId) {
+  if ((agent || rememberEmpty) && !groupId) {
     await tx.insert(changeGroups).values({
-      clientId, source, agentKeyId: agent.id, agentName: agent.name, schemaVersion, refs,
+      clientId, source, agentKeyId: agent?.id, agentName: agent?.name, schemaVersion, refs,
     })
   }
   return { groupId, schemaVersion }

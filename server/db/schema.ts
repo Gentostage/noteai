@@ -16,13 +16,15 @@ import type { RuleItem, RuleSuggestion } from '../../shared/rules'
 import { entryAreas, maxEntryRelations, type EntryBinding } from '../../shared/planner'
 import { boardColors, maxCardTags } from '../../shared/boards'
 import type { Reminder } from '../../shared/reminders'
+import type { TableColumn } from '../../shared/table-columns'
+import type { TableCondition } from '../../shared/query'
 import type { ModelPricing } from '../assistant/pricing'
 
 export const app = pgSchema('app')
 export const data = pgSchema('data')
 export const fieldType = app.enum('field_type', fieldTypeNames)
 export const aggregate = app.enum('aggregate', aggregateNames)
-export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal', 'tag'])
+export const kind = app.enum('change_kind', ['section', 'collection', 'field', 'option', 'relation', 'record', 'edge', 'chart', 'rule', 'widget', 'template', 'entry', 'goal', 'tag', 'table_filter'])
 
 export const catalogState = app.table('catalog_state', {
   id: integer().primaryKey().default(1),
@@ -203,6 +205,7 @@ export const collections = app.table('collections', {
   titleFieldId: uuid('title_field_id').references((): AnyPgColumn => fields.id),
   excludeFromTotalsFieldId: uuid('exclude_from_totals_field_id').references((): AnyPgColumn => fields.id),
   event: jsonb().$type<EventSpec>(),
+  columns: jsonb().$type<TableColumn[]>(),
 }, t => [uniqueIndex('active_collection_name').on(t.sectionId, sql`lower(${t.name})`).where(sql`not ${t.archived}`)])
 
 export const fields = app.table('fields', {
@@ -223,7 +226,18 @@ export const fields = app.table('fields', {
 export const options = app.table('options', {
   ...namedObject(),
   fieldId: uuid('field_id').notNull().references(() => fields.id),
-}, t => [uniqueIndex('active_option_name').on(t.fieldId, sql`lower(${t.name})`).where(sql`not ${t.archived}`)])
+  color: text({ enum: boardColors }).notNull(),
+}, t => [
+  uniqueIndex('active_option_name').on(t.fieldId, sql`lower(${t.name})`).where(sql`not ${t.archived}`),
+  check('option_color', sql`${t.color} in (${palette})`),
+])
+
+export const tableFilters = app.table('table_filters', {
+  ...namedObject(),
+  collectionId: uuid('collection_id').notNull().references(() => collections.id),
+  filter: jsonb().$type<TableCondition[]>().notNull(),
+  groupBy: uuid('group_by').references(() => fields.id),
+}, t => [uniqueIndex('active_table_filter_name').on(t.collectionId, sql`lower(${t.name})`).where(sql`not ${t.archived}`)])
 
 export const relations = app.table('relations', {
   ...namedObject(),
@@ -479,9 +493,10 @@ export type FormulaChange = {
 }
 export type Relation = typeof relations.$inferSelect
 export type InferredEventRoles = Pick<EventSpec, 'dateFieldId' | 'valueFieldId' | 'labelFieldId'>
-type CollectionSnapshot = typeof collections.$inferSelect & { inferredRoles?: InferredEventRoles }
+type CollectionSnapshot = Omit<typeof collections.$inferSelect, 'columns'> & { columns?: TableColumn[] | null, inferredRoles?: InferredEventRoles }
+type OptionSnapshot = Omit<typeof options.$inferSelect, 'color'> & { color?: (typeof boardColors)[number] }
 export type CatalogObject = typeof sections.$inferSelect | CollectionSnapshot
-  | (Field & { formulaChange?: FormulaChange }) | typeof options.$inferSelect | Relation
+  | (Field & { formulaChange?: FormulaChange }) | OptionSnapshot | Relation
 type Allocation = { sourceId: string, allocated: FieldValue, remaining: FieldValue }
 export type RecordSnapshot = {
   allocation?: Allocation
@@ -509,8 +524,9 @@ type LaterEntryFields = 'pinned' | 'editedAt' | 'related' | 'tags' | 'dueDate' |
 export type PlannerEntry = Omit<typeof entries.$inferSelect, LaterEntryFields>
   & Partial<Pick<typeof entries.$inferSelect, LaterEntryFields>> & { links?: EntryBinding[] }
 export type Tag = typeof tags.$inferSelect
+export type SavedTableFilter = typeof tableFilters.$inferSelect
 export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }
-export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot | Tag)
+export type Snapshot = (CatalogObject | RecordSnapshot | EdgeSnapshot | ChartMeta | Widget | WidgetTemplate | RuleSnapshot | PlannerEntry | GoalSnapshot | Tag | SavedTableFilter)
   & { goalResults?: GoalView[] }
 
 export const journal = app.table('journal', {

@@ -163,7 +163,8 @@ export async function resolveWidgetData(
   }))
   const parsed = !!calendar.page
   // Каталог живёт в пределах одного снимка данных. Часы обновления общие для всей страницы.
-  calendar = { ...calendar }
+  const eventDates = new Map<string, string | undefined>()
+  calendar = { ...calendar, eventDates }
   await preloadWidgetPage(tx, items, calendar)
   const formulas: FormulaSlot[] = []
   const numbers = new Map<WidgetView, NumberPlan>()
@@ -178,7 +179,6 @@ export async function resolveWidgetData(
   }
   const records = new Map<string, RecordSlot[]>()
   const queries = new Map<string, { query: Query, access: ChatAccess, slots: QuerySlot[] }>()
-  const eventDates = new Map<string, string | undefined>()
   function ownerChartSlot(view: WidgetView) {
     // Только пользователь может просматривать и восстанавливать уже сохранённые
     // графики с внешним источником. Новые привязки проверяем в границах раздела.
@@ -277,7 +277,9 @@ export async function resolveWidgetData(
       }
       const target = formula ?? view
       target.data[name] = result
-      const current = !query.timeline && (query.groupBy.length || query.aggregates.length) && calendar.clocks.has(query.collectionId)
+      // Часы у таблицы могут быть от другого графика с явной датой sinceLast.
+      const date = calendar.page?.tables.get(query.collectionId)?.meta.event?.dateFieldId ?? eventDates.get(query.collectionId)
+      const current = !query.timeline && (query.groupBy.length || query.aggregates.length) && date
       target.sources[name] = querySource(current ? { ...query, timeline: 'current' } : query)
     }
   }

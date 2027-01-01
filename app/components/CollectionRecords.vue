@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { formatCell } from '#shared/format'
+import { tableDesktopMedia } from '~/utils/collectionColumns'
+import { formattedTotals, recordCount } from '~/utils/tableTotals'
 import type { Catalog, CollectionMeta, FieldMeta, RecordRow } from '#shared/model'
 import type { TableSource } from '~/utils/widget-render'
 import CollectionRecordDialog, { type RecordDialogState } from './CollectionRecordDialog.vue'
@@ -11,6 +12,7 @@ const props = defineProps<{
   catalog: Catalog
   fields: FieldMeta[]
   revision: number
+  refreshCatalog: () => Promise<void>
   timeZone: string
   currency: string
   widgetSource?: TableSource
@@ -21,13 +23,15 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [], clearSource: [], recordClosed: [] }>()
 const { vChatNumber } = useChatHighlights()
 const recordDialog = useTemplateRef('recordDialog')
+const list = useTemplateRef('list')
 const filterId = useId()
 const filterOpen = ref(false)
-const searchInput = useTemplateRef('searchInput')
+const filters = useTemplateRef('filters')
+const invalid = ref(false)
 const recordsRoot = useTemplateRef('recordsRoot')
 const tableWidth = ref(Infinity)
 const measureCell = shallowRef<(value: string) => number>()
-const desktopQuery = import.meta.client ? window.matchMedia('(min-width: 768px)') : undefined
+const desktopQuery = import.meta.client ? window.matchMedia(tableDesktopMedia) : undefined
 const desktop = ref(desktopQuery?.matches ?? false)
 const tableLayout = computed(() => desktop.value ? { width: tableWidth.value, measure: measureCell.value } : undefined)
 const dialog = shallowRef<RecordDialogState>()
@@ -44,25 +48,28 @@ watch(() => props.collection.id, () => {
 const page = useCollectionRows(props)
 const {
   rows, totals, hasLoaded, hasMore, loading, loadError, loadRows, loadRecord, refresh,
-  search, from, to, filterActive, filterError, storedFields, eventDateFieldId, sort, changeSort,
+  search, conditions, groupBy, groups, filterActive, filterError, storedFields, partFields, sort, changeSort,
 } = page
-const preview = useRecordPreview(props, page)
-const { computedFields, recordTitle } = preview
+const preview = useRecordPreview(props, page, tableLayout)
+const { recordTitle } = preview
+const save = useTablePlan(props.refreshCatalog)
+const allFields = computed(() => [...props.fields, ...partFields.value])
+const columns = useTableColumns(props, allFields, preview.automatic, save)
+const formatTotals = computed(() => formattedTotals(props.catalog.fields, props.widgetSource?.tableFilter?.metric))
+const totalSums = computed(() => formatTotals.value(totals.value))
 
-const recordForms = new Intl.PluralRules('ru-RU')
-const totalLabel = computed(() => {
-  const count = totals.value?.count ?? 0
-  const form = recordForms.select(count)
-  return `${formatCell(count, { type: 'integer' })} ${form === 'one' ? 'запись' : form === 'few' ? 'записи' : 'записей'}`
+watch(() => props.widgetSource, (source) => {
+  if (source) filters.value?.clearSavedSource()
 })
-const totalSums = computed(() => {
-  const names = new Map(props.fields.map(field => [field.id, field.name]))
-  return (totals.value?.sums ?? []).map(({ amount, fieldId, currency, unit }) => ({
-    key: JSON.stringify([fieldId, currency, unit]),
-    name: names.get(fieldId),
-    value: currency ? formatCell({ amount, currency }, { type: 'money' }) : formatCell(amount, { type: 'decimal', unit }),
-  }))
-})
+
+function changeGroup(id?: string) { groupBy.value = id }
+
+function openColumns(anchor?: HTMLElement) { columns.open(undefined, anchor) }
+
+function clearSource() {
+  if (props.widgetSource) emit('clearSource')
+}
+
 const emptyExample = computed(() => {
   const name = props.collection.name
   const text = storedFields.value.find(field => field.type === 'text')
@@ -71,7 +78,11 @@ const emptyExample = computed(() => {
   return `«Добавь запись в „${name}“»`
 })
 
-function openAdd(event: Event) { openDialog(event) }
+function finishEdit() { return list.value?.finishEdit() ?? true }
+
+async function openAdd(event: Event) {
+  if (await finishEdit()) openDialog(event)
+}
 
 function closeFilter() {
   filterOpen.value = false
@@ -82,21 +93,16 @@ function toggleFilter(event: Event) {
   if (filterOpen.value) return closeFilter()
   filterOpen.value = true
   if (event.currentTarget instanceof HTMLElement) filterOpener = event.currentTarget
-  void nextTick(() => searchInput.value?.inputRef?.focus())
+  filters.value?.focusSearch()
 }
 
-function clearFilter() {
-  search.value = ''
-  from.value = ''
-  to.value = ''
-  searchInput.value?.inputRef?.focus()
-}
-
-defineExpose({ sort, changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
+defineExpose({ finishEdit, groupBy, changeGroup, openColumns, sort, changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
 
 function dialogState(opener: HTMLElement | null, row?: RecordRow): RecordDialogState {
   return {
-    row, catalog: props.catalog, fields: storedFields.value, calculations: computedFields.value, collectionId: props.collection.id,
+    row, catalog: props.catalog, collectionId: props.collection.id,
+    fields: columns.ordered.value.filter(field => field.collectionId === props.collection.id && !field.computed),
+    calculations: columns.ordered.value.filter(field => field.computed),
     title: row ? recordTitle(row) : 'Запись', opener,
   }
 }
@@ -183,43 +189,12 @@ watch(dialog, (open) => {
 
 <template>
   <section ref="recordsRoot" class="min-w-0 space-y-3 text-sm" data-testid="records" aria-label="Записи">
-    <div v-if="widgetSource?.query" data-testid="widget-filters" class="flex min-w-0 flex-wrap items-center justify-between gap-x-3">
-      <p class="min-w-0 text-sm wrap-anywhere text-muted">Фильтры виджета «{{ widgetSource.title }}»</p>
-      <UButton
-        label="Сбросить фильтры" icon="i-lucide-x" color="neutral" variant="ghost"
-        @click="emit('clearSource')"
-      />
-    </div>
-
-    <div v-if="filterOpen" :id="filterId" @keydown.esc.stop.prevent="closeFilter">
-      <div class="flex flex-wrap gap-2">
-        <UInput
-          ref="searchInput" v-model="search" type="search" icon="i-lucide-search" placeholder="Поиск по тексту и связям"
-          aria-label="Поиск по тексту и связям" class="min-w-0 grow basis-44"
-          :ui="{ base: ['min-h-11 w-full [&::-webkit-search-cancel-button]:hidden', filterActive && 'pe-11'], trailing: 'end-0 pe-0' }"
-        >
-          <template v-if="filterActive" #trailing>
-            <UButton
-              type="button" icon="i-lucide-x" aria-label="Сбросить отбор" title="Сбросить отбор"
-              color="neutral" variant="ghost" class="size-11 justify-center" @click="clearFilter"
-            />
-          </template>
-        </UInput>
-        <div
-          v-if="eventDateFieldId" role="group" aria-label="Период"
-          class="flex min-w-0 grow basis-80 gap-2"
-        >
-          <TableFilterDate
-            v-model="from" label="Дата начала периода" prefix="С" :time-zone="timeZone"
-            :aria-invalid="!!filterError" :aria-describedby="filterError ? `${filterId}-error` : undefined"
-          />
-          <TableFilterDate
-            v-model="to" label="Дата конца периода" prefix="По" :time-zone="timeZone"
-            :aria-invalid="!!filterError" :aria-describedby="filterError ? `${filterId}-error` : undefined"
-          />
-        </div>
-      </div>
-    </div>
+    <TableFilters
+      :id="filterId" ref="filters" v-model:open="filterOpen" v-model:search="search"
+      v-model:conditions="conditions" v-model:group-by="groupBy" :fields="storedFields" :collection="collection"
+      :catalog="catalog" :currency="currency" :time-zone="timeZone" :source-title="widgetSource?.query ? widgetSource.title : undefined"
+      :revision="revision" :save="save" @invalid-change="invalid = $event" @close="closeFilter" @clear-source="clearSource"
+    />
     <p v-if="filterError" :id="`${filterId}-error`" class="text-sm text-error" role="alert">{{ filterError }}</p>
 
     <UAlert
@@ -242,14 +217,15 @@ watch(dialog, (open) => {
       <USkeleton class="h-12 w-full rounded-[14px]" />
     </div>
 
-    <p v-else-if="hasLoaded && !rows.length" class="py-4 text-sm text-muted">
+    <p v-else-if="hasLoaded && !rows.length && !groups.length" class="py-4 text-sm text-muted">
       {{ filterActive ? 'По этому отбору записей нет.' : widgetSource?.query ? 'По фильтрам виджета записей нет.' : emptyExample }}
     </p>
 
     <CollectionRecordList
-      v-else-if="rows.length"
-      :collection="collection" :page="page" :preview="preview" :table-layout="tableLayout"
-      @open="openDialog" @sort="changeSort"
+      v-else-if="rows.length || groups.length" ref="list"
+      :collection="collection" :page="page" :preview="preview" :desktop="desktop" :columns="columns" :format-totals="formatTotals"
+      :catalog="catalog" :currency="currency" :time-zone="timeZone" :refresh-catalog="refreshCatalog"
+      @open="openDialog" @changed="changed" @filter="filters?.openCondition($event)"
     />
 
     <div v-if="hasMore && rows.length" class="flex justify-center pt-1">
@@ -261,10 +237,10 @@ watch(dialog, (open) => {
     </div>
 
     <div
-      v-if="filterActive && totals" role="status" data-testid="table-filter-totals"
+      v-if="filterActive && totals && !invalid && !filterError" role="status" data-testid="table-filter-totals"
       class="flex min-w-0 items-baseline gap-3 border-t border-default pt-2 whitespace-nowrap"
     >
-      <span v-chat-number="{ snapshot: totals, value: totals.count }" class="shrink-0 text-muted">{{ totalLabel }}</span>
+      <span v-chat-number="{ snapshot: totals, value: totals.count }" class="shrink-0 text-muted">{{ recordCount(totals.count) }}</span>
       <div
         v-if="totalSums.length" tabindex="0" role="group" aria-label="Суммы по полям"
         class="ms-auto flex min-w-0 gap-4 overflow-x-auto overscroll-x-contain tabular-nums"
@@ -275,6 +251,7 @@ watch(dialog, (open) => {
       </div>
     </div>
 
+    <TableColumns :columns="columns" :desktop="desktop" />
     <CollectionRecordDialog
       ref="recordDialog" v-model="dialog" :collection-id="collection.id" :add-button="addButton" :time-zone="timeZone" :currency="currency"
       :load-record="loadRecord" @changed="changed" @conflict="refresh"

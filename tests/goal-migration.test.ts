@@ -6,9 +6,10 @@ import { PgDialect, type PgSession } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { expect, it } from 'vitest'
 import { db } from '../server/db'
-import { changeGroups, collections, fields, goals, goalTargets, journal, sections } from '../server/db/schema'
+import { changeGroups, fields, goals, goalTargets, journal, sections } from '../server/db/schema'
 import { createTable } from '../server/engine/ddl'
 import { column, table } from '../server/engine/names'
+import { collectionsBefore0032 } from './legacy-collections'
 import { addInputBefore0025, fieldsBefore0025 } from './legacy-fields'
 import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
@@ -59,7 +60,7 @@ it('сохраняет запись и журнал 0015, после обнов�
     const value = '12.125'
     await database.transaction(async (tx) => {
       await tx.insert(sections).values({ id: sectionId, name: 'Пробный раздел' })
-      await tx.insert(collections).values({ id: collectionId, sectionId, name: 'Замеры' })
+      await tx.insert(collectionsBefore0032).values({ id: collectionId, sectionId, name: 'Замеры' })
       await createTable(tx, collectionId)
       await addInputBefore0025(tx, { id: fieldId, collectionId, name: 'Величина', type: 'decimal', aggregates: ['sum'] })
       await tx.execute(sql`insert into ${table(collectionId)} (id, version, ${column(fieldId)}) values (${recordId}, 2, ${value})`)
@@ -75,7 +76,7 @@ it('сохраняет запись и журнал 0015, после обнов�
 
     const readPreviousData = async () => ({
       sections: await database.select().from(sections).where(eq(sections.id, sectionId)),
-      collections: await database.select().from(collections).where(eq(collections.id, collectionId)),
+      collections: await database.select().from(collectionsBefore0032).where(eq(collectionsBefore0032.id, collectionId)),
       fields: await database.select(fieldsBefore0025).from(fields).where(eq(fields.id, fieldId)),
       records: (await database.execute(sql`
         select id, version, deleted, created_at, updated_at, ${column(fieldId)}::text as value from ${table(collectionId)}

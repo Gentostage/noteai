@@ -1,22 +1,111 @@
 import { sql, type SQL } from 'drizzle-orm'
-import type { TableFilter } from '../../../shared/query'
-import { hiddenPreviewFields } from '../../../shared/record-labels'
-import { column, currencyColumn } from '../names'
+import type { FieldMeta } from '../../../shared/model'
+import type { TableCondition, TableFilter } from '../../../shared/query'
+import { EngineError } from '../errors'
+import { fieldTypes } from '../field-types'
+import { column } from '../names'
 import type { EventTable } from '../obligation-query'
-import { containsText } from './filters'
+import { isNumeric } from './aggregates'
+import type { QueryCalendar } from './events'
+import { compileFilter, containsText } from './filters'
 import { referenceLabel } from './labels'
-import { baseAlias, type QuerySource } from './source'
+import { baseAlias, type QuerySource, type SourceField } from './source'
+
+export { prepareTableTotals } from './table-totals'
+
+type TableField = Pick<FieldMeta, 'id' | 'type' | 'computed'>
+
+function isDate({ type }: TableField) {
+  return type === 'date' || type === 'datetime'
+}
+
+function isReference({ type }: TableField) {
+  return type === 'link' || type === 'choice'
+}
+
+function equalityValue(field: TableField, value: Extract<TableCondition, { op: 'eq' }>['value']) {
+  if (field.type === 'decimal') return typeof value === 'number' ? String(value) : value
+  if (field.type === 'integer' && typeof value === 'string' && /^-?\d+$/.test(value)) return Number(value)
+  return value
+}
+
+function supportsCondition(condition: TableCondition, field: TableField) {
+  switch (condition.op) {
+    case 'isNull': return true
+    case 'in': return isReference(field)
+    case 'eq': {
+      if (field.type === 'money') return false
+      const value = equalityValue(field, condition.value)
+      if (isDate(field) && typeof value === 'string' && value.startsWith('0000-')) return false
+      return fieldTypes[field.type].schema.safeParse(value).success
+    }
+    case 'contains': return field.type === 'text'
+    case 'range': return isNumeric(field.type) && (field.type === 'money') === !!condition.currency
+    case 'dates':
+    case 'inDateRange': return isDate(field)
+  }
+}
+
+export function validateTableCondition(condition: TableCondition, field: TableField) {
+  if (field.computed || !supportsCondition(condition, field)) {
+    throw new EngineError('VALIDATION', 'Условие не подходит для выбранного столбца.', { fieldId: field.id, op: condition.op })
+  }
+}
+
+export function validateTableGroup(field: TableField) {
+  if (field.computed || !(isReference(field) || isDate(field) || field.type === 'boolean')) {
+    throw new EngineError('VALIDATION', 'Для групп нужен столбец со списком, связью, датой или значением «Да» и «Нет».',
+      { fieldId: field.id })
+  }
+}
+
+function dateBounds(value: SQL, datetime: boolean, { from, to }: Pick<TableFilter, 'from' | 'to'>, timeZone: string) {
+  const date = datetime ? sql`(${value} AT TIME ZONE ${timeZone})::date` : value
+  return [
+    ...(from ? [sql`${date} >= ${from}::date`] : []),
+    ...(to ? [sql`${date} <= ${to}::date`] : []),
+  ]
+}
+
+function conditionPredicates(field: SourceField, condition: TableCondition, { now, timeZone }: QueryCalendar): SQL[] {
+  const { metadata, value, currency } = field
+  validateTableCondition(condition, metadata)
+  switch (condition.op) {
+    case 'in': {
+      const matches = sql`${value} = ANY(${sql.param(condition.values)}::uuid[])`
+      return [condition.empty ? sql`(${matches} OR ${value} IS NULL)` : matches]
+    }
+    case 'eq':
+      return [sql`${value} = ${equalityValue(metadata, condition.value)}::${fieldTypes[metadata.type].sqlType}`]
+    case 'range':
+      return [
+        ...(condition.currency && currency ? [sql`${currency} = ${condition.currency}::text`] : []),
+        ...(condition.from !== undefined ? [sql`${value} >= ${condition.from}::numeric`] : []),
+        ...(condition.to !== undefined ? [sql`${value} <= ${condition.to}::numeric`] : []),
+      ]
+    case 'dates':
+      return dateBounds(value, metadata.type === 'datetime', condition, timeZone)
+    default:
+      return [compileFilter(field, condition, now, timeZone)]
+  }
+}
+
+export async function compileTableConditions(conditions: TableCondition[], source: QuerySource, calendar: QueryCalendar) {
+  const filters: SQL[] = []
+  for (const condition of conditions) {
+    const field = await source.resolve(condition.field)
+    filters.push(...conditionPredicates(field, condition, calendar))
+  }
+  return filters
+}
 
 export async function compileTableFilter(
-  { text, from, to }: TableFilter, { meta, fields }: EventTable, source: QuerySource, timeZone: string,
+  { text, from, to }: Pick<TableFilter, 'text' | 'from' | 'to'>, { meta, fields }: EventTable, source: QuerySource, timeZone: string,
 ) {
   const filters: SQL[] = []
   const date = meta.event?.dateFieldId && fields.get(meta.event.dateFieldId)
   if (date && (from || to)) {
-    const value = sql`${baseAlias}.${column(date.id)}`
-    const localDate = date.type === 'datetime' ? sql`(${value} AT TIME ZONE ${timeZone})::date` : value
-    if (from) filters.push(sql`${localDate} >= ${from}::date`)
-    if (to) filters.push(sql`${localDate} <= ${to}::date`)
+    filters.push(...dateBounds(sql`${baseAlias}.${column(date.id)}`, date.type === 'datetime', { from, to }, timeZone))
   }
   if (text) {
     const matches: SQL[] = []
@@ -33,52 +122,4 @@ export async function compileTableFilter(
     filters.push(matches.length ? sql`(${sql.join(matches, sql` OR `)})` : sql`FALSE`)
   }
   return filters
-}
-
-function sumFields({ meta, fields }: EventTable, sectionTables: EventTable[]) {
-  if (meta.event?.valueFieldId) {
-    const value = fields.get(meta.event.valueFieldId)
-    return value?.aggregates.includes('sum') ? [value] : []
-  }
-  const hidden = hiddenPreviewFields({
-    collections: sectionTables.map(table => table.meta),
-    fields: sectionTables.flatMap(table => [...table.fields.values()]),
-  })
-  return [...fields.values()].filter(field => !field.computed && !hidden.has(field.id) && field.aggregates.includes('sum'))
-}
-
-export function prepareTableTotals(table: EventTable, sectionTables: EventTable[], eligible: SQL[], bySign = false) {
-  const columns: SQL[] = []
-  const measures = sumFields(table, sectionTables).map((field, index) => {
-    const amount = sql.identifier(`total_amount_${index}`)
-    columns.push(sql`${baseAlias}.${column(field.id)}::numeric AS ${amount}`)
-    let currency = sql`NULL::text`
-    if (field.type === 'money') {
-      const alias = sql.identifier(`total_currency_${index}`)
-      columns.push(sql`${baseAlias}.${currencyColumn(field.id)} AS ${alias}`)
-      currency = sql`${alias}`
-    }
-    return sql`(${field.id}::text, ${field.position}::integer, ${amount}, ${currency}, ${field.unit}::text)`
-  })
-  let sums = sql`'[]'::jsonb`
-  if (measures.length) {
-    if (eligible.length) columns.push(sql`(${sql.join(eligible, sql` AND `)}) AS total_eligible`)
-    sums = sql`coalesce((
-      SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-        'fieldId', field_id, 'amount', amount, 'currency', currency, 'unit', unit
-        ${bySign ? sql`, 'positive', positive, 'negative', negative` : sql``}
-      )) ORDER BY position, field_id, currency)
-      FROM (
-        SELECT field_id, position, sum(amount)::text AS amount, currency, unit
-          ${bySign ? sql`, (sum(amount) FILTER (WHERE amount > 0))::text AS positive,
-            (sum(amount) FILTER (WHERE amount < 0))::text AS negative` : sql``}
-        FROM source_rows
-        CROSS JOIN LATERAL (VALUES ${sql.join(measures, sql`, `)}) AS measures(field_id, position, amount, currency, unit)
-        WHERE amount IS NOT NULL ${eligible.length ? sql`AND total_eligible` : sql``}
-        GROUP BY field_id, position, currency, unit
-      ) AS amounts
-    ), '[]'::jsonb)`
-  }
-  const statement = sql`SELECT jsonb_build_object('count', (SELECT count(*) FROM source_rows), 'sums', ${sums}) AS totals`
-  return { columns, statement }
 }

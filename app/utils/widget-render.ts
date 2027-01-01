@@ -1,6 +1,7 @@
-import { formatCell } from '#shared/format'
-import type { Query } from '#shared/query'
-import { widgetCell, type WidgetBlock, type WidgetCell, type WidgetCommand, type WidgetSource, type WidgetView } from '#shared/widgets'
+import { formatCell } from '../../shared/format'
+import type { Query, TableFilter } from '../../shared/query'
+import type { WidgetRows } from './widget-rows'
+import { widgetCell, type WidgetBlock, type WidgetCell, type WidgetCommand, type WidgetSource, type WidgetView } from '../../shared/widgets'
 
 export type WidgetSelection = {
   widget: WidgetView
@@ -40,12 +41,19 @@ export function primaryWidgetSlot(widget: WidgetView) {
     : Object.keys(widget.sources)[0] ?? Object.keys(widget.calculations ?? {})[0]
 }
 
-export type TableSource = { title: string, query?: WidgetSource, orderBy?: Query['orderBy'], extraSelect?: Query['select'] }
+export type TableSource = {
+  title: string
+  query?: WidgetSource
+  tableFilter?: Pick<TableFilter, 'conditions' | 'metric'>
+  orderBy?: Query['orderBy']
+  extraSelect?: Query['select']
+}
 
-export function tableSource(widget: WidgetView, source: WidgetSource, slot = primaryWidgetSlot(widget), input?: string): TableSource | undefined {
-  const filtered = source.filters.length || source.sinceLast || source.recordIds || source.excludeMarked
+export function tableSource(widget: WidgetView, { tableFilter, ...source }: WidgetRows, slot = primaryWidgetSlot(widget), input?: string): TableSource | undefined {
+  const filtered = tableFilter?.metric || source.filters.length || source.sinceLast || source.recordIds || source.excludeMarked
     || source.excludeMarkers || source.timeline || source.movements !== undefined
   const result: TableSource = { title: widget.title, query: filtered ? source : undefined }
+  if (tableFilter) return { ...result, tableFilter }
   const binding = slot ? widget.bindings[slot] : undefined
   const sourceBinding = binding?.kind === 'formula' && input ? binding.inputs[input] : binding
   const query = sourceBinding?.kind === 'query' ? sourceBinding.query : undefined

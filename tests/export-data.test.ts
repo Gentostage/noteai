@@ -46,7 +46,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
     'Заметки/', 'Ежедневник/', 'Доски/', 'Таблицы/', 'Файлы/', 'Ежедневник/Быстрые заметки.md', 'noteai.json',
   ].sort())
   expect(data).toMatchObject({
-    formatVersion: 3, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [], tags: [],
+    formatVersion: 4, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [], tags: [], tableFilters: [],
     messages: [], goals: [], widgets: [], files: [], missingFiles: [],
   })
   expect(new Date(data.exportedAt).toISOString()).toBe(data.exportedAt)
@@ -58,6 +58,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
   const included = {
     catalog_state: 'schemaVersion', sidebar_groups: 'sidebarGroups', sections: 'sections', collections: 'collections',
     fields: 'fields', options: 'options', tags: 'tags', relations: 'relations', goals: 'goals', goal_targets: 'goalTargets',
+    table_filters: 'tableFilters',
     widgets: 'widgets', widget_templates: 'widgetTemplates', notes: 'memory', entries: 'entries', entry_links: 'entryLinks',
     entry_reminders: 'reminders',
     message_files: 'messageFiles', photo_plans: 'photoPlans',

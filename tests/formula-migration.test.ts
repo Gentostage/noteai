@@ -6,11 +6,12 @@ import type { Pool } from 'pg'
 import { expect, it } from 'vitest'
 import { changesByMessage } from '../server/assistant/feed'
 import { db } from '../server/db'
-import { catalogState, collections, fields, journal, sections } from '../server/db/schema'
+import { catalogState, fields, journal, sections } from '../server/db/schema'
 import { runQuery, undoGroup } from '../server/engine'
 import { createTable } from '../server/engine/ddl'
 import { column, currencyColumn, table } from '../server/engine/names'
 import type { ArithmeticOp } from '../shared/fields'
+import { collectionsBefore0032 } from './legacy-collections'
 import { addInputBefore0025, fieldsBefore0025 } from './legacy-fields'
 import { groupsBefore0031 } from './legacy-groups'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
@@ -32,7 +33,7 @@ async function seedPreviousSchema(pool: Pool) {
   const countId = randomUUID()
   await database.transaction(async (tx) => {
     await tx.insert(sections).values({ id: refs.section, name: 'Пробные партии' })
-    await tx.insert(collections).values([
+    await tx.insert(collectionsBefore0032).values([
       { id: collectionId, sectionId: refs.section, name: 'Партии' },
       { id: refs.lines, sectionId: refs.section, name: 'Детали' },
     ])

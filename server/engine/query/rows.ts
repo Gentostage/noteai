@@ -7,7 +7,8 @@ import { excludeMarkers } from '../event-preview'
 import { table } from '../names'
 import { eventCatalog } from '../obligation-query'
 import {
-  aggregateValue, compileCurrencyGuard, groupedCurrencyAmounts, prepareAggregate, prepareRatios, ratioValue, type Aggregation,
+  aggregateValue, compileCurrencyGuard, groupedCurrencyAmounts, isNumeric, prepareAggregate, prepareRatios, ratioValue,
+  validateAggregateReference, type Aggregation,
 } from './aggregates'
 import { planSelection } from './arithmetic'
 import type { RowQuery } from './computed'
@@ -17,7 +18,9 @@ import { formatDate } from './labels'
 import { currencyName, fieldProjection, knownFromName, project, projectionNames, valueName, type Projection } from './projection'
 import { compileSinceLast } from './since-last'
 import { baseAlias, QuerySource, type ComputedSources } from './source'
-import { compileTableFilter, prepareTableTotals } from './table-filter'
+import { compileTableConditions, compileTableFilter } from './table-filter'
+import { prepareGroupedTableTotals, prepareTableGroup } from './table-groups'
+import { preparePlainTableTotals, tableMeasures, type TableMeasure } from './table-totals'
 
 export type QueryOptions = {
   splitCurrencies?: boolean
@@ -50,19 +53,20 @@ async function prepareSource({ tx, query, calendar, options }: RowRequest) {
   const metadata = computed ?? calendar.page?.tables ?? calendar.series?.tables
   const collection = catalog?.collection(query.collectionId) ?? metadata?.get(query.collectionId)?.meta ?? await getCollection(tx, query.collectionId)
   const activePeriod = collection.event?.dateFieldId && (tableFilter?.from || tableFilter?.to)
-  const activeTableFilter = tableFilter?.text || activePeriod ? tableFilter : undefined
-  if (activeTableFilter && grouped) throw new EngineError('VALIDATION', 'Поиск и период таблицы доступны в запросе строк.')
+  const activeTableFilter = tableFilter?.text || activePeriod || tableFilter?.conditions?.length || tableFilter?.groupBy || tableFilter?.metric
+    ? tableFilter : undefined
+  if (activeTableFilter && grouped) throw new EngineError('VALIDATION', 'Отбор и группы таблицы доступны в запросе записей.')
   const sectionTables = query.excludeMarkers || activeTableFilter
     ? calendar.page?.tables.has(collection.id)
       ? new Map([...calendar.page.tables].filter(([, item]) => item.meta.sectionId === collection.sectionId))
       : await eventCatalog(tx, collection.sectionId)
     : undefined
   const ordinary = sectionTables && excludeMarkers(sectionTables).get(collection.id)
-  const source = new QuerySource(tx, collection, metadata, query.movements, catalog)
+  const source = new QuerySource(tx, collection, metadata ?? sectionTables, query.movements, catalog)
   const movement = await movementJoin(query, collection.event, source)
-  const timing = await timeSelection(query, collection.event, source, calendar, grouped, !!computed)
+  const timing = await timeSelection(query, collection.event, source, calendar, grouped || !!activeTableFilter?.metric, !!computed)
   // Для детализации движения отбор идёт по сторонам, но редактируется одна исходная строка.
-  const raw = query.movements && !grouped ? new QuerySource(tx, collection, metadata, false, catalog) : source
+  const raw = query.movements && !grouped ? new QuerySource(tx, collection, metadata ?? sectionTables, false, catalog) : source
   return { source, raw, collection, grouped, movement, timing, sectionTables, activeTableFilter, ordinary }
 }
 
@@ -108,14 +112,34 @@ async function selectColumns({ query, calendar, options }: RowRequest, input: So
 
 type ColumnPlan = Awaited<ReturnType<typeof selectColumns>>
 
+async function tableMetric(
+  metric: NonNullable<TableFilter['metric']>, { source, collection, movement }: SourcePlan, movements?: boolean,
+) {
+  if (movements && (metric.op !== 'sum' || metric.field.via || metric.field.fieldId !== collection.event?.valueFieldId)) {
+    throw new EngineError('INVALID_AGGREGATE', 'В двух направлениях суммируйте только основную величину события.')
+  }
+  if (metric.op === 'count') return
+  validateAggregateReference(metric.op, metric.field)
+  const { metadata, value, currency } = await source.resolve(metric.field)
+  if (!isNumeric(metadata.type) || !metadata.aggregates.includes(metric.op) || (metric.currency && !currency)) {
+    throw new EngineError('INVALID_AGGREGATE', 'Выберите числовой столбец, для которого доступен этот итог.',
+      { fieldId: metadata.id })
+  }
+  const measure: TableMeasure = { field: metadata, value, currency, unit: movement.measures ? sql`sides.unit` : sql`${metadata.unit}::text` }
+  return measure
+}
+
 async function filterRows({ tx, query, calendar, options }: RowRequest, input: SourcePlan, columns: ColumnPlan) {
-  const { source, collection, timing, sectionTables, activeTableFilter, ordinary } = input
+  const { source, raw, collection, timing, sectionTables, activeTableFilter, ordinary } = input
   const { dimensions, aggregates } = columns
   const { computed, catalog } = options
+  const metric = activeTableFilter?.metric
+  const measure = metric ? await tableMetric(metric, input, query.movements) : undefined
   let unit: { fieldId: string, value: SQL } | undefined
   if (query.sinceLast && (query.timeline || (!computed && collection.event))) {
-    const metric = query.aggregates.find((item, index) => 'field' in item && !item.field.via && aggregates[index]?.currency)
-    const fieldId = metric && 'field' in metric ? metric.field.fieldId : collection.event?.valueFieldId
+    const aggregate = query.aggregates.find((item, index) => 'field' in item && !item.field.via && aggregates[index]?.currency)
+    const fieldId = metric && metric.op !== 'count' && !metric.field.via && measure?.currency ? metric.field.fieldId
+      : aggregate && 'field' in aggregate ? aggregate.field.fieldId : collection.event?.valueFieldId
     if (fieldId) {
       const { currency } = await source.resolve({ fieldId })
       if (currency) unit = { fieldId, value: currency }
@@ -130,6 +154,13 @@ async function filterRows({ tx, query, calendar, options }: RowRequest, input: S
   const filteredTable = activeTableFilter ? sectionTables?.get(collection.id) : undefined
   if (activeTableFilter && filteredTable) {
     filters.push(...await compileTableFilter(activeTableFilter, filteredTable, source, calendar.timeZone))
+    if (activeTableFilter.conditions?.length) {
+      filters.push(...await compileTableConditions(activeTableFilter.conditions, source, calendar))
+    }
+  }
+  if (measure) {
+    filters.push(sql`${measure.value} IS NOT NULL`)
+    if (metric && metric.op !== 'count' && metric.currency) filters.push(sql`${measure.currency} = ${metric.currency}::text`)
   }
   if (query.baseline) {
     const { targetCollectionId, value } = dimensions[0] ?? {}
@@ -151,14 +182,29 @@ async function filterRows({ tx, query, calendar, options }: RowRequest, input: S
   // Тот же отбор применяется к итогам и их детализации, включая ранее
   // сохранённые запросы. История от отметки по умолчанию остаётся полной.
   const skipMarked = query.excludeMarked ?? (signedAmounts && !period)
-  const tables = calendar.page?.tables
-  const unmarked = skipMarked || filteredTable ? await source.excludeMarked(tables?.has(collection.id) ? tables : undefined) : []
+  const tables = calendar.page?.tables ?? sectionTables
+  const unmarked = skipMarked || (filteredTable && !metric)
+    ? await source.excludeMarked(tables?.has(collection.id) ? tables : undefined) : []
   if (skipMarked) filters.push(...unmarked)
-  const totals = filteredTable && sectionTables && prepareTableTotals(filteredTable, [...sectionTables.values()], [
-    ...(skipMarked ? [] : unmarked),
-    ...(ordinary && !query.excludeMarkers ? [ordinary] : []),
-  ])
-  return { period, filters, totals }
+  const group = activeTableFilter?.groupBy ? await prepareTableGroup(raw, activeTableFilter.groupBy, calendar.timeZone) : undefined
+  const separateRecords = !!metric && raw !== source
+  let totals: { columns: SQL[], statements: SQL[] } | undefined
+  if (filteredTable && sectionTables) {
+    const measures = metric ? (measure ? [measure] : []) : tableMeasures(filteredTable, [...sectionTables.values()], source.joins)
+    const eligible = metric ? [] : [
+      ...(skipMarked ? [] : unmarked),
+      ...(ordinary && !query.excludeMarkers ? [ordinary] : []),
+    ]
+    const records = separateRecords ? 'table_records' : 'source_rows'
+    const operation = metric && metric.op !== 'count' ? metric.op : 'sum'
+    if (group) {
+      totals = prepareGroupedTableTotals(group, measures, eligible, activeTableFilter?.collapsed ?? [], records, operation)
+    } else {
+      const { columns, statement } = preparePlainTableTotals(measures, eligible, records, operation)
+      totals = { columns, statements: [sql`table_totals AS (${statement})`] }
+    }
+  }
+  return { period, filters, totals, tableGrouped: !!group, separateRecords }
 }
 
 type RowFilter = Awaited<ReturnType<typeof filterRows>>
@@ -202,7 +248,7 @@ function sourceProjection(input: SourcePlan, columns: ColumnPlan, { totals, peri
 function compileRows(input: SourcePlan, columns: ColumnPlan, filter: RowFilter, computed: boolean) {
   const { source, raw, collection, movement, grouped } = input
   const { dimensions, aggregates, ratios, separateCurrencies } = columns
-  const { period, filters, totals } = filter
+  const { period, filters, totals, tableGrouped, separateRecords } = filter
   const { sourceColumns, samples, historyColumns, compareUnits } = sourceProjection(input, columns, filter)
   const groupKeys = dimensions.flatMap(projectionNames)
   const grouping = [...groupKeys]
@@ -223,7 +269,7 @@ function compileRows(input: SourcePlan, columns: ColumnPlan, filter: RowFilter, 
     ?? (compareUnits ? sql`SELECT FALSE AS mixed` : undefined)
   const statements = [
     sql`source_rows AS (
-      SELECT ${raw !== source ? sql`DISTINCT ON (${baseAlias}.id)` : sql``} ${sql.join(sourceColumns, sql`, `)}
+      SELECT ${raw !== source && !separateRecords ? sql`DISTINCT ON (${baseAlias}.id)` : sql``} ${sql.join(sourceColumns, sql`, `)}
       FROM ${table(collection.id)} AS ${baseAlias}
       ${movement.join}
       ${period?.join ?? sql``}
@@ -231,9 +277,11 @@ function compileRows(input: SourcePlan, columns: ColumnPlan, filter: RowFilter, 
       WHERE ${sql.join(filters, sql` AND `)}
     )`,
   ]
-  if (totals) statements.push(sql`table_totals AS (${totals.statement})`)
+  // Величины перемещения считаем по сторонам, страницу и количество записей — по исходным строкам.
+  if (separateRecords) statements.push(sql`table_records AS (SELECT DISTINCT ON (record_id) * FROM source_rows)`)
+  if (totals) statements.push(...totals.statements)
   if (currencyCheck || separateCurrencies) statements.push(sql`currency_guard AS (${currencyCheck ?? sql`SELECT FALSE AS mixed`})`)
-  let resultTable = 'source_rows'
+  let resultTable = tableGrouped ? 'table_group_rows' : separateRecords ? 'table_records' : 'source_rows'
   if (separateCurrencies) {
     statements.push(...groupedCurrencyAmounts(aggregates, groupKeys, groupBy, historyColumns))
     resultTable = 'aggregate_rows'
@@ -279,7 +327,8 @@ export async function prepareRows(tx: Tx, query: RowQuery, calendar: QueryCalend
   const ctes = compileRows(input, columns, filter, !!options.computed)
   const { source, grouped, timing } = input
   const { dimensions, aggregates, projections, visible, steps, zeroInputs } = columns
-  return { ...ctes, source, grouped, timing, dimensions, aggregates, projections, visible, steps, zeroInputs, totals: filter.totals }
+  return { ...ctes, source, grouped, timing, dimensions, aggregates, projections, visible, steps, zeroInputs,
+    totals: filter.totals, tableGrouped: filter.tableGrouped }
 }
 
 export type PreparedRows = Awaited<ReturnType<typeof prepareRows>>

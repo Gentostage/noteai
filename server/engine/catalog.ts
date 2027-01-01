@@ -4,6 +4,8 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { EventSpec } from '../../shared/events'
 import type { ComputedField, InsideField } from '../../shared/commands'
+import type { BoardColor } from '../../shared/boards'
+import type { TableColumn } from '../../shared/table-columns'
 import { withTransaction, type Tx } from '../db'
 import { collections, fields, options, relations, sections } from '../db/schema'
 import type { CatalogObject, Change, Field, Relation } from '../db/schema'
@@ -14,6 +16,8 @@ import { checkEventField, checkEventRemoval, validateEventSpec } from './event-c
 import { validateInside } from './inside'
 import { column, relationTable, table } from './names'
 import { chatAccess, isScopeViolation, type ChatAccess } from './scope'
+import { catalogColumns } from './table-column-settings'
+import { visibleTableFilters } from './table-filters'
 
 const entities = { section: sections, collection: collections, field: fields, option: options, relation: relations }
 export type CatalogKind = keyof typeof entities
@@ -72,7 +76,7 @@ export async function getRelation(tx: Tx, id: string, archived = false) {
   return relation
 }
 
-async function getOption(tx: Tx, id: string, archived = false) {
+export async function getOption(tx: Tx, id: string, archived = false) {
   const [row] = await tx.select().from(options).where(eq(options.id, id))
   const option = active(row, 'Вариант выбора', id, archived)
   await getField(tx, option.fieldId)
@@ -204,6 +208,8 @@ const readers = { section: getSection, collection: getCollection, field: getFiel
 type CatalogPatch = {
   required?: boolean
   inside?: InsideField | null
+  columns?: TableColumn[] | null
+  color?: BoardColor
   name?: string, archived?: boolean, titleFieldId?: string | null, excludeFromTotalsFieldId?: string | null
   event?: EventSpec | null, computed?: ComputedField, hiddenOnHome?: boolean, position?: number
 }
@@ -220,26 +226,29 @@ export function validateCollectionField(collectionId: string, field: Field, role
   }
 }
 
+async function checkCollectionFields(tx: Tx, collectionId: string, patch: CatalogPatch) {
+  if (patch.titleFieldId) {
+    validateCollectionField(collectionId, await getField(tx, patch.titleFieldId), 'title')
+  }
+  if (patch.excludeFromTotalsFieldId) {
+    validateCollectionField(collectionId, await getField(tx, patch.excludeFromTotalsFieldId), 'exclusion')
+  }
+}
+
 export async function changeCatalog(
   tx: Tx, kind: CatalogKind, id: string, patch: CatalogPatch,
-  undo?: { expectedVersion?: number, creation: boolean }, access?: ChatAccess,
+  control?: { expectedVersion?: number, creation?: boolean }, access?: ChatAccess,
 ): Promise<Change> {
-  const before = await readers[kind](tx, id, !!undo)
+  const before = await readers[kind](tx, id, control?.creation !== undefined)
   if ('builtin' in before) checkCustomSection(before)
-  checkVersion(before, undo?.expectedVersion)
+  checkVersion(before, control?.expectedVersion)
+  const restoringCollection = kind === 'collection' && before.archived && patch.archived === false
   if ('event' in patch && 'event' in before) {
     if (patch.event && !before.archived) await validateEventSpec(tx, id, patch.event, access)
     if (before.event) await checkEventRemoval(tx, id, before.event, patch.event ?? null)
   }
-  if (patch.titleFieldId) {
-    const field = await getField(tx, patch.titleFieldId)
-    validateCollectionField(kind === 'collection' ? id : '', field, 'title')
-  }
-  if (patch.excludeFromTotalsFieldId) {
-    const field = await getField(tx, patch.excludeFromTotalsFieldId)
-    validateCollectionField(kind === 'collection' ? id : '', field, 'exclusion')
-  }
-  if (patch.archived) await checkArchive(tx, kind, before, undo?.creation ?? false, access)
+  if (!restoringCollection) await checkCollectionFields(tx, kind === 'collection' ? id : '', patch)
+  if (patch.archived) await checkArchive(tx, kind, before, control?.creation ?? false, access)
   if (kind === 'field') {
     const field = before as Field
     if (field.archived && patch.archived === false) await checkFieldRestore(tx, field)
@@ -256,6 +265,7 @@ export async function changeCatalog(
   const update = { ...patch, version: before.version + 1 }
   await tx.update(entity).set(update).where(eq(entity.id, id))
   // При возврате таблицы её столбцы доступны для проверки только после снятия архивного признака.
+  if (restoringCollection) await checkCollectionFields(tx, id, patch)
   if (before.archived && patch.event) await validateEventSpec(tx, id, patch.event, access)
   return { kind, parentId: null, before, after: { ...before, ...update } }
 }
@@ -287,7 +297,7 @@ export async function moveSection(tx: Tx, sectionId: string, beforeId: string | 
   return moved
 }
 
-export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAccess, sectionId?: string) {
+export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAccess, sectionId?: string, manual = !access) {
   const requested = sectionId === undefined ? undefined : parse(z.uuid().toLowerCase(), sectionId)
   if (requested) access?.section(requested)
   const visible = requested ?? access?.sectionId
@@ -302,7 +312,7 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
     .orderBy(collections.position)
   const collectionIds = new Set(activeCollections.map(c => c.id))
   const candidates = await tx.select().from(fields)
-    .where(and(eq(fields.archived, false), inArray(fields.collectionId, [...collectionIds]))).orderBy(fields.position)
+    .where(and(eq(fields.archived, false), inArray(fields.collectionId, [...collectionIds]))).orderBy(fields.position, fields.id)
   const activeFields: Field[] = []
   for (const field of candidates) {
     if (access?.sectionId && field.computed) {
@@ -324,14 +334,27 @@ export async function readCatalog(tx: Tx, schemaVersion: number, access?: ChatAc
     .where(and(eq(relations.archived, false), inArray(relations.sourceCollectionId, [...collectionIds]),
       inArray(relations.targetCollectionId, [...collectionIds])))
     .orderBy(relations.position)
+  const own = new Map<string, Field[]>()
+  const incoming = new Map<string, Field[]>()
+  for (const field of activeFields) {
+    const siblings = own.get(field.collectionId) ?? []
+    siblings.push(field)
+    own.set(field.collectionId, siblings)
+    if (field.inside && field.targetCollectionId) {
+      const links = incoming.get(field.targetCollectionId) ?? []
+      links.push(field)
+      incoming.set(field.targetCollectionId, links)
+    }
+  }
   return {
     schemaVersion, sections: customSections, ...(planner && { planner }), ...(notes && { notes }), ...(boards && { boards }),
-    collections: activeCollections,
+    collections: activeCollections.map(row => ({ ...row, columns: catalogColumns(row, own.get(row.id) ?? [], incoming.get(row.id) ?? [], manual) })),
     fields: activeFields, options: activeOptions, relations: activeRelations,
+    ...(manual && { tableFilters: await visibleTableFilters(tx, activeCollections, activeFields) }),
   }
 }
 
 export function describeCatalog({ pool, scope, sectionId }: { pool: Pool, scope?: ToolScope, sectionId?: string }) {
   return withTransaction(pool, async (tx, schemaVersion) =>
-    readCatalog(tx, schemaVersion, await chatAccess(tx, scope), sectionId), 'read')
+    readCatalog(tx, schemaVersion, await chatAccess(tx, scope), sectionId, !scope), 'read')
 }

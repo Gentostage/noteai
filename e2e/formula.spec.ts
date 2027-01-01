@@ -44,12 +44,15 @@ test('формула раскрывается у значения в карто�
   await page.getByRole('tab', { name: 'Партии', exact: true }).click()
 
   const records = page.getByTestId('records')
-  const open = isMobile ? records.getByTestId('record') : records.getByTestId('record-actions')
+  const open = isMobile ? records.getByTestId('record') : records.getByRole('button', { name: 'Открыть запись · Запас: 16', exact: true })
   await expect(records.getByText('16', { exact: true })).toBeVisible()
   await expect(records.getByRole('button', { name: /^Запас: / })).toHaveCount(0)
   for (const name of hiddenNames) await expect(records.getByText(name, { exact: true })).toHaveCount(0)
   if (isMobile) await open.tap()
-  else await open.click()
+  else {
+    await expect(open).toHaveAttribute('aria-haspopup', 'dialog')
+    await open.click()
+  }
 
   const dialog = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
   const disclosure = dialog.getByRole('button', { name: 'Запас: 16', exact: true })

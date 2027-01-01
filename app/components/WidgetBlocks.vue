@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { formatCell, formatDecimal } from '#shared/format'
 import type { FieldType } from '#shared/fields'
-import type { Catalog, CellValue } from '#shared/model'
+import type { Catalog, CellValue, QueryResult } from '#shared/model'
+import { widgetRows, type WidgetRows } from '~/utils/widget-rows'
 import { hiddenPreviewFields } from '#shared/record-labels'
 import { widgetCell, type WidgetBlock, type WidgetView } from '#shared/widgets'
 import { widgetBlockText, widgetValueParts } from '~/utils/widget-render'
@@ -12,6 +13,7 @@ const props = defineProps<{
   catalog: Catalog
   timeZone: string
   accent: string
+  openRows?: (source: WidgetRows) => void
 }>()
 const { vChatRow, vChatNumber } = useChatHighlights()
 const icons = {
@@ -32,6 +34,9 @@ defineExpose({ chartToggleLabel, toggleChart })
 const slotId = computed(() => 'slot' in props.block ? props.block.slot : undefined)
 const cell = computed(() => slotId.value ? widgetCell(props.widget, slotId.value) : undefined)
 const result = computed(() => slotId.value ? props.widget.data[slotId.value] : undefined)
+function sourceFor(row: QueryResult['rows'][number], key?: string) {
+  if (slotId.value && props.openRows) return widgetRows(props.widget, slotId.value, props.catalog, row, key)
+}
 const queryBinding = computed(() => {
   const binding = slotId.value ? props.widget.bindings[slotId.value] : undefined
   return binding?.kind === 'query' ? binding : undefined
@@ -108,6 +113,7 @@ const listRows = computed(() => {
     if (!cells.length) cells.push({ key: '', value: 'Запись', number: undefined })
     return {
       key: id ?? (query?.groupBy.length ? JSON.stringify(query.groupBy.map(({ key }) => row[key])) : index),
+      source: sourceFor(row),
       record,
       cells,
       plannedKey: planned ? cells.find(cell => cell.key === dateKey)?.key ?? cells[0]?.key : undefined,
@@ -146,7 +152,7 @@ const progress = computed(() => {
   >
     <WidgetBlocks
       v-for="child in block.children" :key="child.id" ref="childBlocks"
-      :block="child" :widget="widget" :catalog="catalog" :time-zone="timeZone" :accent="accent"
+      :block="child" :widget="widget" :catalog="catalog" :time-zone="timeZone" :accent="accent" :open-rows="openRows"
     />
   </div>
   <h3 v-else-if="block.kind === 'title'" data-widget-block="title" class="min-w-0 text-sm font-medium wrap-anywhere">
@@ -189,11 +195,19 @@ const progress = computed(() => {
   <template v-else-if="block.kind === 'list'">
     <ul v-if="listRows.length && !error" class="min-w-0 text-sm">
       <li
-        v-for="{ key, record, cells, ratio, plannedKey } in listRows" :key="key"
+        v-for="{ key, record, cells, ratio, plannedKey, source } in listRows" :key="key"
         v-chat-row="record"
         class="widget-list-row min-w-0 items-baseline gap-x-3 gap-y-1 py-1.5"
-        :class="ratio === undefined ? 'flex flex-wrap' : 'grid grid-cols-[minmax(0,1fr)_minmax(2rem,1.25fr)_minmax(0,1fr)]'"
+        :class="[
+          ratio === undefined ? 'flex flex-wrap' : 'grid grid-cols-[minmax(0,1fr)_minmax(2rem,1.25fr)_minmax(0,1fr)]',
+          openRows && queryBinding?.query.groupBy.length && 'pointer-events-auto relative',
+          source && 'pointer-coarse:py-3',
+        ]"
       >
+        <button
+          v-if="source" type="button" class="absolute inset-0 min-h-0! rounded-md hover:bg-current/5 focus-visible:ring-2"
+          :aria-label="`Открыть записи · ${cells.map(c => c.value).join(' · ')}`" @click="openRows?.(source)"
+        />
         <span v-chat-number="{ snapshot: widget, value: cells[0]?.number, target: 'widgets' }" class="min-w-0 flex-1 wrap-anywhere">
           {{ cells[0]?.value }}
           <PlannedMark v-if="plannedKey === cells[0]?.key" class="ms-1" />
@@ -215,6 +229,7 @@ const progress = computed(() => {
       :query="queryBinding.query" :result="result" :error="error" :catalog="catalog" :time-zone="timeZone"
       :measure-key="block.kind === 'sparkline' || block.chartType === 'number' ? queryBinding.key : undefined"
       :spark-color="block.kind === 'sparkline' ? accent : undefined"
+      :source-for="block.kind === 'chart' && openRows ? sourceFor : undefined" @open="source => openRows?.(source)"
     />
     <p v-else class="widget-muted text-[13px] wrap-anywhere">{{ error || 'Нет данных для графика' }}</p>
   </template>

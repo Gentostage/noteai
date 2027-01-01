@@ -77,8 +77,8 @@ test('вычисляемые поля видны в записях и обнов
   await expect(empty.getByText('0', { exact: true })).toBeVisible()
 
   if (isMobile) {
-    await button('Меню раздела').tap()
-    await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
+    await button('Действия с таблицей').tap()
+    await page.getByRole('menuitem', { name: 'Порядок', exact: true }).tap()
     await expect(page.getByRole('menuitemcheckbox', { name: 'Группа ↑', exact: true })).toBeVisible()
     await expect(page.getByRole('menuitemcheckbox', { name: /^(Итого|Операций) [↑↓]$/ })).toHaveCount(0)
     await page.keyboard.press('Escape')
@@ -87,14 +87,15 @@ test('вычисляемые поля видны в записях и обнов
     for (const name of ['Итого', 'Операций']) {
       const header = records.getByRole('columnheader', { name, exact: true })
       await expect(header).toBeVisible()
-      await expect(header.getByRole('button')).toHaveCount(0)
+      await expect(header.getByRole('button', { name, exact: true })).toHaveCount(0)
+      await expect(header.getByRole('button', { name: `Действия со столбцом «${name}»`, exact: true })).toHaveCount(1)
       expect(await header.getAttribute('aria-sort')).toBeNull()
     }
   }
 
   await section.getByRole('button', { name: 'Добавить запись', exact: true }).click()
   await expectEditableForm()
-  await reserve.click()
+  await (isMobile ? reserve : reserve.getByTestId('record-actions')).click()
   await expectEditableForm(true)
 
   await openChat(page)
@@ -105,7 +106,8 @@ test('вычисляемые поля видны в записях и обнов
   await expectReserve('9 007 199 254 741 093,19', '3')
 
   await page.getByRole('tab', { name: 'Операции', exact: true }).click()
-  await row(operationTitle).click()
+  const operation = row(operationTitle)
+  await (isMobile ? operation : operation.getByTestId('record-actions')).click()
   const amount = form.getByLabel('Сумма', { exact: true })
   await expect(amount).toHaveValue('100')
   await amount.fill('120,5')
@@ -138,6 +140,7 @@ test('остаток занятий в абонементе обновляетс
     ? records.getByTestId('record')
     : records.getByRole('row').filter({ has: page.getByTestId('record-actions') })
   const pass = rows.filter({ has: page.getByText(passTitle, { exact: true }) })
+  const openPass = isMobile ? pass : pass.getByTestId('record-actions')
   const form = page.getByRole('dialog')
 
   await openApp(page, app)
@@ -171,7 +174,7 @@ test('остаток занятий в абонементе обновляетс
   await tab('Абонементы').click()
   await expectBalance('2', '6')
 
-  await pass.click()
+  await openPass.click()
   const capacity = form.getByLabel('Лимит занятий', { exact: true })
   await expect(capacity).toHaveValue('8')
   for (const [name, value] of [['Посещено', '2'], ['Осталось', '6 занятий']] as const) {
@@ -182,6 +185,6 @@ test('остаток занятий в абонементе обновляетс
   await form.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(form).toBeHidden()
   await expectBalance('2', '8')
-  await pass.click()
+  await openPass.click()
   await expect(capacity).toHaveValue('10')
 })

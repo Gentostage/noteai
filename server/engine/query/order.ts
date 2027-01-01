@@ -3,7 +3,7 @@ import type { Query } from '../../../shared/query'
 import { EngineError } from '../errors'
 import { isReference, labelName, projectionNames, valueName, type Projection } from './projection'
 
-export function compileOrder(query: Query, projections: Projection[], dimensions: Projection[], grouped: boolean) {
+export function compileOrder(query: Query, projections: Projection[], dimensions: Projection[], grouped: boolean, tableGrouped = false) {
   const orderedBy = new Set(query.orderBy.map(({ key }) => key))
   const byKey = new Map(projections.map((item) => [item.column.key, item]))
   const sortValues = (item: Projection) => {
@@ -45,5 +45,6 @@ export function compileOrder(query: Query, projections: Projection[], dimensions
     }
     projectionsForOrder.push(sql`result.record_id ASC`)
   }
+  if (tableGrouped) projectionsForOrder.unshift(sql`result.table_group_order ASC`)
   return projectionsForOrder.length ? sql`ORDER BY ${sql.join(projectionsForOrder, sql`, `)}` : sql``
 }

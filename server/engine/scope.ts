@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import type { EntryArea } from '../../shared/planner'
 import type { Command, ComputedField, InsideField } from '../../shared/commands'
@@ -18,6 +19,15 @@ import { widgetRecordReferences } from './widget-records'
 
 export function isHomeWidgetChange({ kind, after }: Pick<Change, 'kind' | 'after'>) {
   return kind === 'widget' && ('homeOrder' in after || 'homeResize' in after || 'homeRemoval' in after)
+}
+
+export function isTableLayoutChange({ kind, before, after }: Change) {
+  return kind === 'collection' && 'columns' in after
+    && !isDeepStrictEqual(before && 'columns' in before ? before.columns ?? null : null, after.columns ?? null)
+}
+
+export function isOptionColorChange({ kind, before, after }: Change) {
+  return kind === 'option' && before && 'color' in before && 'color' in after && before.color !== after.color
 }
 
 export function scopeViolation(): never {
@@ -228,7 +238,7 @@ export class ChatAccess {
     const last = new Map(changes.map(c => [c.after.id, c.after]))
     const targets = new Set<string>()
     for (const field of last.values()) {
-      if (!('collectionId' in field) || field.archived || field.type !== 'link' || !field.targetCollectionId
+      if (!('collectionId' in field) || !('targetCollectionId' in field) || field.archived || field.type !== 'link' || !field.targetCollectionId
         || !created.has(field.targetCollectionId) || field.collectionId === field.targetCollectionId) continue
       const source = last.get(field.collectionId)
       if (source && 'archived' in source && source.archived) continue
@@ -360,6 +370,23 @@ export class ChatAccess {
   }
 
   async changeOwner({ kind, parentId, before, after }: Change, setupRules?: ReadonlyMap<string, string>) {
+    if (kind === 'table_filter') scopeViolation()
+    const change = { kind, parentId, before, after }
+    if (isOptionColorChange(change) && !this.sectionId) scopeViolation()
+    if (isTableLayoutChange(change)) {
+      if (!this.sectionId) scopeViolation()
+      await this.collection(after.id)
+      const old = before && 'columns' in before ? before.columns ?? [] : []
+      const next = 'columns' in after ? after.columns ?? [] : []
+      const oldById = new Map(old.map((column, i) => [column.fieldId, { ...column, i }]))
+      const nextById = new Map(next.map((column, i) => [column.fieldId, { ...column, i }]))
+      for (const id of new Set([...oldById.keys(), ...nextById.keys()])) {
+        const previous = oldById.get(id)
+        const current = nextById.get(id)
+        if (previous?.width !== current?.width) scopeViolation()
+        if (!isDeepStrictEqual(previous, current)) await this.field(id, 'columns[].fieldId')
+      }
+    }
     if (kind === 'tag') return this.requireArea('boards')
     if (kind === 'entry') {
       if (!('labelSectionId' in after) || (before && !('labelSectionId' in before))) scopeViolation()

@@ -1,6 +1,8 @@
 import type { Aggregate, FieldType, FieldValue, Money } from './fields'
 import type { ComputedField, InsideField } from './commands'
-import type { Query } from './query'
+import type { Query, TableCondition } from './query'
+import type { TableColumn } from './table-columns'
+import type { BoardColor } from './boards'
 import type { PartPreview } from './record-parts'
 import type { chartTypes } from './charts'
 import type { EventSpec, TimeBoundary } from './events'
@@ -10,7 +12,14 @@ type Entity = { id: string, version: number, position: number, archived: boolean
 type NamedEntity = Entity & { name: string }
 export type SectionMeta = NamedEntity & { hiddenOnHome?: boolean, builtin?: EntryArea | null }
 export type SidebarGroup = { id: 'tables' | 'boards' | 'notes', name: string, version: number }
-export type CollectionMeta = NamedEntity & { sectionId: string, titleFieldId: string | null, excludeFromTotalsFieldId?: string | null, event?: EventSpec | null }
+export type CollectionMeta = NamedEntity & {
+  sectionId: string
+  titleFieldId: string | null
+  excludeFromTotalsFieldId?: string | null
+  event?: EventSpec | null
+  columns?: TableColumn[] | null
+}
+export type TableFilterMeta = NamedEntity & { collectionId: string, filter: TableCondition[], groupBy: string | null }
 export type FieldMeta = NamedEntity & {
   collectionId: string
   type: FieldType
@@ -21,7 +30,7 @@ export type FieldMeta = NamedEntity & {
   required?: boolean
   inside?: InsideField | null
 }
-type OptionMeta = NamedEntity & { fieldId: string }
+type OptionMeta = NamedEntity & { fieldId: string, color?: BoardColor }
 type RelationMeta = NamedEntity & { sourceCollectionId: string, targetCollectionId: string }
 export type Catalog = {
   schemaVersion: number
@@ -32,6 +41,7 @@ export type Catalog = {
   collections: CollectionMeta[]
   fields: FieldMeta[]
   options: OptionMeta[]
+  tableFilters?: TableFilterMeta[]
   relations: RelationMeta[]
 }
 export type ChartMeta = Entity & {
@@ -49,11 +59,13 @@ export type QueryTotals = {
   count: number
   sums: { amount: string, fieldId: string, currency?: string, unit?: string }[]
 }
+export type TableGroup = QueryTotals & { key: string, label: string, offset: number }
 export type QueryResult = TimeBoundary & {
   columns: QueryColumn[]
   rows: Record<string, CellValue>[]
   plannedIds?: string[]
   totals?: QueryTotals
+  groups?: TableGroup[]
   parts?: PartPreview[]
 }
 export type Session = {

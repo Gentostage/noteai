@@ -225,6 +225,13 @@
       "when": 1798819346540,
       "tag": "0031_agent_calls",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798832830894,
+      "tag": "0032_table_settings",
+      "breakpoints": true
     }
   ]
 }

@@ -15,8 +15,8 @@ function table(page: Page, mobile: boolean) {
   const rows = records.getByTestId(mobile ? 'record' : 'record-actions')
   const header = (name: string) => records.getByRole('columnheader', { name, exact: true })
   async function sortMenu() {
-    await page.getByRole('button', { name: 'Меню раздела', exact: true }).tap()
-    await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
+    await page.getByRole('button', { name: 'Действия с таблицей', exact: true }).tap()
+    await page.getByRole('menuitem', { name: 'Порядок', exact: true }).tap()
   }
   return {
     tab: (name: string) => page.getByRole('tab', { name, exact: true }).click(),
@@ -34,12 +34,12 @@ function table(page: Page, mobile: boolean) {
       }
       else if (name) {
         await expect(header(name)).toHaveAttribute('aria-sort', ascending ? 'ascending' : 'descending')
-        await expect(header(name).getByRole('button', { pressed: true }).locator('[data-slot="trailingIcon"]')).toBeVisible()
+        await expect(header(name).getByRole('button', { name, exact: true, pressed: true })).toBeVisible()
       }
       else await expect(records.getByRole('button', { pressed: true })).toHaveCount(0)
     },
     async ascending(name: string) {
-      if (!mobile) return header(name).getByRole('button').click()
+      if (!mobile) return header(name).getByRole('button', { name, exact: true }).click()
       await sortMenu()
       await page.getByRole('menuitemcheckbox', { name: name + ' ↑', exact: true }).tap()
     },
@@ -101,13 +101,13 @@ test('таблица открывается по дате, сохраняет в
   await page.getByRole('article', { name: 'По названию', exact: true }).getByTestId('widget-open').click()
   await titles(batch.slice(0, 30))
   await active('Работа', true)
-  await page.getByRole('button', { name: 'Сбросить фильтры' }).click()
+  await page.getByRole('button', { name: 'Убрать источник «По названию»', exact: true }).click()
   await titles(ordered.slice(0, 30))
   await active('Начало')
   await tab('Обзор')
   await page.getByRole('article', { name: 'Хронология', exact: true }).getByTestId('widget-open').click()
   await titles(['Идея', 'Подготовка', ...batch].slice(0, 30))
-  await expect(page.getByTestId('widget-filters')).toHaveCount(0)
+  await expect(page.getByTestId('table-source-chip')).toHaveCount(0)
   await active('Начало', true)
 })
 

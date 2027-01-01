@@ -7,6 +7,8 @@ import { aggregateSchema, decimalSchema, fieldTypeSchema } from '../../shared/fi
 import { maxFileSize } from '../../shared/files'
 import { goalPeriodSchema } from '../../shared/goal-period'
 import { entryAreas, maxEntryRelations } from '../../shared/planner'
+import { tableConditionsSchema } from '../../shared/query'
+import { tableColumnSchema } from '../../shared/table-columns'
 import { reminderSchema } from '../../shared/reminders'
 import { ruleTextSchema } from '../../shared/rules'
 import { widgetSizes } from '../../shared/widgets'
@@ -38,10 +40,10 @@ const cardTags = id.array().max(maxCardTags).refine(ids => new Set(ids).size ===
 const dueDate = z.iso.date().refine(value => !value.startsWith('0000-')).nullable()
 const boardColor = z.enum(boardColors)
 
-export const latestFormatVersion = 3
+export const latestFormatVersion = 4
 
 export const header = z.strictObject({
-  formatVersion: z.union([z.literal(1), z.literal(2), z.literal(latestFormatVersion)]), exportedAt: instant,
+  formatVersion: z.literal([1, 2, 3, latestFormatVersion]), exportedAt: instant,
   timeZone: z.string().max(100), currency, schemaVersion: z.int32().nonnegative().lt(2147483647),
 })
 
@@ -70,12 +72,14 @@ export const rows = {
   sections: z.strictObject({ ...named, builtin: area.nullable(), hiddenOnHome: flag, path }),
   collections: z.strictObject({
     ...named, sectionId: id, titleFieldId: id.nullable(), excludeFromTotalsFieldId: id.nullable(), event: object.nullable(), path,
+    columns: tableColumnSchema.extend({ fieldId: id }).array().nullish(),
   }),
   fields: z.strictObject({
     ...named, collectionId: id, type: fieldTypeSchema, unit: text.nullable(), aggregates: aggregateSchema.array(),
     computed: object.nullable(), targetCollectionId: id.nullable(), required: flag.optional(), inside: insideSchema(id).nullable().optional(),
   }).refine(f => (f.type === 'link') === (f.targetCollectionId !== null)),
-  options: z.strictObject({ ...named, fieldId: id }),
+  options: z.strictObject({ ...named, fieldId: id, color: boardColor.optional() }),
+  tableFilters: z.strictObject({ ...named, collectionId: id, filter: tableConditionsSchema, groupBy: id.nullable() }),
   tags: z.strictObject({ id, name: name.refine(value => Array.from(value).length <= 40), color: boardColor, version, archived: flag }),
   relations: z.strictObject({ ...named, sourceCollectionId: id, targetCollectionId: id }),
   records: z.strictObject({ collectionId: id, id, version, ...timestamps, values: object }),

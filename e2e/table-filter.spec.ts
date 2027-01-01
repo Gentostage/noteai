@@ -84,7 +84,7 @@ async function seedReceipts(pool: Pool) {
     sectionId: refs.section, title: 'Проверка упаковки', type: 'number',
     query: { collectionId: refs.receipts, filters: widgetFilters, aggregates: [{ key: 'total', op: 'count' }] },
   }, context())
-  return { collectionId: refs.receipts!, titleFieldId: refs.title!, widgetFilters }
+  return { collectionId: refs.receipts!, titleFieldId: refs.title!, dateFieldId: refs.date!, widgetFilters }
 }
 
 type TableRequest = Query & { tableFilter?: TableFilter }
@@ -105,7 +105,7 @@ async function enterDate(control: Locator, iso: string) {
 }
 
 test('поиск, период, итоги, страницы, полная запись и фильтр виджета', async ({ app, page, isMobile }) => {
-  const { collectionId, titleFieldId, widgetFilters } = await seedReceipts(app.pool)
+  const { collectionId, titleFieldId, dateFieldId, widgetFilters } = await seedReceipts(app.pool)
   await page.clock.install({ time: current })
   await openApp(page, app)
   await openSection(page, 'Поставки')
@@ -113,16 +113,24 @@ test('поиск, период, итоги, страницы, полная за�
   const records = page.getByTestId('records')
   const rows = isMobile ? records.getByTestId('record') : records.getByRole('row').filter({ has: page.getByTestId('record-actions') })
   const totals = records.getByTestId('table-filter-totals')
-  const toggle = page.getByRole('button', { name: 'Поиск и период', exact: true })
+  const toggle = page.getByRole('button', { name: 'Поиск и отбор', exact: true })
   const search = records.getByRole('searchbox', { name: 'Поиск по тексту и связям', exact: true })
-  const from = records.getByLabel('Дата начала периода', { exact: true })
-  const to = records.getByLabel('Дата конца периода', { exact: true })
+  const clearSearch = records.getByRole('button', { name: 'Очистить поиск', exact: true })
+  const reset = records.getByRole('button', { name: 'Сбросить', exact: true })
+  const from = page.getByLabel('Дата начала периода', { exact: true })
+  const to = page.getByLabel('Дата конца периода', { exact: true })
+  const dateChip = records.getByRole('group', { name: 'Условия отбора' }).getByRole('button', { name: new RegExp(`^${dateHeader}:`) })
+  const dateFilter = async () => {
+    await records.getByRole('button', { name: 'Условие', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: dateHeader, exact: true }).click()
+  }
 
   await expect(rows).toHaveCount(30)
   await expect(totals).toHaveCount(0)
   await expect(search).toHaveCount(0)
   await toggle.press('Enter')
   await expect(search).toBeFocused()
+  await expect(clearSearch).toHaveCount(0)
 
   await search.fill('  ПЛИТКА  ')
   await expect(totals).toContainText('34 записи')
@@ -135,8 +143,8 @@ test('поиск, период, итоги, страницы, полная за�
 
   const sorted = page.waitForRequest(request => tableRequest(request, collectionId)?.orderBy?.[0]?.key === titleFieldId)
   if (isMobile) {
-    await page.getByRole('button', { name: 'Меню раздела', exact: true }).tap()
-    await page.getByRole('menuitem', { name: 'Сортировка', exact: true }).tap()
+    await page.getByRole('button', { name: 'Действия с таблицей', exact: true }).tap()
+    await page.getByRole('menuitem', { name: 'Порядок', exact: true }).tap()
     await page.getByRole('menuitemcheckbox', { name: 'Название ↑', exact: true }).tap()
   }
   else {
@@ -150,22 +158,28 @@ test('поиск, период, итоги, страницы, полная за�
   await expect(rows.first().getByText('Плитка декоративная', { exact: true })).toBeVisible()
 
   await search.fill('мастерск')
+  await dateFilter()
   await enterDate(from, '2020-04-01')
   await enterDate(to, day)
-  await expect(records.getByRole('alert')).toHaveText('Конец периода раньше начала.')
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Конец периода раньше начала.')
   await expect(totals).toHaveCount(0)
   const period = page.waitForRequest(request => {
-    const filter = tableRequest(request, collectionId)?.tableFilter
-    return filter?.from === day && filter.to === day
+    const date = tableRequest(request, collectionId)?.tableFilter?.conditions?.[0]
+    return date?.op === 'dates' && date.from === day && date.to === day
   })
   await enterDate(from, day)
-  expect(tableRequest(await period, collectionId)?.tableFilter).toEqual({ text: 'мастерск', from: day, to: day })
+  expect(tableRequest(await period, collectionId)?.tableFilter).toEqual({
+    text: 'мастерск', conditions: [{ field: { fieldId: dateFieldId }, op: 'dates', from: day, to: day }],
+  })
   await expect(rows).toHaveCount(2)
   await expect(totals).toContainText('2 записи')
   await expect(totals).toContainText('Стоимость 9 007 199 254 740 993,19 ₽')
   await expect(totals).toContainText('Стоимость 25,125 $')
   await expect(rows.getByText('Плитка декоративная', { exact: true })).toBeVisible()
   await expect(rows.getByText(title, { exact: true })).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(from).toBeHidden()
 
   const receipt = rows.filter({ has: page.getByText(title, { exact: true }) })
   const amount = receipt.getByText('9 007 199 254 740 993,19 ₽', { exact: true })
@@ -176,19 +190,21 @@ test('поиск, период, итоги, страницы, полная за�
     await receipt.tap()
   } else {
     await expect(page.getByTestId('chat-messages')).toBeVisible()
-    await amount.click()
+    await receipt.getByTestId('record-actions').click()
   }
   const dialog = page.getByRole('dialog', { name: 'Изменить запись', exact: true })
   await expect(dialog.getByLabel(noteHeader, { exact: true })).toHaveValue(note)
   await expect(dialog.getByLabel(weightHeader, { exact: true })).toHaveValue('62.5')
   await page.keyboard.press('Escape')
-  await expect(receipt).toBeFocused()
-  await receipt.press('Enter')
+  const reopenRecord = isMobile ? receipt : receipt.getByTestId('record-actions')
+  await expect(reopenRecord).toBeFocused()
+  await reopenRecord.press('Enter')
   await expect(dialog.getByLabel('Название', { exact: true })).toHaveValue(title)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 
-  const calendar = records.getByRole('button', { name: 'Календарь: Дата начала периода', exact: true })
+  await dateChip.click()
+  const calendar = page.getByRole('button', { name: 'Календарь: Дата начала периода', exact: true })
   if (isMobile) await calendar.tap()
   else await calendar.press('Enter')
   const firstDay = page.locator('[data-value="2020-03-01"]')
@@ -197,6 +213,7 @@ test('поиск, период, итоги, страницы, полная за�
   else await firstDay.press('Enter')
   await expect(firstDay).toBeHidden()
   await expect(from.locator('[data-segment="day"]')).toHaveText('01')
+  await page.keyboard.press('Escape')
   await search.fill('Краска')
   await search.focus()
   await expect(totals).toContainText('Стоимость 18 200,5 ₽')
@@ -206,10 +223,18 @@ test('поиск, период, итоги, страницы, полная за�
   await expect(search).toBeHidden()
   await expect(totals).toContainText('2 записи')
   await toggle.click()
-  await records.getByRole('button', { name: 'Сбросить отбор', exact: true }).click()
+  await expect(reset).toHaveCount(0)
+  await clearSearch.click()
   await expect(search).toBeFocused()
+  await expect(search).toHaveValue('')
+  await expect(clearSearch).toHaveCount(0)
+  await expect(dateChip).toBeVisible()
+  await expect(totals).toContainText('5 записей')
+  await records.getByRole('button', { name: `Убрать условие: ${dateHeader}`, exact: true }).click()
+  await dateFilter()
   await expect(from.locator('[data-segment="day"]')).toHaveAttribute('data-placeholder', '')
   await expect(to.locator('[data-segment="day"]')).toHaveAttribute('data-placeholder', '')
+  await page.keyboard.press('Escape')
   await expect(totals).toHaveCount(0)
 
   const release = Promise.withResolvers<undefined>()
@@ -272,7 +297,8 @@ test('поиск, период, итоги, страницы, полная за�
   await expect(totals).toContainText(`${weightHeader} 65,75 кг`)
   await page.getByRole('tab', { name: 'Обзор', exact: true }).click()
   await page.getByRole('article', { name: 'Проверка упаковки', exact: true }).getByTestId('widget-open').click()
-  await expect(page.getByTestId('widget-filters')).toContainText('Проверка упаковки')
+  const source = records.getByRole('group', { name: 'Условия отбора' }).getByTestId('table-source-chip')
+  await expect(source).toHaveText('Из карточки «Проверка упаковки»')
   await expect(rows).toHaveCount(1)
   await expect(search).toHaveCount(0)
   await toggle.click()
@@ -280,7 +306,9 @@ test('поиск, период, итоги, страницы, полная за�
   await search.fill('мастерская')
   expect(tableRequest(await combined, collectionId)?.filters).toEqual(widgetFilters)
   await expect(totals).toContainText('1 запись')
-  await page.getByTestId('widget-filters').getByRole('button', { name: 'Сбросить фильтры', exact: true }).click()
+  await expect(reset).toHaveCount(0)
+  await source.getByRole('button', { name: 'Убрать источник «Проверка упаковки»', exact: true }).click()
+  await expect(source).toHaveCount(0)
   await expect(totals).toContainText('34 записи')
   await expect(search).toHaveValue('мастерская')
 })

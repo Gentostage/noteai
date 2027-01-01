@@ -60,6 +60,13 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
         || ('editId' in operation && operation.editId) || ('entries' in operation && operation.photoNames)) scopeViolation()
       if ('undo' in operation) await authorizeAgentUndo(tx, operation.undo, agent.id)
     }
+    if (scope && 'commands' in operation) {
+      for (const command of operation.commands) {
+        if (command.op === 'saveTableFilter' || command.op === 'archiveTableFilter'
+          || (command.op === 'setColumns' && (!agent && !access?.sectionId || command.columns.some(column => column.width !== undefined)))
+          || (command.op === 'setOptionColor' && !agent && !access?.sectionId)) scopeViolation()
+      }
+    }
     if (messageId) await access?.message(messageId)
     if (access && messageId && ('undo' in operation || ('commands' in operation && !operation.verify))) {
       const [photo] = await tx.select({ id: messageFiles.fileId }).from(messageFiles)
@@ -97,7 +104,9 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
     const executed = await executeOperation(tx, operation, {
       timeZone, now, scope, access, messageId, retryGroupIds: context.retryGroupIds,
     })
-    const receipt = await recordOperation(tx, executed, { ...request, currentVersion })
+    const rememberEmpty = !scope && !messageId && 'commands' in operation
+      && operation.commands.some(({ op }) => ['setColumns', 'setOptionColor', 'saveTableFilter', 'archiveTableFilter'].includes(op))
+    const receipt = await recordOperation(tx, executed, { ...request, currentVersion, rememberEmpty })
     const changes = executed.batches.flatMap(b => b.changes)
     if (changes.length) notice = describeChange(changes, {
       affectsChat: 'undo' in operation && 'messageId' in operation.undo, byMessage: !!messageId,

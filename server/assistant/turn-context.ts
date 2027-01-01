@@ -38,6 +38,18 @@ export type Turn = {
 
 const staticSize = (area: ChatArea) => Buffer.byteLength(instructions[area]) + Buffer.byteLength(JSON.stringify(areaSpecs[area]))
 
+// Порядок столбцов и цвета доступны по запросу describeCatalog.
+function sectionCatalog(catalog: Awaited<ReturnType<typeof describeCatalog>>) {
+  return {
+    ...catalog,
+    collections: catalog.collections.map(({ columns, ...table }) => {
+      const hiddenFieldIds = columns?.filter(column => column.hidden).map(column => column.fieldId)
+      return hiddenFieldIds?.length ? { ...table, hiddenFieldIds } : table
+    }),
+    options: catalog.options.map(({ color: _color, ...option }) => option),
+  }
+}
+
 export async function prepareTurn(turn: Turn) {
   const { pool, provider, history, message, signal, timeZone, scope } = turn
   const now = turn.now ?? turn.originalTime ?? new Date()
@@ -66,7 +78,8 @@ export async function prepareTurn(turn: Turn) {
         .where(and(isNull(sections.builtin), eq(sections.archived, false))).orderBy(sections.position),
     }),
   } : scope.sectionId ? {
-    catalog, charts, rules, declinedRules: declined, alreadyApplied, directories: await smallDirectories(pool, catalog, timeZone, scope),
+    catalog: sectionCatalog(catalog), charts, rules, declinedRules: declined, alreadyApplied,
+    directories: await smallDirectories(pool, catalog, timeZone, scope),
   } : {
     catalog: compactCatalog(catalog), rules, declinedRules: declined, proposalId, alreadyApplied,
     charts: charts.map(({ id, title, sectionId }) => ({ id, title, sectionId })),

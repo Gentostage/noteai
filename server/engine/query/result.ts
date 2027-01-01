@@ -1,4 +1,4 @@
-import type { CellValue, QueryResult, QueryTotals } from '../../../shared/model'
+import type { CellValue, QueryResult, QueryTotals, TableGroup } from '../../../shared/model'
 import type { Tx } from '../../db'
 import { EngineError } from '../errors'
 import { incompatibleUnits } from './aggregates'
@@ -14,6 +14,7 @@ export type ResultRow = {
   record_id?: string
   record_version?: number
   totals?: QueryTotals
+  groups?: TableGroup[]
 } & Record<string, CellValue>
 
 function limitRowHistory(
@@ -71,6 +72,7 @@ export async function finishQuery(tx: Tx, calendar: QueryCalendar, prepared: Pre
   return {
     ...(!grouped && prepared.timing ? { plannedIds: page.filter(row => row.record_planned).map(row => row.record_id!) } : {}),
     ...(rows[0]?.totals ? { totals: rows[0].totals } : {}),
+    ...(rows[0]?.groups ? { groups: rows[0].groups } : {}),
     columns: resultColumns(visible),
     rows: resultRows(page, values, prepared),
   }

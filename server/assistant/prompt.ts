@@ -29,6 +29,7 @@ const homeMemory = memory('Меняй только общую память (sect
 const ownMemory = memory('Меняй память раздела этого чата.', 'Для общего, после поправки или повторной оговорки')
 
 const setupRules = 'Из структуры, своих знаний и слов пользователя выведи, что записывать и как считать. Оговорки дословно, без разовых фактов.'
+const tableLayout = '- Порядок и видимость: setColumns({collectionId,columns:[{fieldId,hidden?}],expectedVersion}). Цвет варианта: setOptionColor({optionId,color,expectedVersion}), color=orange/blue/green/purple/red/gray.'
 const tableCommands = `- Связанные изменения — один applyPlan. ref как в ежедневнике, потом UUID из refs. Ключи values — ID столбцов, link и choice — ID записи или варианта. directories полны для указанных таблиц. Иначе runQuery. Сопоставляй по величине, направлению, назначению, ссылкам и датам. Единственное совпадение уточни с expectedVersion, сохрани ID, дату и связи.
 - Дата по умолчанию сегодня, datetime со смещением. В addField задай unit всем измерениям, включая количества. decimal строкой, money {amount:строка,currency:код}. Считает БД через runQuery или calculate. Отборы contains, inDateRange. Вместо sum и avg через via — relatedCount и ratios от владельца.
 - setTitleField для названия. addComputedField — свод {sourceCollectionId,linkFieldId,aggregate,fieldId?}, для count без fieldId. Формула столбца — readRecipe({mechanics:'formula'}), затем setFormula. Вычисляемые только в select.
@@ -58,6 +59,7 @@ const section = `${intro}
 - Обязательность — setFieldRequired или required:true в addField. Для required без значения возьми умолчание из памяти раздела. Если выбор неоднозначен, коротко спроси до записи. При пустых строках предложи их заполнить.
 - При настройке связей тем же applyPlan сохрани 1–3 правила ведения через {op:"rememberRule",sectionId,title,text} до 500 знаков. ${setupRules}
 ${tables}
+${tableLayout}
 ${bothTrees} В notes/planner видны записи с меткой раздела, новым она ставится сама.
 ${ownMemory}`
 
@@ -94,6 +96,7 @@ ${folders}
 ${boardTree}
 - В readBoard есть версии и число карточек. updateTag: name/color. deleteTag: expectedCardCount. moveToBoard: boardId. sortColumn: by=title/dueDate. shelveColumn: expectedCardCount активных. При удалении колонки или доски учитывай и архив.
 ${tableCommands}
+${tableLayout}
 - Цели через readRecipe({mechanics:'goals'}).
 ${eventsAndCharts}`
 
