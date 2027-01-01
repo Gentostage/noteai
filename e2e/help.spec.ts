@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { readHelpContent } from '../server/help/content'
 import { png } from '../tests/image-fixtures'
 import { expect, openApp, openChat, openSection, test } from './server'
 
@@ -6,25 +7,31 @@ const title = (page: Page, name: string) => page.getByRole('heading', { name, ex
 const topics = (page: Page) => page.getByRole('navigation', { name: 'Темы справки' })
 const composer = (page: Page) => page.getByRole('textbox', { name: 'Сообщение', exact: true })
 
-test('Гость находит статью, открывает месяц карты и входит в приложение на той же странице', async ({ app, page }) => {
+test('Гость находит статью, открывает карту одним списком и входит со страницы статьи', async ({ app, page }) => {
   await page.goto(app.origin + '/help')
   await page.getByRole('searchbox', { name: 'Найти в справке' }).fill('канбан')
   await topics(page).getByRole('link', { name: 'Доски' }).click()
   await expect(page).toHaveURL(app.origin + '/help/boards')
   await expect(title(page, 'Доски')).toBeVisible()
   await expect(page.getByRole('button', { name: /В чат/ })).toHaveCount(0)
-  const plan = page.getByRole('article').locator('a[href^="/roadmap?month="]')
-  const monthLink = await plan.getAttribute('href')
-  expect(monthLink).toMatch(/^\/roadmap\?month=\d{4}-\d{2}$/)
-  await plan.click()
-  await expect(page).toHaveURL(app.origin + monthLink)
-  await expect(page.getByRole('heading', { name: 'Сейчас', exact: true })).toBeVisible()
-  const month = new URL(page.url()).searchParams.get('month')
-  const details = page.locator(`[data-roadmap-month="${month}"]`)
-  await expect(details).toHaveAttribute('open', '')
-  await expect(details.locator('summary')).toBeInViewport()
+  const { features } = readHelpContent().roadmap
+  const current = features.filter(item => item.status === 'now')
+  const next = features.filter(item => item.status === 'next')
+  const plan = [...current, ...next].find(item => item.topics.includes('boards'))!
+  const article = page.getByRole('article')
+  await expect(article.getByText('В планах: ' + plan.title, { exact: true })).toBeVisible()
+  await article.getByRole('link', { name: plan.title, exact: true }).click()
+  await expect(page).toHaveURL(app.origin + '/roadmap')
+  await expect(title(page, 'Карта')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText([
+    ...(current.length ? ['Сейчас'] : []), 'Дальше', 'Недавно готово',
+  ])
+  const upcoming = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Дальше', exact: true }) })
+  await expect(upcoming.getByRole('listitem')).toHaveCount(next.length)
+  await expect(upcoming.getByRole('listitem')).toContainText(next.map(item => item.title))
+  await expect(upcoming.getByRole('listitem').last()).toBeVisible()
   await page.reload()
-  await expect(details.locator('summary')).toBeInViewport()
+  await expect(title(page, 'Карта')).toBeInViewport()
   await page.goBack()
   await expect(title(page, 'Доски')).toBeVisible()
   await page.getByRole('link', { name: 'Войти' }).click()
@@ -52,6 +59,9 @@ test('Неизвестная тема показывает список, из н
   await page.getByRole('link', { name: 'Как работает', exact: true }).first().click()
   await expect(page.getByRole('article')).toBeVisible()
   await expect(page).toHaveURL(/\/help\/[a-z-]+$/)
+  await page.goto(app.origin + '/roadmap?month=2027-06')
+  await expect(title(page, 'Карта')).toBeInViewport()
+  await expect(page.getByRole('heading', { name: 'Дальше', exact: true })).toBeVisible()
 })
 
 test('Панель, Ctrl+K и «В чат» сохраняют открытый чат и черновик без отправки', async ({ app, page, isMobile }) => {

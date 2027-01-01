@@ -2,7 +2,7 @@
 import type { Roadmap } from '#shared/help'
 import source from '../../docs/index.html?raw'
 import roadmap from '../../docs/roadmap.json'
-import { bindExamples, showStages } from '../../docs/site/landing.js'
+import { bindExamples, showNextFeatures } from '../../docs/site/landing.js'
 import '../../docs/site/landing.css'
 import '../../docs/site/navigation.css'
 
@@ -20,7 +20,7 @@ onMounted(() => {
     link.hidden = false
   }
   bindExamples(root)
-  showStages(root, roadmap as Roadmap, true)
+  showNextFeatures(root, roadmap as Roadmap)
   host.value!.replaceChildren(root)
 })
 </script>

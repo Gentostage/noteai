@@ -1,1014 +1,233 @@
 {
-  "months": [
-    {
-      "month": "2027-01",
-      "title": "Записал, проверил, поправил"
-    },
-    {
-      "month": "2027-02",
-      "title": "Свои данные внутри"
-    },
-    {
-      "month": "2027-03",
-      "title": "Понятные цифры"
-    },
-    {
-      "month": "2027-04",
-      "title": "Помощник приходит сам"
-    },
-    {
-      "month": "2027-05",
-      "title": "Заметки и поиск"
-    },
-    {
-      "month": "2027-06",
-      "title": "Планирование"
-    },
-    {
-      "month": "2027-07",
-      "title": "Разные виды таблицы"
-    },
-    {
-      "month": "2027-08",
-      "title": "Гибкие таблицы"
-    },
-    {
-      "month": "2027-09",
-      "title": "Работа без сети и телефон"
-    },
-    {
-      "month": "2027-10",
-      "title": "Доступ для агентов и программ"
-    },
-    {
-      "month": "2027-11",
-      "title": "Компьютер и файлы"
-    },
-    {
-      "month": "2027-12",
-      "title": "Друзья и надёжность"
-    }
-  ],
   "features": [
     {
-      "id": "record-link-in-reply",
-      "title": "Ссылка на строку из ответа",
-      "description": "Открыть конкретную запись таблицы по ссылке в ответе чата о записи.",
-      "month": "2027-01",
-      "status": "now",
-      "reserve": false,
+      "id": "boards-in-depth",
+      "title": "Доски: теги, сроки и отбор",
+      "description": "Отмечать карточки цветными тегами, ставить срок, видеть «3 из 5» по чек-листу и быстро находить нужное. Копировать карточку, перенести её на другую доску и убрать готовое в архив.",
+      "status": "next",
       "topics": [
-        "chat",
-        "tables"
+        "boards"
       ]
     },
     {
-      "id": "category-filter",
-      "title": "Отбор по категории",
-      "description": "Отобрать строки таблицы по значению из списка вариантов или по записи из связанной таблицы.",
-      "month": "2027-01",
+      "id": "agent-access",
+      "title": "Доступ для агентов по MCP",
+      "description": "Подключить своего агента, чтобы он читал, анализировал и правил данные. Права задаёт ключ, все действия видны в журнале, правки отменяются.",
       "status": "next",
-      "reserve": false,
       "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "number-filter",
-      "title": "Отбор по числу",
-      "description": "Отобрать строки таблицы по диапазону чисел, например суммы от 5 000 до 20 000 ₽.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "widget-group-drilldown",
-      "title": "Раскрыть группу в карточке",
-      "description": "Нажать на группу в карточке обзора, например «Продукты», и увидеть записи только из неё.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "cards",
-        "tables"
-      ]
-    },
-    {
-      "id": "bulk-record-actions",
-      "title": "Действие с несколькими записями",
-      "description": "Сменить категорию сразу у нескольких выбранных строк, а удаление таких строк добавить отдельно, если хватит времени.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "repeat-record",
-      "title": "«Повторить» запись",
-      "description": "Создать новую запись по образцу прежней вместе со всеми её вложенными строками.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables",
-        "parts"
-      ]
-    },
-    {
-      "id": "previous-field-value",
-      "title": "Прошлое значение при вводе",
-      "description": "Видеть рядом с полем, какое значение было в прошлой записи.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "record-shortcuts",
-      "title": "Частые записи кнопкой",
-      "description": "Закрепить частую запись, например «Кофе, 250 ₽», и добавлять её одним нажатием.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables",
-        "quick"
-      ]
-    },
-    {
-      "id": "stop-chat-reply",
-      "title": "Остановить ответ",
-      "description": "Остановить долгий ответ чата и сохранить изменения, которые уже записаны.",
-      "month": "2027-01",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "chat",
+        "account",
         "journal"
       ]
     },
     {
-      "id": "chat-send-after-reconnect",
-      "title": "Отправка при плохой связи",
-      "description": "Поставить сообщение в очередь при плохой связи для автоматической отправки после возвращения сети.",
-      "month": "2027-01",
+      "id": "tables-in-depth",
+      "title": "Таблицы: отбор, группы и правка на месте",
+      "description": "Отобрать записи по любому столбцу, сгруппировать с итогами и открыть такой отбор прямо из карточки обзора. Править значения в ячейке, настраивать столбцы без чата и менять несколько записей сразу.",
       "status": "next",
-      "reserve": false,
       "topics": [
-        "chat"
-      ]
-    },
-    {
-      "id": "csv-import",
-      "title": "Импорт CSV",
-      "description": "Проверить при импорте CSV, какие строки будут добавлены, какие уже совпадают и где есть ошибки, а затем подтвердить запись.",
-      "month": "2027-02",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "data",
-        "tables"
-      ]
-    },
-    {
-      "id": "repeat-import-without-duplicates",
-      "title": "Повторный импорт без дублей",
-      "description": "При повторном импорте выгрузки, например выписки, добавить только новые строки.",
-      "month": "2027-02",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "data",
-        "tables"
-      ]
-    },
-    {
-      "id": "saved-import-column-mapping",
-      "title": "Запомненное соответствие столбцов",
-      "description": "Запомнить соответствие столбцов при импорте и применить его к следующему файлу того же вида.",
-      "month": "2027-02",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "data",
-        "tables"
-      ]
-    },
-    {
-      "id": "csv-import-in-chat",
-      "title": "Импорт CSV в чате",
-      "description": "Прикрепить CSV к сообщению в чате раздела и подтвердить импорт строк.",
-      "month": "2027-02",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "chat",
-        "data",
+        "tables",
+        "cards",
         "files"
       ]
     },
     {
-      "id": "table-record-attachments",
-      "title": "Файлы в записях таблиц",
-      "description": "Прикрепить чек или договор к записи таблицы.",
-      "month": "2027-02",
+      "id": "planner-in-depth",
+      "title": "Ежедневник: неделя, перенос и приоритеты",
+      "description": "Видеть неделю по часам и перетаскивать дела. Вводить «позвонить завтра в 10» одной строкой, переносить просроченное сразу и отмечать важное.",
       "status": "next",
-      "reserve": false,
       "topics": [
-        "files",
-        "tables"
+        "planner"
       ]
     },
     {
-      "id": "single-table-export",
-      "title": "Выгрузка одной таблицы",
-      "description": "Скачать строки одной таблицы с текущим отбором в формате CSV или Excel.",
-      "month": "2027-02",
+      "id": "notes-in-depth",
+      "title": "Заметки: меню вставки, таблицы и теги",
+      "description": "Вставлять заголовок, таблицу или картинку через «/», править таблицы без разметки и находить заметки по тегам. Сослаться на нужный заголовок, найти и заменить текст, начать с шаблона.",
       "status": "next",
-      "reserve": false,
       "topics": [
-        "data",
-        "tables"
+        "notes",
+        "editor"
       ]
     },
     {
-      "id": "paste-table-cells",
-      "title": "Вставка из буфера",
-      "description": "Скопировать несколько ячеек и вставить их сразу в таблицу.",
-      "month": "2027-02",
+      "id": "quick-record-entry",
+      "title": "Быстрый ввод записей",
+      "description": "Повторить прошлую тренировку одним нажатием, видеть рядом с полем прошлое значение и добавлять частые записи кнопкой, например «Кофе, 250 ₽».",
       "status": "next",
-      "reserve": true,
       "topics": [
         "tables",
-        "data"
+        "parts",
+        "quick"
       ]
     },
     {
-      "id": "excel-import",
-      "title": "Импорт Excel",
-      "description": "Выбрать лист книги Excel и проверить новые строки, совпадения и ошибки перед импортом.",
-      "month": "2027-02",
+      "id": "chat-comfort",
+      "title": "Удобный чат",
+      "description": "Открыть запись прямо из ответа и остановить долгий ответ. Сообщение без сети отправится само, когда связь вернётся.",
       "status": "next",
-      "reserve": true,
-      "topics": [
-        "data",
-        "tables"
-      ]
-    },
-    {
-      "id": "find-duplicate-records",
-      "title": "Поиск дублей",
-      "description": "Найти похожие записи в таблице и выбрать, какие из них лишние.",
-      "month": "2027-02",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables",
-        "data"
-      ]
-    },
-    {
-      "id": "section-from-file",
-      "title": "Новый раздел из файла",
-      "description": "Загрузить файл с таблицей на Главной и получить готовый раздел.",
-      "month": "2027-02",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "data",
-        "home",
-        "tables"
-      ]
-    },
-    {
-      "id": "shared-overview-month",
-      "title": "Общий месяц обзора",
-      "description": "Переключить месяц сразу для всех карточек обзора, зависящих от даты.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "cards"
-      ]
-    },
-    {
-      "id": "share-and-remainder",
-      "title": "Доли и «Остальное»",
-      "description": "Видеть долю каждой показанной категории, общую долю остальных и итог под списком.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "cards"
-      ]
-    },
-    {
-      "id": "saved-table-filter",
-      "title": "Сохранённый отбор",
-      "description": "Сохранить отбор и порядок строк таблицы под своим названием, чтобы вернуться к ним позже.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "table-row-groups",
-      "title": "Группы в таблице",
-      "description": "Сгруппировать строки таблицы по категориям и увидеть итог каждой группы.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "activity-calendar",
-      "title": "Карта активности",
-      "description": "Увидеть в календаре дни с записями и пропуски для любой таблицы.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "cards",
-        "tables"
-      ]
-    },
-    {
-      "id": "compare-periods-chart",
-      "title": "Два периода на графике",
-      "description": "Сравнить текущий и прошлый месяцы на одном графике.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "cards"
-      ]
-    },
-    {
-      "id": "pivot-widget",
-      "title": "Сводная карточка",
-      "description": "Показать в карточке обзора сводку с категориями в строках и месяцами в столбцах.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "cards",
-        "tables"
-      ]
-    },
-    {
-      "id": "stacked-monthly-chart",
-      "title": "Столбики с составом",
-      "description": "Увидеть по цветным частям столбиков, из чего сложился итог каждого месяца.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "cards"
-      ]
-    },
-    {
-      "id": "weekday-hour-activity",
-      "title": "Дни недели и часы",
-      "description": "Понять, в какие дни недели и часы траты или тренировки случаются чаще.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "cards",
-        "tables"
-      ]
-    },
-    {
-      "id": "period-end-forecast",
-      "title": "Прогноз на конец периода",
-      "description": "Оценить итог к концу периода при текущем темпе.",
-      "month": "2027-03",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "cards",
-        "goals"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "scheduled-summary",
-      "title": "Сводка по расписанию",
-      "description": "Получать по расписанию сводку, например итоги недели, без вызова модели.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "remind",
-        "cards"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "scheduled-task-list",
-      "title": "Список заданий по расписанию",
-      "description": "Посмотреть запуски заданий по расписанию, изменить задание или поставить его на паузу.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "remind"
-      ]
-    },
-    {
-      "id": "scheduled-task-budget",
-      "title": "Предел расхода на задания",
-      "description": "Задать отдельный бюджет для заданий по расписанию и видеть стоимость каждого запуска.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "costs",
-        "remind"
-      ]
-    },
-    {
-      "id": "scheduled-model-questions",
-      "title": "Задания с моделью",
-      "description": "Задать свой вопрос помощнику и получать ответ по расписанию.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": false,
       "topics": [
         "chat",
-        "remind",
-        "costs"
+        "tables"
       ]
     },
     {
-      "id": "goal-limit-alert",
-      "title": "Уведомление о цели",
-      "description": "Получить уведомление, когда лимит по цели почти исчерпан.",
-      "month": "2027-04",
+      "id": "ask-all-notes",
+      "title": "Вопрос по всем заметкам",
+      "description": "Спросить обо всём, что записано в заметках, и получить ответ со ссылками на нужные абзацы. Поиск найдёт и по смыслу, даже если слова другие.",
       "status": "next",
-      "reserve": false,
       "topics": [
+        "notes",
+        "search",
+        "chat"
+      ]
+    },
+    {
+      "id": "overview-month-comparison",
+      "title": "Обзор за любой месяц",
+      "description": "Переключить месяц сразу для всех карточек обзора и сравнить его с прошлым на одном графике. Увидеть, из каких категорий сложился итог и какова доля каждой.",
+      "status": "next",
+      "topics": [
+        "cards"
+      ]
+    },
+    {
+      "id": "scheduled-assistant",
+      "title": "Помощник по расписанию",
+      "description": "Получать утром план дня, в конце недели итоги, а в выбранное время ответ на свой вопрос. Узнавать заранее, что лимит почти исчерпан или подходит срок. Любое задание можно остановить.",
+      "status": "next",
+      "topics": [
+        "chat",
+        "planner",
         "goals",
         "remind"
       ],
       "confirm": true
     },
     {
-      "id": "memory-rules-in-reply",
-      "title": "Правила в ответе",
-      "description": "Увидеть в ответе, какие правила из памяти получил помощник, и сразу поправить их.",
-      "month": "2027-04",
+      "id": "file-import",
+      "title": "Импорт CSV и Excel",
+      "description": "Загрузить выписку или таблицу из файла и до записи проверить новые строки, дубли и ошибки. В следующий раз добавятся только новые строки. Любую таблицу можно скачать обратно.",
       "status": "next",
-      "reserve": false,
-      "topics": [
-        "memory",
-        "chat"
-      ]
-    },
-    {
-      "id": "morning-plan",
-      "title": "План на утро",
-      "description": "Получать утром одним сообщением список дел, сроков и встреч.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "planner",
-        "remind"
-      ]
-    },
-    {
-      "id": "table-deadline-reminder",
-      "title": "Напоминания о сроках из таблиц",
-      "description": "Получить напоминание за день до срока, указанного в записи таблицы.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "remind",
-        "tables"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "section-data-check",
-      "title": "Проверка раздела",
-      "description": "Найти в разделе записи с пустыми категориями, дубли и необычные суммы.",
-      "month": "2027-04",
-      "status": "next",
-      "reserve": true,
       "topics": [
         "tables",
+        "data",
         "chat"
       ]
     },
     {
-      "id": "suggested-action-button",
-      "title": "Предложенное действие кнопкой",
-      "description": "Запустить предложенный в ответе помощника следующий шаг нажатием кнопки.",
-      "month": "2027-04",
+      "id": "windows-client",
+      "title": "Приложение для Windows",
+      "description": "Открывать NoteAI в своём окне, записывать горячей клавишей поверх любой программы и получать уведомления. Обновляется само.",
       "status": "next",
-      "reserve": true,
       "topics": [
-        "chat"
-      ]
+        "account",
+        "quick",
+        "remind"
+      ],
+      "confirm": true
     },
     {
-      "id": "search-jump-to-match",
-      "title": "Переход к найденному абзацу",
-      "description": "Перейти из результата Ctrl+K прямо к абзацу, в котором найдено совпадение.",
-      "month": "2027-05",
+      "id": "obsidian-folder",
+      "title": "Импорт Obsidian и папка заметок",
+      "description": "В приложении для Windows выбрать папку Obsidian, и заметки со ссылками и картинками появятся в NoteAI. Заметки NoteAI можно править и в файлах на компьютере, даже без сети, а при расхождении выбрать нужную версию.",
       "status": "next",
-      "reserve": false,
-      "topics": [
-        "search",
-        "notes"
-      ]
-    },
-    {
-      "id": "saved-searches",
-      "title": "Сохранённые поисковые запросы",
-      "description": "Сохранить частый поисковый запрос и повторять его одним нажатием.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "search"
-      ]
-    },
-    {
-      "id": "ask-all-notes",
-      "title": "Вопрос по всем заметкам",
-      "description": "Задать вопрос по всем заметкам и получить ответ со ссылками на подходящие абзацы.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": false,
       "topics": [
         "notes",
+        "data",
+        "files"
+      ]
+    },
+    {
+      "id": "iphone-app",
+      "title": "Приложение для iPhone",
+      "description": "Работать с чатом и записями в приложении и получать уведомления. Отправлять в NoteAI ссылки и фото из других программ, начинать запись с виджета.",
+      "status": "next",
+      "topics": [
+        "account",
         "chat",
-        "search"
+        "remind",
+        "quick",
+        "photo"
       ]
     },
     {
-      "id": "daily-note",
-      "title": "Заметка дня",
-      "description": "Вести одну заметку на дату и открывать её из календаря.",
-      "month": "2027-05",
+      "id": "table-views",
+      "title": "Свои виды таблицы",
+      "description": "Переключаться между видами одной таблицы: списком, карточками с фотографиями или календарём. В каждом свои столбцы, порядок и цвет строк.",
       "status": "next",
-      "reserve": false,
-      "topics": [
-        "notes",
-        "planner"
-      ]
-    },
-    {
-      "id": "markdown-table-editing",
-      "title": "Правка таблиц Markdown",
-      "description": "Добавлять строки и столбцы в таблицу Markdown без ручной правки разметки.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "editor",
-        "notes"
-      ]
-    },
-    {
-      "id": "note-templates",
-      "title": "Шаблоны заметок",
-      "description": "Создавать заметку с готовой структурой по шаблону.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "notes",
-        "editor"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "note-tags",
-      "title": "Теги заметок",
-      "description": "Отобрать заметки по метке, например #ремонт.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "search"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "note-backlink-filter",
-      "title": "Отбор по ссылкам",
-      "description": "Отобрать все заметки, которые ссылаются на выбранную заметку.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "search"
-      ]
-    },
-    {
-      "id": "widget-in-note",
-      "title": "Карточка в заметке",
-      "description": "Вставить в заметку график или таблицу, которые отображают актуальные данные.",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "cards"
-      ]
-    },
-    {
-      "id": "semantic-search",
-      "title": "Поиск по смыслу",
-      "description": "Найти заметку о ремонте, даже если в тексте нет слова «ремонт».",
-      "month": "2027-05",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "search",
-        "notes"
-      ]
-    },
-    {
-      "id": "calendar-task-drag",
-      "title": "Перенос дела в календаре",
-      "description": "Перетащить дело в календаре на другой час или день.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "planner"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "calendar-task-resize",
-      "title": "Изменение длительности в календаре",
-      "description": "Изменить длительность встречи в календаре, потянув мышью за её край.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "planner"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "weekly-calendar-grid",
-      "title": "Неделя в календарной сетке",
-      "description": "Увидеть семь дней недели в календарной сетке с разбивкой по часам.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "planner"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "unscheduled-task-sidebar",
-      "title": "Дела без даты сбоку",
-      "description": "Перетащить дело без даты из бокового списка на выбранный день календаря.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "planner"
-      ]
-    },
-    {
-      "id": "reschedule-overdue-tasks",
-      "title": "Перенос просроченных дел",
-      "description": "Перенести просроченные дела сразу на сегодня или выбрать для них другие дни.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "planner"
-      ]
-    },
-    {
-      "id": "task-from-note-line",
-      "title": "Дело из строки заметки",
-      "description": "Превратить пункт списка в заметке в дело со ссылкой на заметку.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "planner",
-        "notes",
-        "editor"
-      ]
-    },
-    {
-      "id": "find-free-time",
-      "title": "Найти время",
-      "description": "Попросить помощника найти свободное время, например два часа на этой неделе.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "planner",
-        "chat"
-      ]
-    },
-    {
-      "id": "move-card-between-boards",
-      "title": "Карточка на другую доску",
-      "description": "Перенести карточку на другую доску прямо с экрана доски.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "boards"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "planner-calendar-export",
-      "title": "Дела в календаре телефона",
-      "description": "Показать дела NoteAI в календаре телефона.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "planner",
-        "data"
-      ]
-    },
-    {
-      "id": "external-calendar",
-      "title": "Внешний календарь",
-      "description": "Показать рабочие встречи из внешнего календаря рядом с делами NoteAI.",
-      "month": "2027-06",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "planner"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "table-view-switcher",
-      "title": "Переключатель видов",
-      "description": "Переключаться между видами одной таблицы, у каждого из которых свой отбор.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "table-column-layout",
-      "title": "Столбцы под себя",
-      "description": "Скрывать столбцы, менять их порядок и ширину в таблице.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "record-card-view",
-      "title": "Записи карточками",
-      "description": "Показать записи таблицы карточками с фотографиями.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": false,
       "topics": [
         "tables",
         "photo"
       ]
     },
     {
-      "id": "conditional-record-color",
-      "title": "Цвет по условию",
-      "description": "Выделять записи таблицы цветом по условию, например просроченные красным, а оплаченные серым.",
-      "month": "2027-07",
+      "id": "table-fields",
+      "title": "Новые поля и подсказки в таблицах",
+      "description": "Выбирать несколько меток в одном поле, хранить ссылки и длительность. Получать подсказку категории, заполнять пустые ячейки и не пропускать ошибочные значения.",
       "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "record-links-to-entries",
-      "title": "Записи в заметках и на досках",
-      "description": "Связать запись таблицы, например заказ, с заметкой или карточкой доски.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables",
-        "notes",
-        "boards"
-      ]
-    },
-    {
-      "id": "table-calendar-view",
-      "title": "Записи по датам",
-      "description": "Показать записи таблицы с датами в виде календаря.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables",
-        "planner"
-      ]
-    },
-    {
-      "id": "table-board-view",
-      "title": "Доска из таблицы",
-      "description": "Показать таблицу доской и перемещать записи из одной стадии в другую.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables",
-        "boards"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "rich-note-in-record",
-      "title": "Заметка внутри записи",
-      "description": "Хранить длинный текст с разметкой в записи таблицы.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables",
-        "notes",
-        "editor"
-      ]
-    },
-    {
-      "id": "quick-record-form",
-      "title": "Быстрая форма записи",
-      "description": "Вводить главные поля записи в короткой форме на отдельном экране.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables",
-        "quick"
-      ]
-    },
-    {
-      "id": "inline-cell-editing",
-      "title": "Правка в ячейке",
-      "description": "Исправить значение прямо в ячейке таблицы, не открывая запись.",
-      "month": "2027-07",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "manual-table-columns",
-      "title": "Настройка столбцов вручную",
-      "description": "Добавлять, переименовывать и убирать столбцы напрямую в таблице.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "field-value-validation",
-      "title": "Проверка значений в таблице",
-      "description": "Задать правило проверки поля, например ограничить максимальную сумму.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "table-record-history",
-      "title": "История записи",
-      "description": "Узнать, кто и когда изменил запись таблицы, и вернуть прежнюю версию.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "journal",
-        "tables"
-      ]
-    },
-    {
-      "id": "section-copy",
-      "title": "Копия раздела",
-      "description": "Скопировать устройство раздела без данных для себя или для другого человека.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "tables",
-        "data"
-      ]
-    },
-    {
-      "id": "field-value-suggestion",
-      "title": "Подсказка значения",
-      "description": "Получить подсказку при заполнении поля, например категорию по правилу раздела.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": false,
       "topics": [
         "tables",
         "memory"
       ]
     },
     {
-      "id": "column-backfill",
-      "title": "Автозаполнение столбца",
-      "description": "Проверить предложенные значения и заполнить ими пустые ячейки старых записей.",
-      "month": "2027-08",
+      "id": "table-record-history",
+      "title": "История записи",
+      "description": "Посмотреть, кто и когда менял запись таблицы, и вернуть прежнюю версию.",
       "status": "next",
-      "reserve": true,
       "topics": [
+        "journal",
         "tables"
       ]
     },
     {
-      "id": "multi-select-field",
-      "title": "Несколько вариантов в поле",
-      "description": "Выбрать несколько значений в одном поле, например отметить две метки.",
-      "month": "2027-08",
+      "id": "tables-and-boards",
+      "title": "Таблицы, доски и заметки вместе",
+      "description": "Показать таблицу доской и менять стадию перетаскиванием. Связать запись с заметкой или карточкой.",
       "status": "next",
-      "reserve": true,
       "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "url-and-duration-fields",
-      "title": "Поля для ссылок и длительности",
-      "description": "Хранить адреса ссылок и длительность в специально предназначенных для них столбцах.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables"
-      ]
-    },
-    {
-      "id": "conditional-formulas",
-      "title": "Формулы с условием",
-      "description": "Задать формулу, которая выбирает способ расчёта по условию, например сравнивает значение с нормой.",
-      "month": "2027-08",
-      "status": "next",
-      "reserve": true,
-      "topics": [
+        "boards",
         "tables",
-        "cards"
+        "notes"
       ],
       "confirm": true
     },
     {
-      "id": "date-formulas",
-      "title": "Формулы с датами",
-      "description": "Вычислять значения на основе дат, например число дней до срока.",
-      "month": "2027-08",
+      "id": "tasks-from-notes",
+      "title": "Дела из заметок и свободное время",
+      "description": "Превратить строку заметки в дело одним нажатием и попросить помощника найти свободное время, например два часа на этой неделе.",
       "status": "next",
-      "reserve": true,
       "topics": [
-        "tables",
-        "cards"
-      ],
-      "confirm": true
+        "planner",
+        "notes",
+        "chat"
+      ]
     },
     {
-      "id": "offline-reading",
-      "title": "Просмотр без сети",
-      "description": "Просматривать недавние и избранные данные без подключения к сети.",
-      "month": "2027-09",
+      "id": "cards-in-notes",
+      "title": "Графики и карточки в заметках",
+      "description": "Вставить в заметку график или карточку, где данные всегда свежие.",
       "status": "next",
-      "reserve": false,
+      "topics": [
+        "notes",
+        "cards"
+      ]
+    },
+    {
+      "id": "activity-calendar",
+      "title": "Календарь активности",
+      "description": "Увидеть, в какие дни были записи, а в какие пропуски, и понять, на какие дни недели и часы приходится больше всего трат или тренировок.",
+      "status": "next",
+      "topics": [
+        "cards",
+        "tables"
+      ]
+    },
+    {
+      "id": "offline-work",
+      "title": "Работа без сети",
+      "description": "Открывать недавнее и добавлять записи без связи. Когда сеть вернётся, всё сохранится само, а при расхождении можно выбрать нужную версию.",
+      "status": "next",
       "topics": [
         "data",
         "tables",
@@ -1016,467 +235,44 @@
       ]
     },
     {
-      "id": "offline-table-records",
-      "title": "Записи таблиц без сети",
-      "description": "Добавить строку таблицы без связи и синхронизировать её после возвращения сети.",
-      "month": "2027-09",
+      "id": "save-from-browser-and-mail",
+      "title": "Сохранение из браузера и почты",
+      "description": "Сохранить статью из браузера в заметки или переслать письмо и получить из него дело.",
       "status": "next",
-      "reserve": false,
       "topics": [
-        "tables",
+        "notes",
+        "planner",
+        "files"
+      ]
+    },
+    {
+      "id": "calendar-connections",
+      "title": "Связь с другими календарями",
+      "description": "Видеть дела NoteAI в календаре телефона, а рабочие встречи рядом с делами.",
+      "status": "next",
+      "topics": [
+        "planner",
         "data"
-      ]
+      ],
+      "confirm": true
     },
     {
-      "id": "offline-conflict-resolution",
-      "title": "Разбор расхождений",
-      "description": "Выбрать, какую версию записи сохранить, если её меняли в двух местах.",
-      "month": "2027-09",
+      "id": "inviting-friends",
+      "title": "Приглашение друзей и надёжность",
+      "description": "Помочь новому человеку начать за пять минут и показать заметку по ссылке без входа. К этому времени копии хранятся вне сервера, а войти можно без пароля.",
       "status": "next",
-      "reserve": false,
-      "topics": [
-        "data",
-        "tables"
-      ]
-    },
-    {
-      "id": "iphone-app-foundation",
-      "title": "Основа приложения iPhone",
-      "description": "Войти в аккаунт, общаться в чате и добавлять записи на экранах приложения для iPhone.",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
       "topics": [
         "account",
-        "chat",
-        "tables"
-      ]
-    },
-    {
-      "id": "iphone-app-notifications",
-      "title": "Уведомления приложения для iPhone",
-      "description": "Получать на iPhone уведомления о напоминаниях и ответах заданий.",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "remind",
-        "chat"
-      ]
-    },
-    {
-      "id": "iphone-share-to-noteai",
-      "title": "«Поделиться» в NoteAI",
-      "description": "Отправить ссылку, фото или текст из другого приложения в NoteAI через меню iPhone «Поделиться».",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "files",
-        "notes",
-        "photo"
-      ]
-    },
-    {
-      "id": "iphone-number-widget",
-      "title": "Виджет с числом на iPhone",
-      "description": "Видеть остаток или число по цели в виджете на экране iPhone.",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "cards",
-        "goals"
-      ]
-    },
-    {
-      "id": "iphone-quick-entry-widget",
-      "title": "Виджет быстрой записи на iPhone",
-      "description": "Начать ввод или диктовку записи одним нажатием на виджет iPhone.",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "quick",
-        "chat"
-      ]
-    },
-    {
-      "id": "iphone-document-capture",
-      "title": "Съёмка документа",
-      "description": "Снять документ на iPhone, выровнять снимок и отправить его в чат.",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "photo",
-        "files",
-        "chat"
-      ]
-    },
-    {
-      "id": "iphone-face-lock",
-      "title": "Защита приложения распознаванием лица",
-      "description": "Защитить приложение на iPhone от посторонних с помощью распознавания лица.",
-      "month": "2027-09",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "account"
-      ]
-    },
-    {
-      "id": "agent-access-keys",
-      "title": "Ключи доступа",
-      "description": "Выдавать ключи доступа агентам и программам, ограничивать их права и отзывать ключи.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account"
+        "data",
+        "home"
       ],
       "confirm": true
-    },
-    {
-      "id": "agent-access-log",
-      "title": "Журнал обращений",
-      "description": "Узнать по журналу, какой агент просматривал или менял данные.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "journal",
-        "account"
-      ]
-    },
-    {
-      "id": "mcp-read",
-      "title": "MCP для чтения",
-      "description": "Дать внешнему агенту доступ по MCP, чтобы он мог отвечать на вопросы по вашим данным.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account",
-        "chat"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "mcp-write",
-      "title": "MCP для правок",
-      "description": "Дать внешнему агенту возможность вносить изменения по MCP с записью в журнал и возможностью отмены.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account",
-        "journal"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "save-page-from-browser",
-      "title": "Страница из браузера",
-      "description": "Сохранить статью из браузера в заметки.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "notes",
-        "files"
-      ]
-    },
-    {
-      "id": "model-selection",
-      "title": "Выбор модели",
-      "description": "Выбирать модель под задачу, например быструю для записи или более мощную для анализа.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "chat",
-        "costs"
-      ]
-    },
-    {
-      "id": "email-to-noteai",
-      "title": "Письмо в NoteAI",
-      "description": "Переслать письмо в NoteAI и получить дело или заметку.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "planner"
-      ]
-    },
-    {
-      "id": "external-record-creation",
-      "title": "Запись из другой программы",
-      "description": "Добавлять записи из другой программы через ссылку для автоматизации.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "tables",
-        "data",
-        "account"
-      ]
-    },
-    {
-      "id": "outgoing-record-webhook",
-      "title": "Сигнал другой программе",
-      "description": "Отправлять уведомление о новой записи другой программе по указанному адресу.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "data",
-        "tables"
-      ]
-    },
-    {
-      "id": "read-only-sql",
-      "title": "Запросы SQL для чтения",
-      "description": "Анализировать данные таблиц с помощью SQL-запросов на чтение.",
-      "month": "2027-10",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "data",
-        "tables"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "windows-client",
-      "title": "Клиент для Windows",
-      "description": "Открывать NoteAI в отдельном окне Windows.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "desktop-quick-entry-hotkey",
-      "title": "Запись горячей клавишей",
-      "description": "Открыть поле записи горячей клавишей поверх любой программы на компьютере.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "quick",
-        "chat"
-      ]
-    },
-    {
-      "id": "local-markdown-folder",
-      "title": "Папка .md на компьютере",
-      "description": "Хранить автоматически обновляемую копию заметок в папке с файлами .md на компьютере.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "notes",
-        "data",
-        "files"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "obsidian-import",
-      "title": "Импорт Obsidian",
-      "description": "Выбрать папку Obsidian и импортировать заметки со ссылками и картинками.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "data",
-        "notes",
-        "files"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "windows-auto-update",
-      "title": "Автообновление приложения для Windows",
-      "description": "Получать обновления приложения для Windows автоматически.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "account"
-      ]
-    },
-    {
-      "id": "windows-notifications",
-      "title": "Уведомления Windows",
-      "description": "Открывать дело прямо из уведомления Windows.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "remind",
-        "planner"
-      ]
-    },
-    {
-      "id": "desktop-multiple-windows",
-      "title": "Несколько окон рядом",
-      "description": "Разместить рядом несколько окон NoteAI, например заметку и таблицу.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "tables"
-      ]
-    },
-    {
-      "id": "local-markdown-writeback",
-      "title": "Правки файлов обратно",
-      "description": "Править файлы .md во внешнем редакторе и получать эти изменения в NoteAI.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "data",
-        "files"
-      ]
-    },
-    {
-      "id": "local-markdown-diff",
-      "title": "Сравнение файлов",
-      "description": "Сравнивать версии файлов .md и выбирать, какую правку сохранить.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "data",
-        "files"
-      ]
-    },
-    {
-      "id": "desktop-offline-notes",
-      "title": "Заметки без сети на компьютере",
-      "description": "Читать и редактировать заметки на компьютере без сети, а изменения синхронизировать после её возвращения.",
-      "month": "2027-11",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "notes",
-        "data"
-      ]
-    },
-    {
-      "id": "offsite-backup",
-      "title": "Копия вне сервера",
-      "description": "Подготовить копию данных вне сервера NoteAI до первого приглашения.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "data",
-        "account"
-      ],
-      "confirm": true
-    },
-    {
-      "id": "scheduled-restore-check",
-      "title": "Пробное восстановление",
-      "description": "Раз в неделю автоматически проверять, что данные из копии можно восстановить.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "data"
-      ]
-    },
-    {
-      "id": "account-onboarding",
-      "title": "Первые пять минут",
-      "description": "Получить рабочий раздел в первые минуты после регистрации.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account",
-        "home",
-        "tables"
-      ]
-    },
-    {
-      "id": "public-view-link",
-      "title": "Ссылка на просмотр",
-      "description": "Поделиться ссылкой, чтобы другой человек открыл одну заметку или обзор без входа.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account",
-        "notes",
-        "cards"
-      ]
-    },
-    {
-      "id": "passkey-sign-in",
-      "title": "Ключ вместо пароля",
-      "description": "Входить с ключом доступа с помощью распознавания лица или отпечатка пальца.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account"
-      ]
-    },
-    {
-      "id": "server-status-page",
-      "title": "Состояние сервера",
-      "description": "Видеть свободное место, состояние копий и ошибки на одной странице.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": false,
-      "topics": [
-        "account",
-        "data"
-      ]
-    },
-    {
-      "id": "sign-in-second-factor",
-      "title": "Второй шаг входа",
-      "description": "Подтверждать вход с нового устройства дополнительным кодом.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "account"
-      ]
-    },
-    {
-      "id": "partial-restore",
-      "title": "Частичное восстановление",
-      "description": "Восстановить один раздел из архива.",
-      "month": "2027-12",
-      "status": "next",
-      "reserve": true,
-      "topics": [
-        "data",
-        "tables"
-      ]
     },
     {
       "id": "site-help",
       "title": "Справка и карта на сайте",
       "description": "Читайте, как всё устроено, смотрите планы и спрашивайте в чате, как что-то сделать в NoteAI.",
-      "month": "2027-01",
       "status": "done",
-      "reserve": false,
       "topics": [
         "chat",
         "search"
@@ -1487,9 +283,7 @@
       "id": "boards",
       "title": "Доски с колонками, карточками и связями",
       "description": "Создавайте доски, перемещайте карточки между колонками и связывайте их с заметками и делами.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "boards",
         "notes",
@@ -1501,9 +295,7 @@
       "id": "home-widget-settings",
       "title": "Настройка карточек на Главной",
       "description": "Меняйте расположение и ширину карточек на Главной и открывайте настройки прямо из карточки.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "home",
         "cards"
@@ -1514,9 +306,7 @@
       "id": "reply-after-write",
       "title": "Ответ чата сразу после записи",
       "description": "Когда запись завершает действие, чат подтверждает её сразу и показывает обновлённые итоги или цели, если они относятся к записи.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "chat",
         "goals"
@@ -1527,9 +317,7 @@
       "id": "overview-widget-settings",
       "title": "Настройка карточек обзора",
       "description": "Перетаскивайте карточки обзора, меняйте их ширину и настраивайте показатель, период и вид с предпросмотром, если карточка это поддерживает.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "cards"
       ],
@@ -1539,9 +327,7 @@
       "id": "record-parts",
       "title": "Строки внутри записи",
       "description": "Открывайте и сохраняйте строки связанной таблицы прямо в окне основной записи, например подходы внутри тренировки.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "parts",
         "tables"
@@ -1552,9 +338,7 @@
       "id": "note-reading-and-editing",
       "title": "Просмотр и правка заметок",
       "description": "Открывайте заметку для чтения и при необходимости переключайтесь в режим правки, оставаясь на том же месте в тексте.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "notes",
         "editor"
@@ -1565,9 +349,7 @@
       "id": "workspace-search",
       "title": "Общий поиск",
       "description": "Открывайте Ctrl+K и находите заметки, дела и записи таблиц по тексту.",
-      "month": "2026-12",
       "status": "done",
-      "reserve": false,
       "topics": [
         "search",
         "notes",

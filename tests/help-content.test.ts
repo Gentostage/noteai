@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
+import { z } from 'zod'
 import { entryAreas } from '../shared/planner'
 import { helpAddress, helpPath } from '../shared/help'
 import { readHelpContent } from '../server/help/content'
@@ -25,25 +26,21 @@ it('у каждой встроенной области своя статья, �
   }
 })
 
-it('у функций карты постоянные уникальные адреса, у готовых есть дата и статья', () => {
-  const { features, months } = roadmap
+it('карта содержит только задачи с уникальными ID и известными темами, у готовых есть дата', () => {
+  const task = z.strictObject({
+    id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    title: z.string().trim().min(1),
+    description: z.string().trim().min(1),
+    status: z.enum(['now', 'next', 'done']),
+    topics: z.array(z.enum(slugs)).min(1),
+    confirm: z.boolean().optional(),
+    date: z.iso.date().optional(),
+  })
+  const { features } = z.strictObject({ features: z.array(task).min(1) }).parse(roadmap)
   const ids = features.map(item => item.id)
-  const stages = months.map(item => item.month)
   expect(new Set(ids).size).toBe(ids.length)
-  expect([...new Set(stages)].sort()).toEqual(stages)
   for (const item of features) {
-    expect(item.id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-    expect(item.title.trim(), item.id).not.toBe('')
-    expect(item.description.trim(), item.id).not.toBe('')
-    expect(['now', 'next', 'done']).toContain(item.status)
-    expect(typeof item.reserve).toBe('boolean')
-    expect(item.topics.length, item.id).toBeGreaterThan(0)
-    for (const topic of item.topics) expect(slugs, item.id).toContain(topic)
-    if (item.status === 'done') {
-      expect(item.date, item.id).toMatch(/^\d{4}-\d{2}-\d{2}$/)
-      expect(new Date(item.date!).toISOString().slice(0, 10)).toBe(item.date)
-    }
-    else expect(stages, item.id).toContain(item.month)
+    expect(!!item.date, item.id).toBe(item.status === 'done')
   }
   for (const [, id] of read('plans/roadmap.md').matchAll(/`([a-z]+(?:-[a-z]+)+)`/g)) {
     expect(ids).toContain(id)

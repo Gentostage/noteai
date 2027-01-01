@@ -1,8 +1,9 @@
 // Этот модуль запускают и GitHub Pages, и гостевая страница приложения.
 /** @param {import('../../shared/help').Roadmap} roadmap */
-export function nextStages(roadmap) {
-  const planned = new Set(roadmap.features.filter(item => item.status !== 'done').map(item => item.month))
-  return roadmap.months.filter(item => planned.has(item.month)).slice(0, 3)
+export function nextFeatures({ features }) {
+  const current = features.filter(item => item.status === 'now')
+  const next = features.filter(item => item.status === 'next')
+  return [...current, ...next].slice(0, 3)
 }
 
 /** @param {HTMLElement} root */
@@ -24,21 +25,16 @@ export function bindExamples(root) {
 /**
  * @param {HTMLElement} root
  * @param {import('../../shared/help').Roadmap} roadmap
- * @param {boolean} hosted
  */
-export function showStages(root, roadmap, hosted) {
-  const stages = root.querySelector('.stages')
-  const format = new Intl.DateTimeFormat('ru-RU', { month: 'long', timeZone: 'UTC' })
-  const links = nextStages(roadmap).map(({ month, title }) => {
+export function showNextFeatures(root, roadmap) {
+  const href = root.querySelector('main a[data-site="/roadmap"]').getAttribute('href')
+  const links = nextFeatures(roadmap).map(({ title }) => {
     const link = document.createElement('a')
-    link.href = hosted ? '/roadmap?month=' + month : 'https://github.com/Gentostage/noteai/blob/main/docs/roadmap.json'
+    link.href = href
     link.textContent = title
-    const label = document.createElement('span')
-    label.textContent = format.format(new Date(month + '-01T00:00:00Z'))
-    link.append(label)
     return link
   })
-  if (links.length) stages.replaceChildren(...links)
+  root.querySelector('.next-features').replaceChildren(...links)
 }
 
 if (typeof document !== 'undefined' && document.body.hasAttribute('data-github-pages')) {
@@ -46,6 +42,6 @@ if (typeof document !== 'undefined' && document.body.hasAttribute('data-github-p
   bindExamples(root)
   fetch('./roadmap.json')
     .then(response => response.json())
-    .then(plan => showStages(root, plan, false))
+    .then(plan => showNextFeatures(root, plan))
     .catch(() => { /* Оставляем обычную ссылку на карту. */ })
 }

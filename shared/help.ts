@@ -5,7 +5,7 @@ function validSlug(slug: string) {
   return slug.length <= maxHelpTargetSlug && helpTargetSlug.test(slug)
 }
 
-export type HelpPageAddress = { kind: 'help', slug?: string } | { kind: 'roadmap', month?: string }
+export type HelpPageAddress = { kind: 'help', slug?: string } | { kind: 'roadmap' }
 export type HelpArticle = {
   slug: string
   title: string
@@ -20,34 +20,26 @@ export type RoadmapFeature = {
   id: string
   title: string
   description: string
-  month: string
   status: 'next' | 'now' | 'done'
-  reserve: boolean
   topics: string[]
   date?: string
   confirm?: boolean
 }
-export type Roadmap = {
-  months: { month: string, title: string }[]
-  features: RoadmapFeature[]
-}
+export type Roadmap = { features: RoadmapFeature[] }
 
 export function helpPath(page: HelpPageAddress) {
-  if (page.kind === 'roadmap') return page.month ? '/roadmap?month=' + encodeURIComponent(page.month) : '/roadmap'
+  if (page.kind === 'roadmap') return '/roadmap'
   return page.slug ? '/help/' + encodeURIComponent(page.slug) : '/help'
 }
 
-export function helpAddress({ pathname, searchParams }: URL): HelpPageAddress | undefined {
+export function helpAddress({ pathname }: URL): HelpPageAddress | undefined {
   const path = pathname.replace(/\/$/, '')
   if (path === '/help') return { kind: 'help' }
   if (path.startsWith('/help/')) {
     const slug = path.slice('/help/'.length)
     return { kind: 'help', slug: validSlug(slug) ? slug : 'unknown' }
   }
-  if (path === '/roadmap') {
-    const month = searchParams.get('month')
-    return month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? { kind: 'roadmap', month } : { kind: 'roadmap' }
-  }
+  if (path === '/roadmap') return { kind: 'roadmap' }
 }
 
 function fold(text: string) {

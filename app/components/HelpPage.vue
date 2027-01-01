@@ -19,9 +19,7 @@ const selected = computed(() => slug.value ? helpArticles.find(item => item.slug
 const unknown = computed(() => !!slug.value && !selected.value)
 const article = computed(() => selected.value ?? (props.guest && !slug.value ? helpArticles[0] : undefined))
 const preview = computed(() => props.guest && !!article.value && !selected.value)
-const year = roadmap.months[0]?.month.slice(0, 4)
-const roadmapTitle = year ? `Карта на ${year} год` : 'Карта'
-const title = computed(() => props.page.kind === 'roadmap' ? roadmapTitle : selected.value?.title ?? 'Справка')
+const title = computed(() => props.page.kind === 'roadmap' ? 'Карта' : selected.value?.title ?? 'Справка')
 
 const groups = computed(() => {
   const result = new Map<string, HelpArticle[]>()
@@ -34,15 +32,11 @@ const groups = computed(() => {
   return Array.from(result, ([name, items]) => ({ name, items }))
 })
 
-const monthFormat = new Intl.DateTimeFormat('ru-RU', { month: 'long', timeZone: 'UTC' })
 const articlePlan = computed(() => {
   const topic = article.value?.slug
   if (!topic) return
-  const item = roadmap.features.filter(item => item.status !== 'done' && item.topics.includes(topic))
-    .sort((a, b) => a.month.localeCompare(b.month) || Number(b.status === 'now') - Number(a.status === 'now'))[0]
-  if (!item) return
-  const page: HelpPageAddress = { kind: 'roadmap', month: item.month }
-  return { page, title: item.title, reserve: item.reserve, month: monthFormat.format(new Date(`${item.month}-01T00:00:00Z`)) }
+  return roadmap.features.find(item => item.status === 'now' && item.topics.includes(topic))
+    ?? roadmap.features.find(item => item.status === 'next' && item.topics.includes(topic))
 })
 
 function topicPage(slug: string): HelpPageAddress {
@@ -57,22 +51,10 @@ function navigate(event: MouseEvent, page: HelpPageAddress) {
   if (helpPath(page) !== pagePath.value) emit('navigate', page)
 }
 
-function positionPage(focus: boolean) {
-  const month = props.page.kind === 'roadmap' && props.page.month
-  const target = month && scroller.value?.querySelector<HTMLDetailsElement>(`[data-roadmap-month="${CSS.escape(month)}"]`)
-  if (target) {
-    if (focus) target.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
-    target.scrollIntoView({ block: 'start' })
-    return
-  }
-  if (scroller.value) scroller.value.scrollTop = 0
-  if (focus) heading.value?.focus({ preventScroll: true })
-}
-
-onMounted(() => positionPage(false))
 watch(pagePath, () => {
   if (unknown.value) query.value = ''
-  positionPage(true)
+  if (scroller.value) scroller.value.scrollTop = 0
+  heading.value?.focus({ preventScroll: true })
 }, { flush: 'post' })
 </script>
 
@@ -90,7 +72,7 @@ watch(pagePath, () => {
           @click="navigate($event, helpIndex)"
         >Справка</a>
         <a
-          :href="helpPath(roadmapIndex)" :aria-current="page.kind === 'roadmap' ? (page.month ? 'location' : 'page') : undefined"
+          :href="helpPath(roadmapIndex)" :aria-current="page.kind === 'roadmap' ? 'page' : undefined"
           @click="navigate($event, roadmapIndex)"
         >Карта</a>
         <a href="/architecture">Архитектура</a>
@@ -102,7 +84,7 @@ watch(pagePath, () => {
       <div v-if="page.kind === 'roadmap'" class="help-roadmap-body">
         <h1 v-if="guest" :id="headingId" ref="heading" class="help-heading help-roadmap-heading" tabindex="-1">{{ title }}</h1>
         <a v-else class="help-link help-back" :href="helpPath(helpIndex)" @click="navigate($event, helpIndex)"><span aria-hidden="true">‹</span> Справка</a>
-        <HelpRoadmap :key="page.month ?? ''" :month="page.month" @navigate="navigate" />
+        <HelpRoadmap @navigate="navigate" />
       </div>
 
       <div v-else class="help-grid" :class="{ 'help-grid--article': article, 'help-grid--selected': selected }">
@@ -157,8 +139,7 @@ watch(pagePath, () => {
             </ul>
           </section>
           <p v-if="articlePlan" class="help-article-plan">
-            В планах на {{ articlePlan.month }}{{ articlePlan.reserve ? ', если успеем' : '' }} —
-            <a class="help-link" :href="helpPath(articlePlan.page)" @click="navigate($event, articlePlan.page)">{{ articlePlan.title }}</a>
+            В планах: <a class="help-link" :href="helpPath(roadmapIndex)" @click="navigate($event, roadmapIndex)">{{ articlePlan.title }}</a>
           </p>
         </article>
       </div>
@@ -193,7 +174,6 @@ watch(pagePath, () => {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.help-view--guest .help-roadmap-body { --help-header-height: calc(64px + env(safe-area-inset-top)); }
 .help-grid { padding: 18px 32px calc(40px + env(safe-area-inset-bottom)); }
 .help-view--guest .help-grid {
   max-width: 1040px;
@@ -296,7 +276,6 @@ button.help-example:hover { background: var(--help-selection); }
   .help-view:not(.help-view--guest) .help-grid { padding-inline: 18px; }
 }
 @container help (max-width: 600px) {
-  .help-view--guest .help-roadmap-body { --help-header-height: calc(58px + env(safe-area-inset-top)); }
   .help-view--guest .help-grid, .help-roadmap-body { padding-inline: max(18px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-right)); }
   .help-view--guest .help-grid--article { display: block; }
   .help-view--guest .help-grid--selected .help-topics, .help-article--preview { display: none; }

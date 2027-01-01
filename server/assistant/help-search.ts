@@ -7,7 +7,7 @@ const topicLimit = 600
 type Terms = Set<string>
 type Section = HelpArticle['sections'][number]
 type SectionMatch = Section & { title: string, target: { kind: 'help', id: string, open: false } }
-type RoadmapMatch = Pick<RoadmapFeature, 'title' | 'description' | 'status' | 'month' | 'reserve'>
+type RoadmapMatch = Pick<RoadmapFeature, 'title' | 'description' | 'status'>
 type Matches = {
   sections: SectionMatch[]
   roadmap?: { target: { kind: 'roadmap', id: 'roadmap', open: false }, features: RoadmapMatch[] }
@@ -24,9 +24,9 @@ function termWeights(articles: HelpArticle[]) {
   return (term: string) => 1 + Math.log((articles.length + 1) / ((frequency.get(term) ?? 0) + 1))
 }
 
-const mapWords = helpWords('карта планы планируется запланировано намечено готово сейчас функции')
+const planWords = helpWords('планы планируется запланировано намечено сейчас')
+const mapWords = new Set([...planWords, ...helpWords('карта готово функции')])
 const readyWords = helpWords('готово новое')
-const monthFormat = new Intl.DateTimeFormat('ru', { month: 'long', timeZone: 'UTC' })
 
 // Индекс содержит только публичные тексты. Вопросы людей в нём не остаются.
 function buildIndex({ articles, roadmap }: Content) {
@@ -39,13 +39,10 @@ function buildIndex({ articles, roadmap }: Content) {
       headings: helpWords(section.heading), body: helpWords(section.text.replace(/\]\([a-z0-9-]+\.md\)/g, ']')),
     }))
   })
-  const months = roadmap.months.map(({ month }) => ({
-    month, terms: helpWords(monthFormat.format(new Date(`${month}-01T00:00:00Z`))),
-  }))
   const features = roadmap.features.map(feature => ({
     feature, title: helpWords(feature.title), description: helpWords(feature.description),
   }))
-  return { sections, weight: termWeights(articles), features, months }
+  return { sections, weight: termWeights(articles), features }
 }
 
 type Index = ReturnType<typeof buildIndex>
@@ -65,33 +62,27 @@ function matchingSections({ sections, weight }: Index, terms: Terms) {
   }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).slice(0, 2)
 }
 
-function matchingFeatures(index: Index, query: Terms) {
-  const monthTerms = new Set<string>()
-  const months = new Set<string>()
-  for (const { month, terms } of index.months) {
-    for (const term of terms) if (query.has(term)) {
-      monthTerms.add(term)
-      months.add(month)
-    }
-  }
-  const mapQuestion = [...query].some(term => mapWords.has(term)) || [...query].every(term => readyWords.has(term))
-  const features = months.size ? index.features.filter(({ feature }) => months.has(feature.month)) : index.features
-  const detail = [...query].filter(term => !mapWords.has(term) && !monthTerms.has(term) && !(mapQuestion && readyWords.has(term)))
+function matchingFeatures(index: Index, query: Terms, firstQuestion: Terms) {
+  const terms = [...query]
+  const mapQuestion = terms.some(term => mapWords.has(term)) || terms.every(term => readyWords.has(term))
+  const detail = terms.filter(term => !mapWords.has(term) && !(mapQuestion && readyWords.has(term)))
   if (!detail.length) {
-    const ready = [...query].some(term => readyWords.has(term))
-    const statuses = ready ? ['done'] : ['now', 'next']
-    return features.map(({ feature }) => feature).filter(feature => statuses.includes(feature.status))
-      .sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status)
-        || Number(a.reserve) - Number(b.reserve)
-        || (ready ? (b.date ?? b.month).localeCompare(a.date ?? a.month) : a.month.localeCompare(b.month))).slice(0, 3)
+    const features = index.features.map(({ feature }) => feature)
+    if (terms.some(term => readyWords.has(term))) {
+      return features.filter(({ status }) => status === 'done')
+        .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')).slice(0, 3)
+    }
+    return ['now', 'next'].flatMap(status => features.filter(feature => feature.status === status)).slice(0, 3)
   }
-  return features.flatMap(({ feature, title, description }) => {
+  const firstDetail = detail.filter(term => firstQuestion.has(term))
+  return index.features.flatMap(({ feature, title, description }) => {
     const nameMatches = detail.filter(term => title.has(term)).length
     const matches = detail.filter(term => title.has(term) || description.has(term)).length
     // Упоминание одного общего слова в описании ещё не означает, что функция намечена.
-    // Уточнения и второй вопрос не должны скрывать полное название из двух и более слов.
+    // Уточнения могут скрыть совпадение части составного названия в первом вопросе.
     const entireTitle = nameMatches >= 2 && nameMatches === title.size
-    const enoughMatches = entireTitle || matches >= Math.max(Math.min(detail.length, 2), Math.ceil(detail.length / 2))
+    const titleInFirstQuestion = firstDetail.length < detail.length && firstDetail.filter(term => title.has(term)).length >= 2
+    const enoughMatches = entireTitle || titleInFirstQuestion || matches >= Math.max(Math.min(detail.length, 2), Math.ceil(detail.length / 2))
     return enoughMatches && (nameMatches || matches >= 3) ? [{ feature, score: nameMatches * 2 + matches }] : []
   }).sort((a, b) => b.score - a.score).slice(0, 3).map(({ feature }) => feature)
 }
@@ -146,8 +137,9 @@ export function readHelp(query: string, source?: Content): Matches | { topics: s
   const terms = helpWords(query)
   if (!terms.size) return onlyTopics(articles)
   const index = source ? buildIndex(source) : (publicIndex ??= buildIndex(content))
-  const sections = matchingSections(index, terms)
-  const features = matchingFeatures(index, terms)
+  const features = matchingFeatures(index, terms, helpWords(query.split('?', 1)[0]!))
+  const mapSummary = features.length > 0 && [...terms].every(term => planWords.has(term) || readyWords.has(term))
+  const sections = mapSummary ? [] : matchingSections(index, terms)
   const result: Matches = { sections: [] }
   const sectionTexts: string[] = []
   const featureTexts: string[] = []
@@ -158,8 +150,8 @@ export function readHelp(query: string, source?: Content): Matches | { topics: s
   }
   if (features.length) {
     result.roadmap = { target: { kind: 'roadmap', id: 'roadmap', open: false }, features: [] }
-    for (const { title, description, month, status, reserve } of features) {
-      result.roadmap.features.push({ title, month, status, reserve, description: '' })
+    for (const { title, description, status } of features) {
+      result.roadmap.features.push({ title, description: '', status })
       if (size(result) <= resultLimit) featureTexts.push(description)
       else result.roadmap.features.pop()
     }
@@ -167,13 +159,15 @@ export function readHelp(query: string, source?: Content): Matches | { topics: s
   }
   if (!result.sections.length && !result.roadmap) return onlyTopics(articles)
 
-  // Сначала оставляем место для самих ссылок, статусов и месяцев, затем для текста.
+  // Сначала оставляем место для ссылок и статусов, затем для текста.
+  const fullSize = [...sectionTexts, ...featureTexts].reduce((bytes, text) => bytes + size(text) - 2, size(result))
   for (const [index, feature] of (result.roadmap?.features ?? []).entries()) {
-    const budget = Math.floor((resultLimit - size(result)) / (featureTexts.length - index + 3 * sectionTexts.length))
+    const budget = fullSize <= resultLimit ? resultLimit
+      : Math.floor((resultLimit - size(result)) / (featureTexts.length - index + 3 * sectionTexts.length))
     feature.description = fitText(featureTexts[index]!, budget)
   }
   for (const [index, section] of result.sections.entries()) {
-    const budget = Math.floor((resultLimit - size(result)) / (sectionTexts.length - index))
+    const budget = fullSize <= resultLimit ? resultLimit : Math.floor((resultLimit - size(result)) / (sectionTexts.length - index))
     section.text = excerpt(sectionTexts[index]!, terms, budget)
   }
   return result

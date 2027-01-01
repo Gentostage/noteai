@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readHelpContent } from '../server/help/content'
 import { expect, openSection, test } from './server'
 
 test('Новый гость видит примеры и план, после выхода на том же устройстве сразу форма входа', async ({ app, page }) => {
@@ -9,10 +10,14 @@ test('Новый гость видит примеры и план, после в
   await page.getByRole('button', { name: 'кофе 320' }).click()
   await expect(page.getByText('Записал кофе на 320 ₽ в «Кафе».')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Финансы' })).toBeVisible()
-  await expect(page.locator('a[href^="/roadmap?month="]')).toHaveCount(3)
+  const { features } = readHelpContent().roadmap
+  const planned = ['now', 'next'].flatMap(status => features.filter(item => item.status === status))
+  await expect(page.getByRole('main').locator('a[href="/roadmap"]')).toHaveText([
+    ...planned.slice(0, 3).map(item => item.title), 'Вся карта',
+  ])
   await expect(page.locator('a[href^="/help/"]')).toHaveCount(6)
   await expect(page.locator('a[href^="https:"]')).toHaveCount(0)
-  await page.getByRole('link', { name: /^Доски/ }).click()
+  await page.locator('a[href="/help/boards"]').click()
   await expect(page.getByRole('article')).toBeVisible()
   await page.goBack()
   await page.getByRole('banner').getByRole('link', { name: 'Войти' }).click()
