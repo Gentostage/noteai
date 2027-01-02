@@ -11,6 +11,7 @@ import { restoreFieldConversion } from './field-conversion/change'
 import { checkEntryTree } from './entry-tree'
 import { arrangeNoteFolders, legacyPlacement } from './entry-folders'
 import { restoreEntry } from './entry-write'
+import { undoNoteMergeSources } from './note-merge-undo'
 import { restoreTag } from './tags'
 import { restoreGoal } from './goals'
 import { checkFormulaRestore, savedDefinition } from './formula-inputs'
@@ -214,7 +215,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
   const sectionAccess = access?.sectionId ? access : undefined
   const batches: { changes: Change[], undoOf: string, recordBatch?: true }[] = []
   const versions = new Map<string, number>()
-  for (const { id, position, agentKeyId, clientId } of groups) {
+  for (const { id, position, agentKeyId, clientId, messageId, refs } of groups) {
     const [undone] = await tx.select().from(changeGroups).where(eq(changeGroups.undoOf, id))
     if (undone) throw new EngineError('CONFLICT', 'Группа уже отменена.', { groupId: id })
     const entries = await tx.select().from(journal).where(eq(journal.groupId, id)).orderBy(desc(journal.position))
@@ -244,6 +245,8 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
     const setupSections = new Set(setupRules.values())
     const changes: Change[] = []
     const legacy: Change[] = []
+    const mergeSources = !access && !agentKeyId && !messageId && 'groupId' in target && refs.merged
+      ? await undoNoteMergeSources(tx, entries, now ?? new Date()) : undefined
     for (const entry of entries) {
       await access?.changeOwner(entry, setupRules, entries)
       // Между шагами одного сообщения могла пройти чужая правка. Внутри цепочки
@@ -263,7 +266,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
       if (expected !== undefined && 'estimateRefresh' in entry.after && entry.after.estimateRefresh) {
         expected = (await estimateVersions(tx, [entry.after], position)).get(entry.after.id) ?? expected
       }
-      const restored = await reverse(tx, entry, timeZone, position, expected, sectionAccess, now)
+      const restored = mergeSources?.get(entry.after.id) ?? await reverse(tx, entry, timeZone, position, expected, sectionAccess, now)
       if (!restored) continue
       if (legacyPlacement(entry)) legacy.push(restored)
       if ('setupStep' in entry.after) Object.assign(restored.after, { setupStep: true })

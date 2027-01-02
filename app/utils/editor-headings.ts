@@ -1,50 +1,28 @@
 import { forceParsing, syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import type { SyntaxNode } from '@lezer/common'
-import { entryToken } from '../../shared/entry-links'
+import type { Tree } from '@lezer/common'
+import { collectEntryHeadings, type EntryHeading } from '../../shared/entry-headings'
 import type { EntryLink } from '../../shared/planner'
 
 export type NoteHeading = { from: number, level: number, label: string }
 
-const hidden = new Set(['HeaderMark', 'QuoteMark', 'EmphasisMark', 'StrikethroughMark', 'CodeMark', 'HTMLTag'])
+const emptyLinks: ReadonlyMap<number, EntryLink> = new Map()
+const cached = new WeakMap<Text, { tree: Tree, links: ReadonlyMap<number, EntryLink>, headings: EntryHeading[] }>()
 
-function headingText(doc: Text, heading: SyntaxNode, links: ReadonlyMap<number, EntryLink>) {
-  let title = ''
-  let pos = heading.from
-  heading.cursor().iterate(({ name, node, from, to }) => {
-    if (from < pos) return false
-    let replacement = ''
-    if (name === 'EntryLink') {
-      const token = entryToken(doc.sliceString(from, to), from)
-      replacement = token.alias || links.get(from)?.title || token.title
-    }
-    else if (name === 'EntryFile') replacement = doc.sliceString(from + 3, to - 2)
-    else if (name === 'Escape') replacement = doc.sliceString(from + 1, to)
-    else if (name === 'LinkMark') {
-      // После подписи ссылки отбрасываем весь адрес, включая заголовок в кавычках.
-      if (doc.sliceString(from, to) === ']' && node.parent) to = node.parent.to
-    }
-    else if (!hidden.has(name)) return
-    title += doc.sliceString(pos, from) + replacement
-    pos = to
-    return false
-  })
-  return (title + doc.sliceString(pos, heading.to)).replace(/\s+/g, ' ').trim() || 'Без названия'
+export function editorEntryHeadings(state: EditorState, links = emptyLinks): EntryHeading[] {
+  const { doc } = state
+  const tree = syntaxTree(state)
+  const previous = cached.get(doc)
+  if (previous?.tree === tree && previous.links === links) return previous.headings
+
+  const headings = collectEntryHeadings(tree, (from, to) => doc.sliceString(from, to), at => links.get(at)?.title ?? undefined)
+  cached.set(doc, { tree, links, headings })
+  return headings
 }
 
-export function noteHeadings(state: EditorState, links: ReadonlyMap<number, EntryLink>) {
-  const items: NoteHeading[] = []
-  syntaxTree(state).iterate({
-    enter({ name, from, node }) {
-      if (name.startsWith('ATXHeading') || name.startsWith('SetextHeading')) {
-        items.push({ from, level: Number(name.at(-1)), label: headingText(state.doc, node, links) })
-        return false
-      }
-      if (name === 'FencedCode' || name === 'CodeBlock' || name === 'Table' || name === 'Paragraph') return false
-    },
-  })
-  return items
+export function noteHeadings(state: EditorState, links: ReadonlyMap<number, EntryLink>): NoteHeading[] {
+  return editorEntryHeadings(state, links).map(({ from, level, label }) => ({ from, level, label }))
 }
 
 // Фоновый разбор CodeMirror может остановиться за видимой частью заметки.

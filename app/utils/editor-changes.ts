@@ -1,4 +1,25 @@
 import { ChangeSet, type Text } from '@codemirror/state'
+import { entrySourceSlice } from '../../shared/entry-source'
+
+// Перевод строки редактора нужен только для вставленного текста.
+export function applyEditorChanges(source: string, changes: ChangeSet, separator: string) {
+  if (changes.empty) return source
+  const raw = entrySourceSlice(source)
+  let result = ''
+  let start = 0
+  function append(text: string) {
+    // После удаления текста два отдельных переноса могут склеиться в один CRLF.
+    if (result.endsWith('\r') && text.startsWith('\n')) result += '\r'
+    result += text
+  }
+  changes.iterChanges((from, to, _a, _b, inserted) => {
+    append(raw(start, from))
+    append(inserted.sliceString(0, undefined, separator))
+    start = to
+  })
+  append(raw(start))
+  return result
+}
 
 // Ограниченный поиск Майерса сохраняет текст между раздельными правками.
 export function editorChanges(doc: Text | string, next: string, anchor?: number): ChangeSet {

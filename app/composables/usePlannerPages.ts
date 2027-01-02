@@ -2,7 +2,7 @@ import { helpAddress, helpPath, type HelpPageAddress } from '#shared/help'
 import type { EntryArea, EntryDetail, NotebookTree } from '#shared/planner'
 
 export type EntryTarget = {
-  area?: EntryArea, title?: string, path?: EntryDetail['path']
+  area?: EntryArea, heading?: string, title?: string, path?: EntryDetail['path']
   id?: string, parentId?: string, day?: string, startAt?: string, endAt?: string, draftKey?: string, focusChildId?: string
 }
 export type MemoryPage = {
@@ -64,6 +64,10 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
 
   function save(replace = true, current = page.value) {
     const address: Address = { ...current, tab: tab.value, plannerTab: plannerTab.value, day: day.value, overlay: overlay.value }
+    if (address.entry?.target.heading) {
+      const { target } = address.entry
+      address.entry = { ...address.entry, target: { ...target, heading: undefined } }
+    }
     const state = { ...window.history.state, [historyKey]: address }
     const url = new URL(current.help ? helpPath(current.help) : '/', window.location.origin)
     if (!current.help && window.location.pathname === '/') {
@@ -156,7 +160,7 @@ export function usePlannerPages(tab: Ref<string>, plannerTab: Ref<string>, day: 
 
 export function useEntryNavigation(
   pages: ReturnType<typeof usePlannerPages>, active: ReturnType<typeof useWorkspaceSection>,
-  tree: Readonly<Ref<NotebookTree['items']>>, plannerTab: Ref<string>,
+  tree: Readonly<Ref<NotebookTree['items']>>, plannerTab: Ref<string>, changed: () => void,
 ) {
   const { catalog, isHome, isNotebook, isPlanner } = active
   const { entry: plannerPage } = pages
@@ -176,6 +180,17 @@ export function useEntryNavigation(
     pages.go({ sectionId: id, entry: { key: newUuid(), back, target: { ...target, area } } }, replace)
   }
 
+  const undo = useEntryUndo(changed)
+  function mergedNote(id: string, groupId: string) {
+    const source = plannerPage.value?.target.id
+    const back = plannerPage.value?.back
+    openEntry({ id, area: 'notes' }, back, true)
+    const pageKey = plannerPage.value?.key
+    undo(groupId, 'Заметки объединены', () => {
+      if (source && plannerPage.value?.key === pageKey) openEntry({ id: source, area: 'notes' }, back, true)
+    })
+  }
+
   function showEntryList(area: EntryArea) {
     const id = plannerPage.value?.target.id
     if (area === 'notes' && id && !tree.value.find(item => item.id === id)?.folder) {
@@ -186,10 +201,18 @@ export function useEntryNavigation(
     pages.go({ sectionId: area === 'planner' ? catalog.value?.planner?.id ?? null : null }, true)
   }
 
+  const noteTag = ref<string>()
+  watch(isNotebook, active => { if (!active) noteTag.value = undefined })
+  function showNoteTag(id: string) {
+    if (!catalog.value?.notes) return
+    noteTag.value = id
+    pages.go({ sectionId: catalog.value.notes.id })
+  }
+
   function showQuick(id: string) {
     quickTarget.value = id
     showEntryList('planner')
   }
 
-  return { openEntry, showEntryList, showQuick }
+  return { openEntry, mergedNote, showEntryList, showQuick, noteTag, showNoteTag }
 }

@@ -70,7 +70,7 @@ async function examples(b: Client, pool: Pool) {
   const { refs: { chart } } = await ok(b, 'POST /charts', { clientId: clientId(), ...spec })
   const memory = await ok(b, 'POST /notes', { clientId: clientId(), note: { sectionId: null, title: scope, text: scope, enabled: true } })
   const { entries: [entry, due], refs: { board, card } } = await changeEntries([
-    { op: 'create', title: scope, area: 'notes', ref: 'note', body: '![[' + file.name + ']]' },
+    { op: 'create', title: scope, area: 'notes', ref: 'note', body: '## ' + scope + '\n![[' + file.name + ']]' },
     { op: 'create', title: scope, startAt: '2021-08-01T10:00Z', important: true, addTags: [scope] },
     { op: 'create', area: 'boards', folder: true, title: scope, ref: 'board' },
     { op: 'create', parentId: '$board', folder: true, title: 'Проба', ref: 'column' },
@@ -226,6 +226,20 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         await reject('GET /planner/versions?id=' + entry.id)
         await reject('GET /planner/version?id=' + entry.id + '&version=1')
         clean(await ok(a, 'GET /planner/links?sourceId=' + entry.id + '&version=1'))
+        const links = 'GET /planner/links?id=' + entry.id
+        const previewLink = links + '&preview=1&heading=' + encodeURIComponent(scope)
+        for (const path of [links, links + '&preview=1', previewLink]) {
+          const response = await a(path)
+          expect(response.status, path).toBe(404)
+          clean(await response.json())
+        }
+        expect(await ok(b, links)).toEqual({ title: scope, headings: [scope] })
+        expect(await ok(b, previewLink)).toEqual({ title: scope, text: scope + '\n' + file.name })
+        const resolve = 'GET /planner/links?resolve=1&query=' + encodeURIComponent(scope + '#' + scope)
+        expect(await ok(a, resolve)).toEqual({ items: [], more: false })
+        expect(await ok(b, resolve)).toMatchObject({
+          items: [{ id: entry.id, title: scope }, { id: reminder.id, title: scope }], headingAt: scope.length, more: false,
+        })
         await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'delete', id: entry.id, expectedVersion: 1 }] })
         await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'pin', id: entry.id, expectedVersion: 1, pinned: true }] })
         await reject('POST /planner/entries', { clientId: clientId(), commands: [{ op: 'update', id: entry.id, expectedVersion: 1, restoreVersion: 1 }] })
@@ -287,7 +301,7 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           entryVersion: 1, items: [{ version: 1, at: '2021-08-01T09:00:00.000Z', chat: false }], more: false,
         })
         expect(await ok(b, 'GET /planner/version?id=' + entry.id + '&version=1')).toEqual({
-          version: 1, title: scope, body: '![[' + file.name + ']]', previous: null,
+          version: 1, title: scope, body: '## ' + scope + '\n![[' + file.name + ']]', previous: null,
         })
         expect((await b('GET /planner/version?id=' + entry.id + '&version=0')).status).toBe(400)
         expect((await b('GET /planner/versions?id=' + entry.id + '&before=0')).status).toBe(400)

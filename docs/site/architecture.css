@@ -591,7 +591,7 @@
 [data-area="section"] { --bar-ratio: .987; }
 [data-area="planner"] { --bar-ratio: .235; }
 [data-area="boards"] { --bar-ratio: .222; }
-[data-area="notes"] { --bar-ratio: .210; }
+[data-area="notes"] { --bar-ratio: .206; }
 
 .architecture-footer {
   margin-top: 60px;

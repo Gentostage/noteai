@@ -72,7 +72,7 @@ it('добавляет теги по порядку, считает пункты
   for (const cmd of [
     { op: 'update', id: first, addTags: ['Мастер'] },
     { op: 'create', area: 'planner', title: 'Проба', dueDate: '2032-04-20' },
-    { op: 'create', area: 'notes', title: 'Проба', addTags: ['Материалы'] },
+    { op: 'create', area: 'notes', folder: true, title: 'Проба', addTags: ['Материалы'] },
     { op: 'update', id: card, dueDate: '0000-01-01' },
     { op: 'update', id: card, addTags: ['Я'.repeat(41)] },
     { op: 'update', id: card, addTags: Array.from({ length: 19 }, (_, i) => 'Номер ' + i) },
@@ -135,7 +135,7 @@ it('меняет тег во всех досках, сверяет число к
   }
   const renamed = await changeEntries(change, ctx)
   expect(await changeEntries(change, ctx)).toEqual(renamed)
-  expect(ctx.onCommit).toHaveBeenCalledExactlyOnceWith({ targets: ['boards', 'planner'] })
+  expect(ctx.onCommit).toHaveBeenCalledExactlyOnceWith({ targets: ['boards', 'planner', 'notes'] })
   expect((await readBoard(other.board, context())).tags[0]).toMatchObject({ id, name: 'Акцент', color: 'green' })
   await expect(changeEntries(change, context())).rejects.toMatchObject(conflict)
   await undoGroup(renamed.groupId, context())

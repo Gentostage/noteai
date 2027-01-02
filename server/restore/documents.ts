@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
-import { entryTokens } from '../../shared/entry-links'
+import { entryTokens, validHeadingAt } from '../../shared/entry-links'
 import type { Tx } from '../db'
+import { indexLegacyCells } from '../engine/entry-links'
 import { checkEntryTree } from '../engine/entry-tree'
 import { pages } from '../export/staging'
 import { checkPhotos } from '../files/photos'
@@ -19,12 +20,15 @@ export async function validateDocuments(tx: Tx, archive: Prepared, signal: Abort
     select from app.entries card join app.entries target on target.id = any(card.related)
     where card.area = 'boards' and (target.folder or target.area = 'boards'))`)
   if (related.rows.length) invalid('Карточку можно связать только с заметкой или делом.')
-  const links = sql`select body, array(select l.at from app.entry_links l where l.source_id = e.id order by l.at) as positions
+  const links = sql`select id, body, array(select json_build_object('at', l.at, 'headingAt', l.heading_at)
+      from app.entry_links l where l.source_id = e.id order by l.at) as bindings
     from app.entries e where body like '%[[%' or exists (select from app.entry_links l where l.source_id = e.id)`
-  for await (const batch of pages<{ body: string, positions: number[] }>(tx, signal, links, 16)) {
-    for (const { body, positions } of batch) {
-      const tokens = entryTokens(body)
-      if (tokens.length !== positions.length || tokens.some((token, i) => token.at !== positions[i])) {
+  for await (const batch of pages<{ id: string, body: string, bindings: { at: number, headingAt: number | null }[] }>(tx, signal, links, 16)) {
+    for (const { id, body, bindings } of batch) {
+      const tokens = archive.info.formatVersion < 8 && body.includes('\\|')
+        ? await indexLegacyCells(tx, id, body) : entryTokens(body)
+      if (tokens.length !== bindings.length || bindings.some(({ at, headingAt }, i) =>
+        at !== tokens[i]!.at || (headingAt !== null && !validHeadingAt(tokens[i]!.title, headingAt)))) {
         invalid('Ссылки в архиве не совпадают с текстом записей.')
       }
     }

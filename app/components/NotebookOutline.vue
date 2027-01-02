@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { EditorView } from '@codemirror/view'
+import type { EditorView } from '@codemirror/view'
 import { UPopover, USlideover } from '#components'
+import { scrollToHeading } from '~/utils/editor-fold'
 import type { NoteHeading } from '~/utils/editor-headings'
 
 const props = defineProps<{ view: EditorView, items: NoteHeading[], desktop: boolean }>()
@@ -42,14 +43,7 @@ function navigate(event: KeyboardEvent) {
 
 function jump(from: number) {
   open.value = false
-  const { view } = props
-  const outer = scroller()
-  // Для последнего короткого раздела оставляем место снизу только по запросу.
-  const top = view.documentTop + view.lineBlockAt(from).top - outer.getBoundingClientRect().top
-  const space = parseFloat(outer.style.getPropertyValue('--heading-space')) || 0
-  const extra = Math.max(0, space + top + outer.scrollTop + outer.clientHeight - outer.scrollHeight - 8)
-  outer.style.setProperty('--heading-space', extra + 'px')
-  view.dispatch({ effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 12 }) })
+  scrollToHeading(props.view, from)
 }
 </script>
 

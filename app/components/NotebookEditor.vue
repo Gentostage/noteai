@@ -1,29 +1,41 @@
 <script setup lang="ts">
 import { closeCompletion } from '@codemirror/autocomplete'
+import { syntaxTreeAvailable } from '@codemirror/language'
 import { defaultKeymap, history, historyKeymap, isolateHistory, redo } from '@codemirror/commands'
-import { Annotation, Compartment, EditorState, Transaction, type ChangeSet } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, Transaction, type ChangeSet, type EditorSelection } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import type { FileInfo } from '#shared/files'
-import type { EntryBinding, EntryLink, EntrySuggestions } from '#shared/planner'
+import type { EntryBinding, EntryLink, EntrySuggestions, LinkHeadings } from '#shared/planner'
 import { bindingsIn, editorLinks, linkIndex, refreshLinks, type FollowLink } from '~/utils/editor-links'
-import { editorChanges } from '~/utils/editor-changes'
+import { applyEditorChanges, editorChanges } from '~/utils/editor-changes'
 import { markdownDisplay } from '~/utils/editor-markdown'
 import { fileChange } from '~/utils/editor-files'
 import { findHighlights, searchState, type NoteMatches } from '~/utils/editor-find'
-import { noteHeadings, readHeadings, type NoteHeading } from '~/utils/editor-headings'
+import { editorEntryHeadings, noteHeadings, readHeadings, type NoteHeading } from '~/utils/editor-headings'
 import { editorCode } from '~/utils/editor-code'
+import { calloutContext } from '~/utils/editor-callouts'
+import { editorCommandKeymap } from '~/utils/editor-commands'
+import { slashPlaceholder } from '~/utils/editor-slash'
+import { tableOptions } from '~/utils/editor-table-view'
+import '~/assets/css/editor-table.css'
+import { findEntryHeading } from '#shared/entry-headings'
+import { editorFold, scrollToHeading } from '~/utils/editor-fold'
+import '~/assets/css/editor-fold.css'
 import '~/assets/css/editor-code.css'
 
 const props = defineProps<{
   text: string, label: string, autofocus?: boolean, links: EntryLink[], chosen?: EntryBinding[], files?: FileInfo[], quick?: boolean
-  noteTitle?: string, desktop: boolean, readOnly?: boolean
+  noteTitle?: string, heading?: string, hasTemplates?: boolean, desktop: boolean, readOnly?: boolean
 }>()
 const emit = defineEmits<{
-  edit: [patch: { body: string, links: EntryBinding[] }], follow: [link: FollowLink], uploading: [value: boolean]
+  extract: [from: number, to: number], template: [from: number, to: number]
+  edit: [patch: { body: string, links: EntryBinding[] }], follow: [link: FollowLink], uploading: [value: boolean], composition: [active: boolean]
 }>()
 const api = useNoteApi()
 const root = useTemplateRef('root')
 const active = ref(false)
+const selection = shallowRef<EditorSelection>()
+const context = getCurrentInstance()!.appContext
 const fromServer = Annotation.define<boolean>()
 const mode = new Compartment()
 const viewing = [
@@ -37,6 +49,7 @@ const viewing = [
 const instance = shallowRef<EditorView>()
 const attachments = useEditorFiles(() => instance.value, value => emit('uploading', value))
 const { viewer } = attachments
+let source = props.text
 let separator = /\r\n?|\n/.exec(props.text)?.[0] ?? '\n'
 const finder = useTemplateRef('finder')
 const matches = shallowRef<NoteMatches>()
@@ -45,56 +58,26 @@ let cancelRead: (() => void) | undefined
 
 function updateHeadings(view: EditorView) {
   cancelRead?.()
+  if (!syntaxTreeAvailable(view.state)) headings.value = []
   cancelRead = readHeadings(view, (state) => {
     headings.value = noteHeadings(state, state.field(linkIndex))
   })
 }
 
-const buttons = [
-  { title: 'Ссылка на запись', symbol: '[[ ]]', prefix: '[[', suffix: ']]' },
-  { title: 'Дело', symbol: '☑', prefix: '- [ ] ' },
-  { title: 'Список', symbol: '•', prefix: '- ' },
-  { title: 'Заголовок', symbol: 'H', prefix: '## ' },
-  { title: 'Жирный', symbol: 'B', prefix: '**', suffix: '**' },
-  { title: 'Цитата', symbol: '❝', prefix: '> ' },
-]
-
-function apply(prefix: string, suffix?: string) {
+const toast = useToast()
+let cancelJump: (() => void) | undefined
+function jump(label: string) {
   const view = instance.value
-  if (!view || view.state.readOnly) return
-  const { doc, selection } = view.state
-  const { from, to } = selection.main
-  if (suffix) {
-    const insert = prefix + doc.sliceString(from, to) + suffix
-    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + prefix.length, head: to + prefix.length },
-      scrollIntoView: true, userEvent: 'input' })
-  }
-  else {
-    const first = doc.lineAt(from).number
-    const last = doc.lineAt(to > from ? to - 1 : to).number
-    const changes = []
-    for (let n = first; n <= last; n++) {
-      const row = doc.line(n)
-      const remove = row.text.startsWith(prefix)
-      changes.push({ from: row.from, to: row.from + (remove ? prefix.length : 0), insert: remove ? '' : prefix })
+  if (!view) return
+  cancelJump?.()
+  cancelJump = readHeadings(view, (state) => {
+    const match = findEntryHeading(editorEntryHeadings(state), label)
+    if (match) scrollToHeading(view, match.from)
+    else {
+      view.dom.closest('[data-entry-scroll]')?.scrollTo(0, 0)
+      toast.add({ title: 'Заголовок не найден. Открыто начало записи.' })
     }
-    view.dispatch({ changes, scrollIntoView: true, userEvent: 'input' })
-  }
-  view.focus()
-}
-
-function continueList(view: EditorView) {
-  if (view.state.readOnly) return false
-  const { doc, selection } = view.state
-  const { from, empty } = selection.main
-  const row = doc.lineAt(from)
-  if (!empty || from !== row.to) return false
-  const marker = /^(\s*)([-*+] (?:\[[xX ]\] )?|(\d{1,9})[.)] )/.exec(row.text)
-  if (!marker) return false
-  const next = marker[3] ? marker[0].replace(marker[3], String(Number(marker[3]) + 1)) : marker[0].replace(/\[[xX]\]/, '[ ]')
-  if (row.text === marker[0]) view.dispatch({ changes: { from: row.from, to: row.to }, userEvent: 'delete' })
-  else view.dispatch({ ...view.state.replaceSelection('\n' + next), userEvent: 'input', scrollIntoView: true })
-  return true
+  })
 }
 
 function appendTask() {
@@ -112,12 +95,22 @@ function startEditing() { instance.value?.focus() }
 function finish() { instance.value?.contentDOM.blur() }
 function find(opener: HTMLElement) { finder.value?.open(opener) }
 function closeFind() { finder.value?.close(false) }
-defineExpose({ startEditing, finish, find, closeFind, appendTask, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
+defineExpose({ jump, startEditing, finish, find, closeFind, appendTask, pickFiles: attachments.pickFiles, paste: attachments.paste, drag: attachments.drag })
 
 function chosenLinks() {
   const known = new Map(props.links.map(item => [item.targetId, item]))
-  return props.chosen?.map(({ at, targetId }) => ({ title: null, area: null, ...known.get(targetId), at, targetId })) ?? []
+  return props.chosen?.map(({ at, targetId, headingAt }) => ({ title: null, area: null, ...known.get(targetId), at, targetId, headingAt })) ?? []
 }
+
+function extract(view: EditorView) {
+  const { from, to } = view.state.selection.main
+  if (from < to) emit('extract', from, to)
+}
+
+const complete = useEditorCompletions({
+  note: () => props.noteTitle !== undefined, pickFiles: attachments.pickFiles,
+  hasTemplates: () => !!props.hasTemplates, chooseTemplate: (from, to) => emit('template', from, to),
+}, props)
 
 function state() {
   return EditorState.create({
@@ -125,20 +118,23 @@ function state() {
     extensions: [
       history(), editorLinks({
         open: link => emit('follow', link),
+        headings: (id, signal) => api<LinkHeadings>('/planner/links?' + new URLSearchParams({ id }), { signal }),
         find: (query, signal) => api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query }), { signal }),
       }, props.chosen?.length ? chosenLinks() : props.links),
+      complete,
       props.noteTitle === undefined ? [] : [searchState, findHighlights, editorCode],
-      markdownDisplay, EditorView.lineWrapping, placeholder('Пишите здесь…'),
-      props.quick ? [] : attachments.extension,
+      tableOptions.of({ context, desktop: () => props.desktop, composition: active => emit('composition', active) }),
+      calloutContext.of(context), markdownDisplay, EditorView.lineWrapping,
+      props.quick ? placeholder('Пишите здесь…') : [editorFold, slashPlaceholder(() => props.desktop), attachments.extension],
       EditorView.contentAttributes.of({ 'aria-label': props.label, lang: 'ru', spellcheck: 'true' }),
       mode.of(props.readOnly ? viewing : []),
       keymap.of([
         { key: 'Mod-Shift-z', run: redo, preventDefault: true },
-        { key: 'Mod-b', run: () => { apply('**', '**'); return true } },
         { key: 'Escape', run: () => { finish(); return true } },
-        { key: 'Enter', run: continueList }, ...defaultKeymap, ...historyKeymap,
+        ...editorCommandKeymap, ...defaultKeymap, ...historyKeymap,
       ]),
       EditorView.updateListener.of((update) => {
+        if (update.selectionSet || update.docChanged) selection.value = update.state.selection
         if (update.focusChanged) active.value = update.view.hasFocus
         if (props.noteTitle !== undefined) {
           matches.value = update.state.field(searchState)
@@ -146,9 +142,10 @@ function state() {
         }
         if (update.docChanged && !props.quick) attachments.changed()
         if (update.transactions.some(tr => !tr.annotation(fromServer)
-          && (tr.docChanged || tr.startState.field(linkIndex) !== tr.state.field(linkIndex)))) emit('edit', {
-          body: update.state.doc.sliceString(0, undefined, separator), links: bindingsIn(update.state),
-        })
+          && (tr.docChanged || tr.startState.field(linkIndex) !== tr.state.field(linkIndex)))) {
+          source = applyEditorChanges(source, update.changes, separator)
+          emit('edit', { body: source, links: bindingsIn(update.state) })
+        }
       }),
     ],
   })
@@ -180,6 +177,7 @@ onMounted(() => {
   attachments.remember(props.files ?? [])
   const view = new EditorView({ parent: root.value!, state: state() })
   instance.value = view
+  if (props.heading) jump(props.heading)
   if (props.noteTitle !== undefined) {
     matches.value = view.state.field(searchState)
     updateHeadings(view)
@@ -187,6 +185,7 @@ onMounted(() => {
   if (!props.quick) attachments.changed()
   if (props.autofocus && !view.state.readOnly) view.focus()
 })
+watch(() => props.desktop, () => instance.value?.dispatch({ effects: fileChange.of({}) }))
 watch(() => props.readOnly, (readOnly) => {
   const view = instance.value
   if (!view) return
@@ -201,6 +200,7 @@ watch(() => props.readOnly, (readOnly) => {
 watch([() => props.text, () => props.links, () => props.files], ([text, links, files], [, oldLinks, oldFiles]) => {
   const view = instance.value
   if (!view) return
+  source = text
   separator = /\r\n?|\n/.exec(text)?.[0] ?? separator
   const anchor = view.hasFocus ? view.state.selection.main.from : Math.floor((view.viewport.from + view.viewport.to) / 2)
   const changes = editorChanges(view.state.doc, text.replace(/\r\n?/g, '\n'), anchor)
@@ -218,6 +218,7 @@ watch([() => props.text, () => props.links, () => props.files], ([text, links, f
 onBeforeUnmount(() => {
   cancelRead?.()
   instance.value?.destroy()
+  cancelJump?.()
 })
 </script>
 
@@ -227,19 +228,15 @@ onBeforeUnmount(() => {
     <Teleport to="#entry-outline">
       <NotebookOutline v-if="headings.length >= 3" :view="instance" :items="headings" :desktop="desktop" />
     </Teleport>
-    <NotebookFind ref="finder" :view="instance" :title="noteTitle" :matches="matches" />
+    <NotebookFind ref="finder" :view="instance" :title="noteTitle" :matches="matches" :read-only="readOnly" />
   </template>
   <input v-if="!quick && !readOnly" ref="attachmentPicker" hidden type="file" multiple @change="attachments.picked">
   <AttachmentViewer v-if="viewer" v-model:index="viewer.index" :images="viewer.images" @close="viewer = undefined" />
-  <Teleport defer to="#entry-toolbar">
-    <div v-if="active && !readOnly" role="toolbar" aria-label="Оформление" class="flex justify-around border-t border-default bg-default min-[760px]:hidden">
-      <UButton
-        v-for="item of buttons" :key="item.title" variant="ghost" color="neutral" class="size-11 justify-center px-0 text-base"
-        :class="item.symbol === 'B' && 'font-bold'" :aria-label="item.title"
-        @pointerdown.prevent @click="apply(item.prefix, item.suffix)"
-      >{{ item.symbol }}</UButton>
-    </div>
-  </Teleport>
+  <NotebookLinkPreview v-if="instance && desktop" :view="instance" />
+  <NotebookToolbar
+    v-if="instance" :view="instance" :desktop="desktop" :note="noteTitle !== undefined" :quick="quick"
+    :read-only="readOnly" :active="active" :extract="extract" :selection="selection ?? instance.state.selection"
+  />
 </template>
 
 <style>
@@ -314,9 +311,6 @@ onBeforeUnmount(() => {
 .md-body code { padding: .08rem .25rem; border-radius: .25rem; }
 .md-body .cm-content { min-width: 0; }
 .md-body .cm-line.md-raw { padding-inline: .5rem; }
-.md-body .md-table { max-width: 100%; min-width: 0; overflow-x: auto; cursor: text; }
-.md-body .md-table table { width: max-content; white-space: nowrap; }
-.md-body .md-table :is(td, th) { padding: .375rem .6875rem; border: 1px solid var(--ui-border); text-align: start; }
 @media (width < 760px) {
   .md-body .cm-editor { font-size: 16px; }
 }

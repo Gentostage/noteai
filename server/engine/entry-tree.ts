@@ -133,7 +133,8 @@ export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', time
   const invalid = new Map<Node, Node[]>()
   for (const row of rows) {
     const card = row.area === 'boards' && !row.folder
-    if (!row.knownTags || (row.tags.length && !card && (row.area !== 'planner' || row.expiresAt))) {
+    const acceptsTags = !row.folder && (row.area !== 'planner' || !row.expiresAt)
+    if (!row.knownTags || (row.tags.length && !acceptsTags)) {
       throw new EngineError('DEPENDENCY', 'Проверьте теги записи.')
     }
     if ((row.dueDate || row.shelvedAt) && !card) {

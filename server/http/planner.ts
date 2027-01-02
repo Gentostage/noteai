@@ -7,6 +7,8 @@ import {
   readNotebookVersion, readNotebookVersions, respondToReminders, savedEntryLinks,
 } from '../engine'
 import { parse } from '../engine/errors'
+import { readLinkContent } from '../engine/entry-link-preview'
+import { readNoteTemplates } from '../engine/note-template'
 import type { ApiContext, ApiRequest } from './api'
 import { readJson } from './body'
 
@@ -14,7 +16,10 @@ const editEntries = z.strictObject({
   clientId: messageSchema.shape.clientId, editId: z.uuid().optional(),
 })
 const boardsQuery = z.strictObject({ id: z.uuid().optional() })
-const notesQuery = z.strictObject({ limit: z.coerce.number().int().min(1).lt(2147483647).default(30) })
+const notesQuery = z.union([
+  z.strictObject({ tag: z.uuid().optional(), limit: z.coerce.number().int().min(1).lt(2147483647).default(30) }),
+  z.strictObject({ templates: z.literal('1'), offset: z.coerce.number().int().nonnegative().max(2147483647).default(0) }),
+])
 const versionNumber = z.coerce.number().int().positive().max(2147483647)
 const versionId = z.uuid().toLowerCase()
 const versionsQuery = z.strictObject({
@@ -41,10 +46,14 @@ export function plannerRoutes({ pool, timeZone, checkQuota }: ApiContext) {
   function links(event: H3Event) {
     const query = parse(z.union([
       z.strictObject({ sourceId: z.uuid(), version: z.coerce.number().int().positive() }),
-      z.strictObject({ query: z.string().optional(), offset: z.coerce.number().optional() }),
+      z.strictObject({ id: z.uuid() }),
+      z.strictObject({ id: z.uuid(), preview: z.literal('1'), heading: z.string().min(1).max(298).optional() }),
+      z.strictObject({ query: z.string().optional(), offset: z.coerce.number().optional(), resolve: z.literal('1').optional() }),
     ]), getQuery(event))
     if ('sourceId' in query) return savedEntryLinks(pool, query.sourceId, query.version)
-    return findEntryLinks(query, { pool })
+    if ('id' in query) return readLinkContent(query, { pool })
+    const { resolve, ...filter } = query
+    return findEntryLinks(filter, { pool, resolve: !!resolve })
   }
 
   function versions(event: H3Event) {
@@ -83,6 +92,10 @@ export function plannerRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     calendar: (event: H3Event) => plannerCalendar(getQuery(event), { pool, timeZone }),
     reminders: () => readReminders({ pool, timeZone }),
     tree: () => readNotebookTree({ pool }),
-    notes: (event: H3Event) => readNotebookPage(parse(notesQuery, getQuery(event)).limit, { pool }),
+    notes: (event: H3Event) => {
+      const query = parse(notesQuery, getQuery(event))
+      if ('templates' in query) return readNoteTemplates(pool, query.offset)
+      return readNotebookPage(query.limit, { pool }, query.tag)
+    },
   }
 }

@@ -21,14 +21,16 @@ export function describeChange(changes: Change[], { affectsChat = false, byMessa
       case 'tag':
         targets.add('boards')
         targets.add('planner')
+        targets.add('notes')
         allEntries = true
         break
       case 'entry':
-        // Счётчики удаления тега общие для обеих областей.
+        // Перенос с тегами меняет счётчики областей даже при прежнем наборе тегов.
         if ('body' in after) {
-          const old = before && 'body' in before && !before.archived ? before.tags : undefined
+          const previous = before && 'body' in before && !before.archived ? before : undefined
+          const old = previous?.tags
           const next = after.archived ? undefined : after.tags
-          if ((old?.join() ?? '') !== (next?.join() ?? '')) {
+          if ((old?.join() ?? '') !== (next?.join() ?? '') || (next?.length && previous?.area !== after.area)) {
             targets.add('planner')
             targets.add('boards')
           }
@@ -48,7 +50,7 @@ export function describeChange(changes: Change[], { affectsChat = false, byMessa
           if (!snapshot.links && snapshot.body.includes('[[')) allEntries = true
           for (const target of snapshot.related ?? []) entries.add(target)
           for (const link of snapshot.links ?? []) {
-            entries.add(link.targetId)
+            if (link.targetId) entries.add(link.targetId)
             if (entries.size > maxIds) break
           }
           if (entries.size > maxIds) allEntries = true

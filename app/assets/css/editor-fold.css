@@ -1,0 +1,43 @@
+.md-body .cm-editor .cm-line.md-fold-heading { position: relative; min-height: 31px; }
+.md-body .md-fold-toggle {
+  position: absolute;
+  inset-inline-start: -24px;
+  inset-block-start: 1px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-width: 0;
+  height: 29px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--ui-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  user-select: none;
+}
+.md-body .md-fold-toggle::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform .15s;
+}
+.md-body .md-fold-toggle[aria-expanded='false']::before { transform: translateX(-2px) rotate(-45deg); }
+.md-body .md-fold-heading:hover .md-fold-toggle,
+.md-body .md-fold-toggle:is(:focus-visible, [aria-expanded='false']) { opacity: 1; }
+.md-body .md-fold-toggle:focus-visible { outline: 2px solid currentColor; }
+@media (pointer: coarse), (width <= 820px) {
+  .md-body .cm-editor .cm-line.md-fold-heading { min-height: 46px; padding: 10px 44px 10px 0; }
+  .md-body .md-fold-toggle {
+    inset-inline: auto 0;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-body .md-fold-toggle::before { transition: none; }
+}

@@ -95,7 +95,7 @@ it('добавляет важность к 0033, сохраняет старые
         ($7, 'boards', 'Обложка', false, $6, null, null, null, array[$8::uuid], 2)`,
     [task, event, quick, note, board, column, card, tag!.id])
 
-    const { important: _important, ...legacyColumns } = getTableColumns(entries)
+    const { important: _important, template: _template, ...legacyColumns } = getTableColumns(entries)
     const before = await database.select(legacyColumns).from(entries).orderBy(entries.position)
     const [section] = await database.select({ id: sections.id }).from(sections).where(eq(sections.builtin, 'planner'))
     const [group] = await database.insert(changeGroups).values({
@@ -110,7 +110,7 @@ it('добавляет важность к 0033, сохраняет старые
 
     await migrate(database, config)
     expect(await database.select().from(entries).orderBy(entries.position))
-      .toEqual(before.map(row => ({ ...row, important: false })))
+      .toEqual(before.map(row => ({ ...row, important: false, template: false })))
     expect(await history()).toEqual(oldJournal)
     await undoGroup(group!.id, { pool, clientId: randomUUID(), source: 'Отмена старой правки' })
     expect(await database.select().from(entries).where(eq(entries.id, task!)))
@@ -123,7 +123,9 @@ it('добавляет важность к 0033, сохраняет старые
       await expect(pool.query('update app.entries set important = true where id = $1', [id]))
         .rejects.toMatchObject({ constraint: 'entry_important' })
     }
-    for (const id of [quick, note, column]) {
+    expect((await pool.query('update app.entries set tags = array[$1::uuid] where id = $2 returning tags, important', [tag!.id, note])).rows)
+      .toEqual([{ tags: [tag!.id], important: false }])
+    for (const id of [quick, column]) {
       await expect(pool.query('update app.entries set tags = array[$1::uuid] where id = $2', [tag!.id, id]))
         .rejects.toMatchObject({ constraint: 'entry_card' })
     }

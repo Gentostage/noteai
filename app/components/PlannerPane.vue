@@ -80,7 +80,7 @@ function closeSearch() {
           >
             <button
               v-for="(label, index) in ['День', desktop ? 'Неделя' : '3 дня']" :key="index"
-              class="relative h-8 rounded-lg px-2.5 text-muted after:absolute after:-inset-y-1.5 after:inset-x-0 hover:text-highlighted focus-visible:outline-primary max-[380px]:px-1.5"
+              class="relative h-8 min-h-0! rounded-lg px-2.5 text-muted after:absolute after:-inset-y-1.5 after:inset-x-0 hover:text-highlighted focus-visible:outline-primary max-[380px]:px-1.5"
               :class="{ 'bg-default text-highlighted shadow-xs': week === !!index }" type="button"
               :aria-pressed="week === !!index" @click="week = !!index"
             >{{ label }}</button>

@@ -28,16 +28,16 @@ function context({ area, parentId, labelSectionId, expiresAt, board }: EntryCont
 // переноса правки на новую версию карточки сохраняем и исходные привязки.
 export function draftEntry({ entry, path, links }: EntryDetail): DraftEntry {
   const board = entry.area === 'boards' && path[0]
-  if (!board && (entry.area !== 'planner' || entry.expiresAt)) return entry
+  if (!board && (entry.folder || entry.expiresAt)) return entry
   return {
     ...entry, ...(board && { board: { id: board.id, cardId: entry.id } }),
-    links: links.flatMap(({ at, targetId }) => targetId ? [{ at, targetId }] : []),
+    links: links.flatMap(({ at, targetId, headingAt }) => targetId ? [{ at, targetId, ...(headingAt && { headingAt }) }] : []),
   }
 }
 
 function sameLinks(left: EntryBinding[] = [], right: EntryBinding[] = []) {
-  return left.length === right.length && left.every(({ at, targetId }, index) =>
-    at === right[index]?.at && targetId === right[index]?.targetId)
+  return left.length === right.length && left.every(({ at, targetId, headingAt }, index) =>
+    at === right[index]?.at && targetId === right[index]?.targetId && headingAt === right[index]?.headingAt)
 }
 
 function sameChecks(left: number[] | null, right: number[] | null) {
@@ -89,7 +89,7 @@ export function useEntryDrafts() {
     validate: (values, draft) => draft.area === 'boards' && !values.title.trim() ? 'Укажите название карточки.' : entryValidation(values),
     canRebase(draft, remote) {
       if (draft.area !== remote.area) return false
-      if (draft.area === 'boards') {
+      if (draft.area === 'boards' || draft.area === 'notes') {
         return draft.base.title === remote.title && draft.base.body === remote.body && sameLinks(draft.base.links, remote.links)
       }
       // Теги и важность могут измениться в другом окне во время правки текста.
@@ -138,5 +138,23 @@ export function useEntryDrafts() {
     return store.flush(draft, pending)
   }
 
-  return { ...store, begin, update, extend, lastSavedId }
+  // Пока клавиатура подбирает слово, оно существует только в поле ячейки.
+  // После compositionend обычная сверка видит уже законченный местный ввод.
+  const composing = new WeakMap<EntryDraft, { remote?: DraftEntry | null }>()
+  function composition(draft: EntryDraft | undefined, active: boolean) {
+    if (!draft) return
+    if (active) composing.set(draft, {})
+    else {
+      const queued = composing.get(draft)
+      composing.delete(draft)
+      if (queued?.remote !== undefined) store.reconcile(draft, queued.remote)
+    }
+  }
+  function reconcile(draft: EntryDraft, remote: DraftEntry | null) {
+    const queued = composing.get(draft)
+    if (queued) queued.remote = remote
+    else store.reconcile(draft, remote)
+  }
+
+  return { ...store, begin, update, extend, lastSavedId, composition, reconcile }
 }

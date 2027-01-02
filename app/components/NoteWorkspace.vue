@@ -335,7 +335,7 @@ watch(entryDrafts.revision, () => {
 const visibleListRevision = computed<number>(previous =>
   plannerPage.value || memory.value || help.value ? previous ?? 0 : plannerRevision.value)
 
-const { openEntry, showEntryList, showQuick } = useEntryNavigation(pages, active, tree, plannerTab)
+const { openEntry, mergedNote, showEntryList, showQuick, noteTag, showNoteTag } = useEntryNavigation(pages, active, tree, plannerTab, treeChanged)
 
 function openNote(id: string) {
   if (plannerPage.value?.target.id === id) {
@@ -679,7 +679,7 @@ const sidebarEvents = {
           @open-board-card="boardWorkspace.fromCalendar"
         />
         <NotebookPage
-          v-if="isNotebook" v-show="notesPage" :visible="notesPage" :revision="visibleListRevision"
+          v-if="isNotebook" v-show="notesPage" v-model:tag="noteTag" :visible="notesPage" :revision="visibleListRevision"
           :time-zone="session.timeZone" :desktop="wide" :before-change="panel.beforeChange"
           @open="openNote" @create="openEntry({ area: 'notes' })" @changed="treeChanged"
         />
@@ -714,7 +714,7 @@ const sidebarEvents = {
           :target="plannerPage.target" :back="plannerPage.back" :desktop="wide" :versions="!!versions"
           :sections="catalog.sections" :store="entryDrafts" :updates="entryUpdates" :time-zone="session.timeZone"
           @identify="pages.identify" @back="pages.back" @changed="treeChanged" @list="showEntryList"
-          @versions="pages.showVersions()" @close-versions="pages.closeVersions"
+          @versions="pages.showVersions()" @close-versions="pages.closeVersions" @filter="showNoteTag" @merged="mergedNote"
           @open="openEntry" @board="boardWorkspace.open" @quick="showQuick" @memory="openMemory('section')" @archive="pages.showOverlay('archive')"
         />
         <LazyNotebookVersions

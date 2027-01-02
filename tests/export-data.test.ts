@@ -46,7 +46,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
     'Заметки/', 'Ежедневник/', 'Доски/', 'Таблицы/', 'Файлы/', 'Ежедневник/Быстрые заметки.md', 'noteai.json',
   ].sort())
   expect(data).toMatchObject({
-    formatVersion: 7, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [], tags: [], tableFilters: [],
+    formatVersion: 8, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [], tags: [], tableFilters: [],
     messages: [], goals: [], widgets: [], files: [], missingFiles: [],
   })
   expect(new Date(data.exportedAt).toISOString()).toBe(data.exportedAt)
@@ -146,7 +146,7 @@ it('сохраняет заметки дословно, дерево и пути
       expect(files.get(byId(long).path)?.toString()).toBe('ю'.repeat(100000))
       expect(byId(long).title).toHaveLength(300)
       expect(byId(long).path.length).toBeLessThan(260)
-      expect(data.entryLinks).toEqual([{ sourceId: note, targetId: task, at: body.indexOf('[[') }])
+      expect(data.entryLinks).toEqual([{ sourceId: note, targetId: task, at: body.indexOf('[['), headingAt: null }])
       expect(files.get('Ежедневник/Встреча.md')?.toString()).toBe(
         '---\nstartAt: "2028-07-13T04:20:00+09:00"\ndone: false\nтип: план\n---\nТекст')
       expect(files.get('Ежедневник/Встреча/Темы.md')?.toString()).toContain('done: true')

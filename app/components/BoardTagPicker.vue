@@ -7,6 +7,7 @@ const props = defineProps<{
   tags: BoardTag[]
   selected: string[]
   locked: boolean
+  inline?: boolean
   updateEntry: (patch: Pick<EntryUpdate, 'addTags' | 'removeTags'>) => Promise<boolean>
   updateTag: (command: Extract<EntryCommand, { op: 'updateTag' | 'deleteTag' }>) => Promise<boolean>
 }>()
@@ -30,7 +31,7 @@ const nextName = ref('')
 const validRename = computed(() => tagName.safeParse(nextName.value))
 const deletion = shallowRef<BoardTag>()
 const deletionDescription = computed(() => deletion.value
-  ? `Карточек ${deletion.value.cardCount} · Дел ${deletion.value.taskCount}`
+  ? `Карточек ${deletion.value.cardCount} · Дел ${deletion.value.taskCount} · Заметок ${deletion.value.noteCount}`
   : '')
 
 watch(tagsById, (tags) => {
@@ -125,27 +126,39 @@ async function remove() {
   if (!tag || props.locked) return
   const saved = await props.updateTag({
     op: 'deleteTag', id: tag.id, expectedVersion: tag.version,
-    expectedCardCount: tag.cardCount, expectedTaskCount: tag.taskCount,
+    expectedCardCount: tag.cardCount, expectedTaskCount: tag.taskCount, expectedNoteCount: tag.noteCount,
   })
   if (deletion.value === tag) deletion.value = saved ? undefined : tagsById.value.get(tag.id)
 }
 </script>
 
 <template>
-  <div class="flex min-h-11 items-center gap-4 text-sm">
-    <span class="w-16 shrink-0 text-muted">Теги</span>
+  <div class="flex items-center text-sm" :class="inline ? 'min-w-0 flex-wrap gap-x-2' : 'min-h-11 gap-4'">
+    <template v-if="inline">
+      <NotebookTagLabel v-for="tag in chosen" :key="tag.id" class="max-w-full px-1 text-muted" :tag="tag" />
+    </template>
+    <span v-else class="w-16 shrink-0 text-muted">Теги</span>
     <UPopover
       :open="open" :content="{ align: 'start', sideOffset: 2, onInteractOutside: keepPickerOpen }"
       :ui="{ content: 'w-60 max-w-(--reka-popover-content-available-width) max-h-(--reka-popover-content-available-height) overflow-auto rounded-xl p-1.5 overscroll-contain' }"
       @update:open="show"
     >
       <button
-        ref="trigger" type="button" class="flex min-h-11 min-w-11 flex-wrap items-center gap-1.5 rounded-sm text-start outline-primary"
-        :aria-label="chosen.length ? `Теги ${chosen.map(tag => tag.name).join(', ')}` : 'Теги'"
+        ref="trigger" type="button" class="flex items-center rounded-sm outline-primary"
+        :class="inline
+          ? 'min-h-7! min-w-7! justify-center gap-1 px-1 text-muted hover:text-highlighted max-[820px]:min-h-11! max-[820px]:min-w-11! pointer-coarse:min-h-11! pointer-coarse:min-w-11!'
+          : 'min-h-11 min-w-11 flex-wrap gap-1.5 text-start'"
+        :aria-label="inline ? 'Добавить тег' : chosen.length ? `Теги ${chosen.map(tag => tag.name).join(', ')}` : 'Теги'"
         :aria-disabled="locked" @mousedown.left.prevent
       >
-        <BoardTag v-for="tag in chosen" :key="tag.id" :tag="tag" />
-        <span v-if="!chosen.length" class="text-muted">Добавить</span>
+        <template v-if="inline">
+          <UIcon name="i-lucide-plus" class="size-4" aria-hidden="true" />
+          <span v-if="!chosen.length">Тег</span>
+        </template>
+        <template v-else>
+          <BoardTag v-for="tag in chosen" :key="tag.id" :tag="tag" />
+          <span v-if="!chosen.length" class="text-muted">Добавить</span>
+        </template>
       </button>
       <template #content>
         <form @submit.prevent="submit">

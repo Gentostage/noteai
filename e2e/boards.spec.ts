@@ -427,7 +427,7 @@ test('Теги создаются из карточки, переименовы�
 
   await button(page, 'Удалить').click()
   const confirm = page.getByRole('dialog', { name: 'Удалить тег «Покрытие»?', exact: true })
-  await expect(confirm).toHaveAccessibleDescription('Карточек 2 · Дел 0')
+  await expect(confirm).toHaveAccessibleDescription('Карточек 2 · Дел 0 · Заметок 0')
   await button(confirm, 'Удалить').click()
   await expect(confirm).toBeHidden()
   await expect(button(dialog, 'Теги Шлифовка')).toBeVisible()

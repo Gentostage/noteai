@@ -53,7 +53,7 @@ function localTime(value: string | null, timeZone: string) {
 }
 
 export function plannerMarkdown(entry: Entry, timeZone: string, tagNames: string[] = []): string {
-  const fields = Object.entries({
+  return withMetadata(entry.body, {
     startDate: entry.startDate,
     endDate: entry.endDate,
     startAt: localTime(entry.startAt, timeZone),
@@ -63,11 +63,19 @@ export function plannerMarkdown(entry: Entry, timeZone: string, tagNames: string
     reminder: entry.reminder,
     important: entry.important || null,
     tags: tagNames.length ? tagNames : null,
-  }).filter(([, value]) => value !== null)
-  if (!fields.length) return entry.body
+  })
+}
 
-  const bom = entry.body.startsWith('\uFEFF') ? '\uFEFF' : ''
-  const body = entry.body.slice(bom.length)
+export function noteMarkdown(body: string, tagNames: string[]): string {
+  return tagNames.length ? withMetadata(body, { tags: tagNames }) : body
+}
+
+function withMetadata(raw: string, metadata: Record<string, string | boolean | string[] | null>): string {
+  const fields = Object.entries(metadata).filter(([, value]) => value !== null)
+  if (!fields.length) return raw
+
+  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const body = raw.slice(bom.length)
   const opening = /^---[ \t]*(\r\n|\n|\r|$)/u.exec(body)
   const lines = fields.map(([key, value]) => [key, key + ': ' + JSON.stringify(value)] as const)
   if (!opening) {
@@ -76,12 +84,12 @@ export function plannerMarkdown(entry: Entry, timeZone: string, tagNames: string
 
   const rest = body.slice(opening[0].length)
   const closing = /(?:^|\r\n|\n|\r)---[ \t]*(?=[\r\n]|$)/u.exec(rest)
-  if (!closing) return entry.body
+  if (!closing) return raw
   const keys = headerKeys(rest.slice(0, closing.index))
-  if (!keys) return entry.body
+  if (!keys) return raw
   const added = lines.filter(([key]) => !keys.has(key)).map(([, line]) => line)
   const newline = opening[1]!
-  return added.length ? bom + opening[0] + added.join(newline) + newline + rest : entry.body
+  return added.length ? bom + opening[0] + added.join(newline) + newline + rest : raw
 }
 
 export function quickMarkdown(entry: Entry): string {

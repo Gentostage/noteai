@@ -1,8 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
-import type { EntryBinding, NotebookVersion, NotebookVersionDetail, NotebookVersions } from '../../shared/planner'
+import type { NotebookVersion, NotebookVersionDetail, NotebookVersions } from '../../shared/planner'
 import { withTransaction, type Tx } from '../db'
-import { entries } from '../db/schema'
+import { entries, type EntryLinkSnapshot } from '../db/schema'
 import { EngineError } from './errors'
 
 async function entryVersion(tx: Tx, id: string) {
@@ -82,7 +82,7 @@ export async function savedNotebookContent(tx: Tx, id: string, version: number) 
   // После импорта первым шагом бывает закрепление без links. Начальные ID
   // берём из «до» первой правки текста или ссылок, не подбираем по названию.
   const { rows: [saved] } = await tx.execute<{
-    title: string, body: string, links: EntryBinding[], latest: boolean,
+    title: string, body: string, links: EntryLinkSnapshot[], latest: boolean,
   }>(sql`
     ${history(id)}
     select v.snapshot->>'title' as title, v.snapshot->>'body' as body,

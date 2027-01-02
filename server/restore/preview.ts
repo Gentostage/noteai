@@ -53,6 +53,8 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     let hasRecordFiles = false
     let missingImportant = false
     let hasPlannerFlags = false
+    let missingNoteFields = false
+    let hasNoteFeatures = false
     for await (const part of readManifest(manifest, signal)) {
       const key = part.key
       if ('value' in part) {
@@ -100,6 +102,12 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
             missingBoardFields ||= !('tags' in row && 'dueDate' in row && 'shelvedAt' in row && 'color' in row)
             missingImportant ||= !('important' in row)
             hasPlannerFlags ||= row.important === true || (row.area === 'planner' && Array.isArray(row.tags) && row.tags.length > 0)
+            missingNoteFields ||= !('template' in row)
+            hasNoteFeatures ||= row.template === true || (row.area === 'notes' && Array.isArray(row.tags) && row.tags.length > 0)
+            break
+          case 'entryLinks':
+            missingNoteFields ||= !('headingAt' in row)
+            hasNoteFeatures ||= typeof row.headingAt === 'number'
             break
           case 'messages': oldFields ||= !('needsNewChat' in row); break
           case 'photoPlans':
@@ -128,6 +136,8 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     if (hasRecordFiles && info.formatVersion < 5) invalid('Вложения записей поддерживаются с версии 5 архива.')
     if (missingImportant && info.formatVersion >= 7) invalid('Проверьте признак важности записей в noteai.json.')
     if (hasPlannerFlags && info.formatVersion < 7) invalid('Важность и теги ежедневника поддерживаются с версии 7 архива.')
+    if (missingNoteFields && info.formatVersion >= 8) invalid('Проверьте признаки шаблонов и позиции заголовков ссылок в noteai.json.')
+    if (hasNoteFeatures && info.formatVersion < 8) invalid('Шаблоны, теги заметок и ссылки на заголовки поддерживаются с версии 8 архива.')
     queryCalendar(info.timeZone, new Date(info.exportedAt))
     signal.throwIfAborted()
     const preview: RestorePreview = { id: randomUUID(), exportedAt: info.exportedAt, counts }

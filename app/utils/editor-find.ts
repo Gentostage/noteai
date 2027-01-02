@@ -1,3 +1,4 @@
+import { isolateHistory, undo, undoDepth } from '@codemirror/commands'
 import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state'
 import { Decoration, EditorView } from '@codemirror/view'
 
@@ -25,7 +26,7 @@ function positions(text: string, needle: string) {
   return hits
 }
 
-function atLeast(hits: number[], offset: number) {
+export function atLeast(hits: number[], offset: number) {
   let low = 0
   let high = hits.length
   while (low < high) {
@@ -62,6 +63,43 @@ export const searchState = StateField.define<NoteMatches>({
     return step && total ? { ...value, current: (value.current + total + step) % total } : value
   },
 })
+
+export function currentBodyHit(matches: NoteMatches) {
+  return matches.hits[matches.current - matches.titleHits.length]
+}
+
+export function replaceSearch(editor: Parameters<typeof undo>[0], replacement: string, all: boolean) {
+  const { state } = editor
+  if (state.readOnly) return
+  const matches = state.field(searchState)
+  const current = currentBodyHit(matches)
+  const starts = all ? matches.hits : current === undefined ? [] : [current]
+  const insert = state.toText(replacement)
+  const ranges = starts.flatMap((from) => {
+    const to = from + matches.query.length
+    return state.doc.slice(from, to).eq(insert) ? [] : [{ from, to, insert }]
+  })
+  if (!ranges.length) {
+    if (!all && current !== undefined) editor.dispatch(state.update({ effects: stepSearch.of(1) }))
+    return
+  }
+  const transaction = state.update({
+    changes: ranges,
+    effects: !all && current !== undefined ? searchFor.of({
+      query: matches.query, title: matches.title, start: current + insert.length,
+    }) : undefined,
+    userEvent: 'input.replace',
+    annotations: isolateHistory.of('full'),
+  })
+  if (!transaction.docChanged) return
+  editor.dispatch(transaction)
+
+  const doc = transaction.newDoc
+  const depth = undoDepth(editor.state)
+  // Тост относится к этой правке, даже когда изменения пришли без записи в историю.
+  const canUndo = () => depth > 0 && !editor.state.readOnly && editor.state.doc === doc && undoDepth(editor.state) === depth
+  return { count: ranges.length, canUndo, undo: () => canUndo() && undo(editor) }
+}
 
 export function searchOverlaps(state: EditorState, from: number, to: number) {
   const search = state.field(searchState, false)

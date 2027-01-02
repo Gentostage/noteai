@@ -1,5 +1,5 @@
 import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm'
-import { maxEntryRelations, type EntryCommand, type NotebookRestoreCommand } from '../../shared/planner'
+import { isNoteAction, maxEntryRelations, type EntryCommand, type NotebookCommand } from '../../shared/planner'
 import type { Tx } from '../db'
 import { entries, sections, type Change, type PlannerEntry } from '../db/schema'
 import { checkVersion, getSection } from './catalog'
@@ -15,6 +15,8 @@ import { changeColumnCards, destinationColumn } from './board-write'
 import { copyEntry } from './entry-copy'
 import { batchEntries } from './entry-batch'
 import { savedNotebookContent } from './entry-versions'
+import { writeNoteSelection } from './note-merge'
+import { writeNoteTemplate } from './note-template'
 import { EngineError } from './errors'
 import { scopeViolation, type ChatAccess } from './scope'
 import { entryTags, writeTag } from './tags'
@@ -49,7 +51,7 @@ async function writable(tx: Tx, id: string, { now, timeZone }: Clock, access?: C
 }
 
 async function save(tx: Tx, before: Row, patch: Partial<Row>, now: Date) {
-  if (patch.area === 'notes') Object.assign(patch, { reminder: null, important: false, tags: [] })
+  if (patch.area === 'notes') Object.assign(patch, { reminder: null, important: false })
   const next = { ...before, ...patch }
   checkArea(next.area, next)
   // Отмена восстанавливает номер прежнего срока из снимка, включая его закрытие или отсрочку.
@@ -111,7 +113,7 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
     if (patch.area) checkArea(patch.area, row)
   }
   const originals = new Map(before.map(row => [row.id, row]))
-  const common = { ...patch, ...(patch.area === 'notes' && { reminder: null, important: false, tags: [] }), updatedAt: now.toISOString(), version: sql`version + 1` }
+  const common = { ...patch, ...(patch.area === 'notes' && { reminder: null, important: false }), updatedAt: now.toISOString(), version: sql`version + 1` }
   if (!shift) {
     const after = await tx.update(entries).set(common).where(inArray(entries.id, ids)).returning()
     return after.map(row => journalRow(section, originals.get(row.id)!, row, !patch.archived))
@@ -134,7 +136,7 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
   return after.map(row => journalRow(section, originals.get(row.id)!, row))
 }
 
-export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookRestoreCommand], clock: Clock, access?: ChatAccess) {
+export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookCommand], clock: Clock, access?: ChatAccess) {
   const { now, timeZone } = clock
   const at = now.toISOString()
   const builtin = await tx.select({ id: sections.id, area: sections.builtin }).from(sections).where(isNotNull(sections.builtin))
@@ -146,7 +148,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     if (!id) invalidEntry('Локальная ссылка ещё не объявлена.', null, 'необъявленная ссылка')
     return id
   }
-  async function run(cmd: EntryCommand | NotebookRestoreCommand) {
+  async function run(cmd: EntryCommand | NotebookCommand) {
     if (cmd.op === 'batch') {
       if (commands.length !== 1 || clock.photoNames?.length) invalidEntry('Передайте массовую правку отдельно.', null, 'нужна отдельная команда')
       const planner = builtin.find(row => row.area === 'planner')
@@ -197,9 +199,21 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     }
     const section = builtin.find(row => row.area === area)?.id
     if (!section) throw new EngineError('NOT_FOUND', 'Встроенный раздел не найден. Примените миграции.')
-    if ('restoreVersion' in cmd) {
-      if (access) scopeViolation()
+    if (isNoteAction(cmd) || 'restoreVersion' in cmd) {
+      if (access || clock.agent) scopeViolation()
       if (!before || area !== 'notes' || folder) throw new EngineError('NOT_FOUND', 'Заметка не найдена или удалена.')
+      if (cmd.op === 'setTemplate') {
+        changes.push(journalRow(section, before, await save(tx, before, { template: cmd.template }, now)))
+        return
+      }
+      if (cmd.op !== 'update') {
+        const result = cmd.op === 'applyTemplate'
+          ? await writeNoteTemplate(tx, section, before, cmd, now)
+          : await writeNoteSelection(tx, section, before, cmd, now)
+        changes.push(...result.changes)
+        for (const [key, value] of Object.entries(result.refs)) refs.set(key, value)
+        return
+      }
       const { title, body, links } = await savedNotebookContent(tx, before.id, cmd.restoreVersion)
       const after = await save(tx, before, { title, body }, now)
       await syncEntryLinks(tx, before, after, at, links, undefined, true)
@@ -238,8 +252,10 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
         metadata.important = cmd.important
       }
       if (cmd.addTags || cmd.removeTags) {
-        if (!card && !regular) invalidEntry('Теги доступны у карточек и постоянных записей ежедневника.',
-          cmd.addTags ? 'addTags' : 'removeTags', 'нужна карточка или запись ежедневника')
+        if (!card && !regular && !(area === 'notes' && !folder)) {
+          invalidEntry('Теги доступны у заметок, карточек и постоянных записей ежедневника.',
+            cmd.addTags ? 'addTags' : 'removeTags', 'нужна заметка, карточка или запись ежедневника')
+        }
         if (access?.entrySection && [...cmd.addTags ?? [], ...cmd.removeTags ?? []].some(tag => typeof tag !== 'string')) scopeViolation()
         metadata.tags = await entryTags(tx, section, before?.tags ?? [], cmd, changes)
       }

@@ -19,7 +19,7 @@ async function oldDatabase() {
   const migrate = (end?: number) => dialect.migrate(files.slice(0, end), database._.session as PgSession, config)
   const {
     folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion,
-    pinned: _pinned, editedAt: _editedAt, related: _related,
+    pinned: _pinned, template: _template, editedAt: _editedAt, related: _related,
     important: _important, tags: _tags, dueDate: _dueDate, shelvedAt: _shelvedAt, color: _color, ...oldFields
   } = getTableColumns(entries)
   const context = () => ({ pool, clientId: randomUUID(), source: 'Тест прежних снимков' })

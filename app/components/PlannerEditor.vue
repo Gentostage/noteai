@@ -23,6 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   identify: [id: string, key: string]
+  merged: [id: string, groupId: string]
   open: [target: EntryTarget, name: string]
   list: [area: EntryArea]
   back: []
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   archive: []
   versions: []
   closeVersions: []
+  filter: [id: string]
 }>()
 const api = useNoteApi()
 const toast = useToast()
@@ -57,7 +59,10 @@ const chooseTime = ref(false)
 const titleBox = useTemplateRef('titleBox')
 const textBox = useTemplateRef('textBox')
 const markdown = useTemplateRef('markdown')
-const menuButton = useTemplateRef('menuButton')
+const templates = useTemplateRef('templates')
+const newNote = !props.target.id
+const noteMenu = useTemplateRef<{ busy: boolean, focus: () => void }>('noteMenu')
+const noteTags = useTemplateRef<{ busy: boolean }>('noteTags')
 const conflict = useTemplateRef('conflict')
 const failed = ref('')
 const modal = ref<'date' | 'parent' | 'order' | 'label' | 'delete'>()
@@ -68,10 +73,11 @@ let proposedDate: EntryPeriod | undefined
 let proposedMove: EntryCommand | undefined
 const action = useEntryAction(() => emit('changed'))
 const { send, pending } = action
-const metadataBusy = computed(() => entryActions.value?.busy === true)
 const uploading = ref(false)
 const { links, choices, opening, follow, bindTarget, prepareNavigation, manageable, dirty, values } =
   useEntryLinks(props.store, draft, detail, uploading, failed, action, openRelated)
+const { writing, applyTemplate, extract } = useNoteOperations(draft, prepareNavigation, action, load, () => emit('changed'))
+const metadataBusy = computed(() => !!(writing.value || entryActions.value?.busy || noteMenu.value?.busy || noteTags.value?.busy))
 const validation = computed(() => draft.value && (draft.value.id || dirty.value) ? entryValidation(draft.value.values) : '')
 const richText = computed(() => !values.value?.checkedLines)
 const attachable = computed(() => draft.value && !draft.value.expiresAt && !draft.value.conflict && richText.value && !pending.value)
@@ -114,34 +120,17 @@ function renameNote() {
   requestAnimationFrame(() => titleBox.value?.textareaRef?.select())
 }
 
-function find(fromMenu = false) {
+function find(fromMenu?: HTMLElement) {
   if (!notebook.value || !markdown.value || draft.value?.conflict || props.versions) return false
   const active = document.activeElement
-  const opener = fromMenu ? menuButton.value?.$el : active instanceof HTMLElement && active !== document.body ? active : editor.value
+  const opener = fromMenu ?? (active instanceof HTMLElement && active !== document.body ? active : editor.value)
   markdown.value.find(opener ?? editor.value!)
   return true
 }
 
-function closeMenu(event: Event) {
-  if (document.activeElement?.closest('#entry-find')) event.preventDefault()
-}
-
-async function openVersions() {
-  const source = draft.value
-  if (!source?.id || opening.value) return
-  opening.value = true
-  try {
-    const saved = await prepareNavigation(source)
-    if (!editor.value?.isConnected) return
-    if (saved) emit('versions')
-    else toast.add({ color: 'error', title: uploading.value ? 'Дождитесь загрузки файла.' : 'Сначала сохраните правку заметки или разрешите конфликт.' })
-  }
-  finally { opening.value = false }
-}
-
 watch(() => props.versions, (open) => {
   if (open) markdown.value?.closeFind()
-  else void nextTick(() => menuButton.value?.$el.focus({ preventScroll: true }))
+  else void nextTick(() => noteMenu.value?.focus())
 })
 // Вперёд в истории браузера тоже может открыть список после новой несохранённой правки.
 watch([() => props.versions, dirty, uploading], ([open, unsaved, sending]) => {
@@ -157,8 +146,9 @@ function enterText(event: KeyboardEvent) {
   else void textBox.value?.startEditing()
 }
 
-function openRelated(id: string, area: EntryArea) {
-  if (id !== draft.value?.id) emit('open', { id, area }, name.value)
+function openRelated(id: string, area: EntryArea, _created?: boolean, heading?: string) {
+  if (id !== draft.value?.id) emit('open', { id, area, heading }, name.value)
+  else if (heading) markdown.value?.jump(heading)
 }
 
 function addChild() {
@@ -212,6 +202,7 @@ async function load(initial = false) {
     if (data.entry.expiresAt && !dirty.value) return emit('quick', id)
     const entry = draftEntry(data)
     if (!draft.value) draft.value = props.store.begin(entry.parentId, entry)
+    else if (!draft.value.version && draft.value.id === entry.id) props.store.adopt(draft.value, entry)
     else props.store.reconcile(draft.value, entry)
     if (draft.value.values.body === data.entry.body && !dirty.value) links.value = data.links
     detail.value = data
@@ -373,14 +364,6 @@ async function perform(command: EntryCommand, extending = false) {
     problem.value = error
   })
   if (!result && problem.value) return
-  if (result && command.op === 'pin') {
-    const current = draft.value
-    const receipt = result.entries.find(entry => entry.id === command.id)
-    if (receipt && current?.id === receipt.id && current.version === command.expectedVersion) {
-      current.version = receipt.version
-      if (detail.value) detail.value = { ...detail.value, entry: { ...detail.value.entry, pinned: command.pinned, version: receipt.version } }
-    }
-  }
   modal.value = undefined
   if (result && command.op === 'move' && command.area) emit('list', command.area)
   else if (result && command.op === 'delete') emit('back')
@@ -400,31 +383,15 @@ function act(op: 'delete') {
 
 const menu = computed<DropdownMenuItem[][]>(() => {
   const current = draft.value!
-  const actions: DropdownMenuItem[] = notebook.value ? [
-    { label: 'Найти в заметке', onSelect: () => { find(true) } },
-    { label: 'Переименовать', onSelect: renameNote },
-  ] : [
+  const actions: DropdownMenuItem[] = notebook.value ? [] : [
     { label: 'Дата и время', onSelect: () => openDates() },
     { label: current.values.done === null ? 'Сделать делом' : 'Убрать галочку дела',
       onSelect: () => edit({ done: current.values.done === null ? false : null }) },
   ]
   if (current.values.checkedLines) actions.push({ label: 'Изменить список', onSelect: () => { void textBox.value?.startEditing() } })
-  if (!current.id) return [actions]
+  if (!current.id) return notebook.value ? [] : [actions]
   if (current.area === 'planner' && !current.expiresAt) {
     actions.push({ label: 'Сделать копию', disabled: entryActions.value?.metadataLocked, onSelect: () => { void entryActions.value?.copy() } })
-  }
-  if (notebook.value) {
-    actions.push({ label: 'Прошлые версии', onSelect: () => { void openVersions() } })
-    // У только что созданной заметки есть квитанция, но ещё нет снимка чтения.
-    const pinned = detail.value?.entry.pinned ?? false
-    actions.push({
-      label: pinned ? 'Открепить' : 'Закрепить', disabled: !manageable.value,
-      onSelect: () => {
-        if (current.id && current.version !== undefined) {
-          void perform({ op: 'pin', id: current.id, expectedVersion: current.version, pinned: !pinned })
-        }
-      },
-    })
   }
   const placement: DropdownMenuItem[] = [
     { label: 'Переместить', disabled: !manageable.value, onSelect: () => { modal.value = 'parent' } },
@@ -440,7 +407,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
     { label: 'Память', onSelect: () => emit('memory') },
     { label: 'Архив быстрых заметок', onSelect: () => emit('archive') },
   ]]
-  return [actions, placement, ...planner, [
+  return [...(notebook.value ? [] : [actions]), placement, ...planner, [
     { label: 'Удалить', color: 'error', disabled: !manageable.value, onSelect: () => { modal.value = 'delete' } },
   ]]
 })
@@ -485,8 +452,13 @@ const menu = computed<DropdownMenuItem[][]>(() => {
           variant="ghost" color="neutral" class="size-11 shrink-0 justify-center text-highlighted!"
           :disabled="pending" @click="toggleNoteMode"
         />
-        <UDropdownMenu v-if="draft && !draft.conflict" :items="menu" :modal="!notebook" :content="{ align: 'end', onCloseAutoFocus: closeMenu }">
-          <UButton ref="menuButton" aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center" />
+        <NotebookActions
+          v-if="draft && notebook && !draft.conflict" ref="noteMenu" :draft="draft" :entry="detail?.entry" :menu="menu" :read-only="viewingNote"
+          :locked="pending || uploading || opening || writing || !!noteTags?.busy" :prepare="prepareNavigation" :send="send" :reload="load"
+          @find="find" @rename="renameNote" @versions="emit('versions')" @copied="openRelated($event, 'notes')" @merged="(id, group) => emit('merged', id, group)"
+        />
+        <UDropdownMenu v-else-if="draft && !draft.conflict" :items="menu" :content="{ align: 'end' }">
+          <UButton aria-label="Действия с записью" icon="i-lucide-ellipsis" variant="ghost" color="neutral" class="size-11 shrink-0 justify-center" />
         </UDropdownMenu>
       </div>
     </Teleport>
@@ -503,7 +475,7 @@ const menu = computed<DropdownMenuItem[][]>(() => {
             :local="snapshot(values)" :remote="draft.conflict.remote && snapshot(draft.conflict.remote)"
             :busy="draft.busy" :error="draft.error" @resolve="resolve"
           />
-          <div :inert="!!draft.conflict || pending">
+          <div :inert="!!draft.conflict || pending || writing || (!!draft.id && !draft.version)">
             <div v-chat-row="detail?.entry" class="flex items-start">
               <TaskCheck
                 v-if="values.done !== null" :model-value="values.done" aria-label="Дело выполнено"
@@ -529,12 +501,18 @@ const menu = computed<DropdownMenuItem[][]>(() => {
               :locked="pending || uploading" :updates="updates" :prepare="prepareNavigation" :send="send" :reload="load"
               @date="openDates" @reminder="edit({ reminder: $event })" @copied="id => openRelated(id, 'planner')"
             />
+            <EntryTags
+              v-else ref="noteTags" :draft="draft" :entry="detail?.entry" :updates="updates" :read-only="viewingNote"
+              :locked="pending || uploading || !!noteMenu?.busy" :prepare="prepareNavigation" :send="send" :reload="load"
+              @filter="emit('filter', $event)"
+            />
             <LazyNotebookEditor
-              v-if="richText" :key="draft.area" ref="markdown" :text="values.body" :autofocus="!!target.title"
+              v-if="richText" :key="draft.area" ref="markdown" :text="values.body" :autofocus="!!target.title" :heading="target.heading"
               :note-title="notebook ? values.title : undefined" :desktop="desktop" :read-only="viewingNote"
               :label="notebook ? 'Текст заметки' : 'Текст записи'" :links="links" :chosen="values.links"
-              :files="detail?.files" :quick="!!draft.expiresAt" @uploading="uploading = $event"
-              @edit="edit" @follow="follow"
+              :files="detail?.files" :quick="!!draft.expiresAt" :has-templates="templates?.available"
+              @uploading="uploading = $event" @template="(from, to) => templates?.open(from, to)" @extract="extract"
+              @composition="store.composition(draft, $event)" @edit="edit" @follow="follow"
             />
             <DocumentText v-else ref="textBox" label="Текст записи" :text="values.body" phones @edit="edit({ body: $event })">
               <template v-if="values.checkedLines" #default>
@@ -553,6 +531,10 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 <UButton v-else variant="link" class="px-0" @click="addLine">Добавить</UButton>
               </template>
             </DocumentText>
+            <NotebookTemplates
+              v-if="notebook && !viewingNote" ref="templates" :initial="newNote" :text="values.body" :updates="updates"
+              :locked="pending || uploading || metadataBusy" @apply="applyTemplate"
+            />
             <template v-if="!notebook && draft.id">
               <h2 v-if="detail?.children.length" class="mt-2 mb-1 text-[13px] text-muted">
                 Подзаписи<span v-if="detail.entry.taskCount">, {{ detail.entry.doneCount }} из {{ detail.entry.taskCount }}</span>

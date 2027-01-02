@@ -1,8 +1,9 @@
 import { isolateHistory } from '@codemirror/commands'
-import { Prec, StateEffect, StateField, type EditorState } from '@codemirror/state'
+import { syntaxTree } from '@codemirror/language'
+import { Facet, Prec, StateEffect, StateField, type EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap, WidgetType } from '@codemirror/view'
 import { createVNode, render, type AppContext } from 'vue'
-import { entryFileTokens, type EntryFile } from '#shared/entry-links'
+import { entryFileTokens, inTableCell, type EntryFile } from '#shared/entry-links'
 import { fileKey, isPicture, type FileInfo } from '#shared/files'
 import AttachmentBlock from '~/components/AttachmentBlock.vue'
 import { searchOverlaps, searchState } from './editor-find'
@@ -96,10 +97,18 @@ function removeBlock(view: EditorView, token: EntryFile) {
   return true
 }
 
+const fileControls = Facet.define<Controls, Controls | undefined>({ combine: inputs => inputs[0] })
+
+export function tableFile(view: EditorView, token: EntryFile) {
+  const controls = view.state.facet(fileControls)
+  if (controls) return new FileWidget(controls, token, controls.lookup(token.name), view.state.readOnly)
+}
+
 export function editorFiles(controls: Controls) {
   function display(state: EditorState, tokens: EntryFile[], slots: Map<string, number>, drop: number | null) {
     const { doc } = state
-    const ranges = tokens.filter(token => !searchOverlaps(state, token.from, token.to)).map((token) => {
+    const standalone = tokens.filter(token => !inTableCell(syntaxTree(state).resolveInner(token.from, 1)))
+    const ranges = standalone.filter(token => !searchOverlaps(state, token.from, token.to)).map((token) => {
       const row = doc.lineAt(token.from)
       const widget = new FileWidget(controls, token, controls.lookup(token.name), state.readOnly)
       return Decoration.replace({
@@ -109,7 +118,7 @@ export function editorFiles(controls: Controls) {
     // У отдельного блока нет видимого курсора на границах разметки.
     // Стрелка переходит сразу до или после строки вместе с переводом строки.
     const runs: { from: number, to: number }[] = []
-    for (const { from, to } of tokens) {
+    for (const { from, to } of standalone) {
       const line = doc.lineAt(from)
       const start = from === line.from && from ? from - 1 : from
       const end = to === line.to && to < doc.length ? to + 1 : to
@@ -162,7 +171,7 @@ export function editorFiles(controls: Controls) {
     return near ? removeBlock(view, near) : false
   }
 
-  const extension = [field, Prec.highest(keymap.of([
+  const extension = [fileControls.of(controls), field, Prec.highest(keymap.of([
     { key: 'Backspace', run: view => erase(view, true) },
     { key: 'Delete', run: view => erase(view, false) },
   ])), EditorView.domEventHandlers({

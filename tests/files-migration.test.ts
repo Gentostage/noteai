@@ -23,7 +23,7 @@ it('добавляет хранилище к 0020, сохраняя исходн
     expect(await database.select().from(files)).toEqual([])
     expect((await pool.query('select * from app.entries')).rows).toEqual([{
       ...original, reminder: null, reminder_version: 1, reminder_set_at: null, pinned: false, edited_at: null, related: [],
-      tags: [], due_date: null, shelved_at: null, color: null, important: false,
+      tags: [], due_date: null, shelved_at: null, color: null, important: false, template: false,
     }])
     expect(await readEntry(original!.id, { pool })).toMatchObject({ entry: { body }, files: [], links: [] })
   }

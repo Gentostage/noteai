@@ -6,7 +6,7 @@ import { entryDirty, type EntryDraft } from './useEntryDrafts'
 export function useEntryLinks(
   store: ReturnType<typeof useEntryDrafts>, draft: ShallowRef<EntryDraft | undefined>,
   detail: ShallowRef<EntryDetail | undefined>, uploading: Ref<boolean>, failed: Ref<string>,
-  { send, pending }: ReturnType<typeof useEntryAction>, openRelated: (id: string, area: EntryArea, created?: boolean) => void,
+  { send, pending }: ReturnType<typeof useEntryAction>, openRelated: (id: string, area: EntryArea, created?: boolean, heading?: string) => void,
 ) {
   const api = useNoteApi()
   const opening = ref(false)
@@ -24,20 +24,24 @@ export function useEntryLinks(
     return !await store.flush(source) && source === draft.value && manageable.value
   }
 
+  function heading(token: FollowLink) {
+    return token.headingAt ? token.title.slice(token.headingAt + 1).trim() : undefined
+  }
+
   async function bindTarget(token: FollowLink, target?: EntrySuggestion) {
     const source = draft.value
     if (!source?.id || !source.version || !manageable.value) return
     choices.value = undefined
     const commands: EntryCommand[] = []
-    if (!target) commands.push({ op: 'create', area: 'notes', title: token.title, ref: 'newNote' })
+    if (!target) commands.push({ op: 'create', area: 'notes', title: token.title.slice(0, token.headingAt).trim(), ref: 'newNote' })
     commands.push({ op: 'update', id: source.id, expectedVersion: source.version,
-      links: [{ at: token.at, targetId: target?.id ?? '$newNote' }] })
+      links: [{ at: token.at, targetId: target?.id ?? '$newNote', headingAt: token.headingAt }] })
     const saved = await send(commands)
-    if (saved && source === draft.value) openRelated(target?.id ?? saved.refs.newNote!, target?.area ?? 'notes', !target)
+    if (saved && source === draft.value) openRelated(target?.id ?? saved.refs.newNote!, target?.area ?? 'notes', !target, heading(token))
   }
 
   async function follow(token: FollowLink) {
-    if (token.targetId && token.area) return openRelated(token.targetId, token.area)
+    if (token.targetId && token.area) return openRelated(token.targetId, token.area, false, heading(token))
     const source = draft.value
     if (!source || pending.value || opening.value) return
     opening.value = true
@@ -45,11 +49,11 @@ export function useEntryLinks(
       if (!await prepareNavigation(source)) return
       // Удалённая цель сохраняет свой ID для отмены. Тёзку без выбора не подставляем.
       if (token.targetId) return await bindTarget(token)
-      const result = await api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query: token.title }))
+      const result = await api<EntrySuggestions>('/planner/links?' + new URLSearchParams({ query: token.title, resolve: '1' }))
       if (source !== draft.value) return
-      const items = result.items.filter(item => item.title.toLowerCase() === token.title.toLowerCase())
-      if (items.length > 1) choices.value = { token, items }
-      else await bindTarget(token, items[0])
+      const match = { ...token, headingAt: result.headingAt }
+      if (result.items.length > 1) choices.value = { token: match, items: result.items }
+      else await bindTarget(match, result.items[0])
     }
     catch { failed.value = 'Не удалось открыть ссылку. Проверьте подключение.' }
     finally { opening.value = false }

@@ -65,7 +65,7 @@ it('восстанавливает заметки и чат из обоих пр
       await replace(pool, await pack(legacy))
       const restored = await capture(pool)
       expect(restored.data.entries[0]).toMatchObject({
-        ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt, related: [], tags: [], important: false,
+        ...old.entries[0], pinned: false, template: false, editedAt: old.entries[0].updatedAt, related: [], tags: [], important: false,
         dueDate: null, shelvedAt: null, color: null,
       })
       expect(restored.data.tags).toEqual([])
@@ -80,7 +80,7 @@ it('восстанавливает заметки и чат из обоих пр
   }
 }))
 
-it('переносит важность и общие теги через формат 7 и читает формат 6 с тегами досок', () =>
+it('переносит важность и общие теги и читает формат 6 с тегами досок', () =>
   withTemporaryDatabase(async (source) => {
     const database = db(source)
     const shared = randomUUID()
@@ -105,7 +105,7 @@ it('переносит важность и общие теги через фор
 
     const { data, bytes, parts } = await capture(source)
     const markdownPath = 'Ежедневник/Выставка.md'
-    expect(data.formatVersion).toBe(7)
+    expect(data.formatVersion).toBe(8)
     expect(data.tags).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: shared, name: 'Эскиз', color: 'green' }),
       expect.objectContaining({ id: archived, name: 'Старый', archived: true }),

@@ -136,6 +136,9 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
   if (Boolean(before.pinned) !== Boolean(after.pinned)) {
     details.push({ label: `${after.pinned ? 'Закрепил' : 'Открепил'} ${caption}` })
   }
+  if (Boolean(before.template) !== Boolean(after.template)) {
+    details.push({ label: after.template ? `Сделал шаблоном ${caption}` : `Убрал из шаблонов ${caption}` })
+  }
   if (before.done !== after.done) {
     details.push({ label: `Отметка ${subject}`, value: transition(status(before.done), status(after.done)) })
   }

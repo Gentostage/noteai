@@ -28,6 +28,9 @@ test('Календарь запоминает выбор между днём и 
   const week = weekButton(page, isMobile)
   const slots = grid(page).getByTestId('planner-day-slot')
   await expect(day).toHaveAttribute('aria-pressed', 'true')
+  const tabs = page.getByTestId('planner').getByRole('tablist')
+  const line = await tabs.evaluate(node => node.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(node).borderBottomWidth))
+  expect(await calendar(page).evaluate(node => node.getBoundingClientRect().bottom)).toBeLessThan(line)
   await expect(slots).toHaveCount(24)
 
   await week.click()

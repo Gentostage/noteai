@@ -1,0 +1,32 @@
+.md-body .cm-line.md-rule {
+  color: transparent;
+  background: linear-gradient(var(--ui-border), var(--ui-border)) center / 100% 1px no-repeat;
+}
+.md-body .cm-line.notebook-slash-empty { position: relative; }
+.md-body .cm-focused .notebook-slash-empty::before {
+  position: absolute;
+  inset-inline-start: 0;
+  pointer-events: none;
+  color: var(--ui-text-muted);
+  content: attr(data-slash-placeholder);
+}
+.md-body .cm-editor .cm-tooltip-autocomplete.notebook-slash-menu { min-width: min(13.5rem, 85vw); }
+.md-body .cm-editor .cm-tooltip-autocomplete.notebook-slash-menu > ul {
+  padding: .25rem;
+  max-height: min(20rem, 50dvh);
+}
+.md-body .cm-editor .cm-tooltip-autocomplete.notebook-slash-menu > ul > li {
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: center;
+  gap: .55rem;
+  min-height: 36px;
+  padding: .25rem .625rem;
+  border-radius: .5rem;
+}
+.md-body .notebook-slash-menu .cm-completionDetail { margin-inline-start: auto; font-family: var(--font-mono); }
+.md-body .notebook-slash-menu .notebook-slash-icon { display: flex; color: var(--ui-text-muted); font-size: 17px; }
+@media (width < 760px) {
+  .md-body .cm-editor .cm-tooltip-autocomplete.notebook-slash-menu > ul > li { min-height: 44px; }
+  .md-body .notebook-slash-menu .cm-completionDetail { display: none; }
+}

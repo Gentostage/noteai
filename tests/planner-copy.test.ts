@@ -120,7 +120,7 @@ it('сохраняет настройку напоминания без преж
   expect(due.nextAt).toBeNull()
 }))
 
-it('проверяет метки источника и подзаписей и запрещает копировать обычные и быстрые заметки', () => withTemporaryDatabase(async (pool) => {
+it('проверяет метки при копировании записей и запрещает копировать быстрые заметки', () => withTemporaryDatabase(async (pool) => {
   const database = db(pool)
   const { refs: { own, other } } = await applyPlan([
     { op: 'createSection', name: 'Подготовка', ref: 'own' },
@@ -137,7 +137,8 @@ it('проверяет метки источника и подзаписей и 
   ], context(pool))
   const copy = (id: string) => changeEntries([{ op: 'copy', id, ref: 'copy' }], { ...ctx, clientId: randomUUID() })
   await expect(copy(refs.foreign!)).rejects.toMatchObject({ code: 'SCOPE_VIOLATION' })
-  await expect(copy(refs.note!)).rejects.toMatchObject({ code: 'VALIDATION' })
+  const note = await copy(refs.note!)
+  expect((await readEntry(note.refs.copy!, ctx)).entry).toMatchObject({ area: 'notes', title: 'Описание, копия', labelSectionId: own })
   await expect(copy(refs.quick!)).rejects.toMatchObject({ code: 'VALIDATION' })
 
   // Повреждённая метка подзаписи не должна позволить скопировать её через доступного родителя.

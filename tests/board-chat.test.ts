@@ -224,7 +224,7 @@ it('проверяет цели доски и карточки при ответ
   for (const sectionId of [notes!.id, planner!.id, sections.custom!]) {
     const hidden = await send({ sectionId, text: 'Открой доску' }, [[
       call('findEntries', { list: 'titles', query: 'Контур' }), call('readEntry', { id: refs.card }),
-      call('findEntries', { tag: 'Калька' }),
+      call('findEntries', { tag: 'Калька' }), call('findEntries', { area: 'boards', tag: 'Калька' }),
     ]], {
       kind: 'clarification', text: 'Какую запись здесь открыть?', targets: [
         { kind: 'entry', id: refs.board!, open: true }, { kind: 'entry', id: refs.card!, open: false },
@@ -234,7 +234,7 @@ it('проверяет цели доски и карточки при ответ
     expect(JSON.parse(hidden.inputs[0]!.data).catalog?.boards).toBeUndefined()
     const denied = { error: { code: 'SCOPE_VIOLATION' } }
     const empty = { items: [], more: false }
-    expect(hidden.outputs).toMatchObject([empty, denied, sectionId === notes!.id ? denied : empty])
+    expect(hidden.outputs).toMatchObject([empty, denied, empty, denied])
     expect(JSON.stringify(hidden.outputs)).not.toMatch(/Калька|2031-01-02|Контур/)
     expect(hidden.reply.targets).toBeUndefined()
     expect(hidden.done).not.toHaveProperty('target')

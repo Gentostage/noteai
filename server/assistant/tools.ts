@@ -165,7 +165,7 @@ function entryChangeTool(withBoards: boolean | 'agent', planner = true) {
   const taskOps = planner ? ['batch'] as const : [] as const
   const details = planner
     ? ' important,addTags/removeTags:[имя]. batch: action move/complete/delete,entries:[{id,expectedVersion}],date. list=overdue→moveAll. reminder off/null авто(15m), без часа morning 9/eve накануне 18.'
-    : ''
+    : withBoards ? '' : ' addTags/removeTags:[имя].'
   return tool('changeEntries', 'create:area,ref,title,body,parentId,labelSectionId,quick,folder. id,expectedVersion. update:append,replace:{from,to},linkTo или поля. move:parentId(null корень),beforeId. mark:done. pin:pinned. keep бессрочно,restore из архива.' + details,
     z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
       if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
@@ -177,9 +177,9 @@ function entryChangeTool(withBoards: boolean | 'agent', planner = true) {
     z.strictObject({ reply: writeReply.optional(), photos: z.literal(true).optional(), commands: z.array(z.looseObject({
       op: z.enum(withBoards === 'agent'
         ? [...boardOps, ...taskOps, 'archiveQuick', 'updateTag', 'deleteTag', 'moveToBoard', 'sortColumn', 'shelveColumn']
-        : withBoards ? [...boardOps, ...taskOps] : planner ? [...ops, 'copy', ...taskOps] : ops),
+        : withBoards ? [...boardOps, ...taskOps] : [...ops, 'copy', ...taskOps]),
       pinned: z.boolean().optional(),
-      reminder: reminderSchema.nullable().optional(),
+      ...((planner || withBoards) && { reminder: reminderSchema.nullable().optional() }),
     })) }))
 }
 
@@ -360,7 +360,7 @@ const plannerNames = new Set([
 ])
 const plannerSpecs = withoutBoards.filter(tool => plannerNames.has(tool.name))
 const noteSpecs = plannerSpecs.filter(tool => tool.name !== 'periodSummary').map(tool =>
-  tool.name === 'findEntries' ? entrySearchTool(entrySearchModel).spec
+  tool.name === 'findEntries' ? entrySearchTool(entrySearchModel.extend({ tag: z.string().optional() })).spec
     : tool.name === 'changeEntries' ? entryChangeTool(false, false).spec : tool)
 export const areaSpecs: Record<ChatArea, ToolSpec[]> = {
   home: specs.map(tool => tool.name === 'applyPlan' ? applyPlanTool(false).spec : tool),

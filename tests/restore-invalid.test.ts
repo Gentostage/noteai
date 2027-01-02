@@ -91,6 +91,8 @@ it('не меняет базу и убирает файлы при неверн�
       ['Нет признака важности', doc => delete doc.entries[0].important],
       ['Важность не флаг', doc => doc.entries[0].important = 'false'],
       ['Важность у заметки', doc => doc.entries[0].important = true],
+      ['Нет признака шаблона', doc => delete doc.entries[0].template],
+      ['Шаблон у папки', doc => doc.entries[0].template = true],
       ['Неверный SHA', doc => doc.files[0].sha256 = 'f'.repeat(64)],
       ['Подменён тип', doc => doc.files[0].type = 'image/png'],
       ['Неверное имя', doc => doc.files[0].name = '../Лист.bin'],
@@ -100,6 +102,13 @@ it('не меняет базу и убирает файлы при неверн�
       ['Несуществующая ссылка', doc => doc.records[0].values[r.link!] = randomUUID()],
       ['Потерянная запись', doc => doc.entryLinks[0].targetId = randomUUID()],
       ['Ссылка на папку', doc => doc.entryLinks[0].targetId = doc.entries[0].id],
+      ['Нет признака ссылки на заголовок', doc => delete doc.entryLinks[0].headingAt],
+      ['Смещение заголовка указывает на букву', doc => doc.entryLinks[0].headingAt = 1],
+      ['Смещение заголовка выходит за текст', doc => doc.entryLinks[0].headingAt = 298],
+      ['В ссылке пустой заголовок', (doc) => {
+        doc.entries[2].body = '[[Лист#  ]]'
+        doc.entryLinks[0].headingAt = 4
+      }],
       ['Чужой столбец', doc => doc.records[0].values[randomUUID()] = 'текст'],
       ['Неверный тип', doc => doc.records[0].values[r.n!] = '7'],
       ['Повтор вложения в записи', doc => doc.records[0].fileIds = [file.id, file.id.toUpperCase()]],

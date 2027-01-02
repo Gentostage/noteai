@@ -3,7 +3,7 @@ import type { Tx } from '../db'
 import { entries, entryLinks, tags } from '../db/schema'
 import { readRelatedEntries } from '../engine/entry-links'
 import { activeEntry, archiveUntil } from '../engine/entry-read'
-import { boardCardMarkdown, plannerMarkdown, quickMarkdown } from './markdown'
+import { boardCardMarkdown, noteMarkdown, plannerMarkdown, quickMarkdown } from './markdown'
 import { documentDirectories } from './paths'
 import { array, pages, selectColumns, type Staging } from './staging'
 
@@ -49,7 +49,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
   const columns = selectColumns(entries, [
     'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
     'startDate', 'endDate', 'startAt', 'endAt', 'reminder', 'reminderSetAt', 'reminderVersion',
-    'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'editedAt', 'related',
+    'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'template', 'editedAt', 'related',
     'tags', 'important', 'dueDate', 'shelvedAt', 'color',
   ])
   async function* documents() {
@@ -72,7 +72,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
             tagNames: names,
             relatedTitles: entry.related.map(id => titles.get(id)).filter(title => title !== undefined),
           })
-            : entry.area === 'planner' ? plannerMarkdown(entry, timeZone, names) : entry.body
+            : entry.area === 'planner' ? plannerMarkdown(entry, timeZone, names) : noteMarkdown(entry.body, names)
           await stage.write(path, contents)
         }
         rows.push({ ...entry, editedAt: entry.editedAt ?? entry.updatedAt, path })
@@ -99,7 +99,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
   // Сохраняем позиции ссылок, в том числе у неразрешённых. Исчезнувшую
   // цель при восстановлении нельзя подменять похожим названием.
   const links = sql`with kept as (select id from ${entries} where ${keep})
-    select l.source_id as "sourceId", l.at, target.id as "targetId"
+    select l.source_id as "sourceId", l.at, target.id as "targetId", l.heading_at as "headingAt"
     from ${entryLinks} l join kept source on source.id = l.source_id
     left join kept target on target.id = l.target_id order by l.source_id, l.at`
   yield* array('entryLinks', pages(tx, stage.signal, links))

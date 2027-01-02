@@ -32,8 +32,9 @@ it('для каждой таблицы и каждого столбца живо
     saved(app.widgets, 'widgets', ['archived', 'dismissed'])
     saved(app.widgetTemplates, 'widgetTemplates', ['archived'])
     saved(app.rules, 'memory', ['archived'])
-    // Связи и теги сохраняют порядок. Архивы 1–6 восстанавливают важность как false.
+    // Связи и теги сохраняют порядок. Архивы 1–6 восстанавливают важность как false, 1–7 — шаблон как false.
     saved(app.entries, 'entries', ['archived', 'cleared_at'])
+    // У прежних архивов смещение заголовка отсутствует и восстанавливается как NULL.
     saved(app.entryLinks, 'entryLinks')
     saved(app.entryReminders, 'reminders', ['reminder_version']) // Из записи.
     saved(app.chats, 'chats')

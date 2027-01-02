@@ -12,6 +12,7 @@ function entry(patch: Partial<Entry> = {}): Entry {
     area: 'planner',
     folder: false,
     pinned: false,
+    template: false,
     editedAt: null,
     parentId: null,
     position: 1,

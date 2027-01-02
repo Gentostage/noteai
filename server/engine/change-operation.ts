@@ -5,7 +5,7 @@ import type { Plan } from '../../shared/commands'
 import type { RecordBatch } from '../../shared/record-batch'
 import type { ExpectedParts } from '../../shared/record-parts'
 import type { DataChange } from '../../shared/live'
-import type { EntryCommand, NotebookRestoreCommand } from '../../shared/planner'
+import type { EntryCommand, NotebookCommand } from '../../shared/planner'
 import type { ruleSchema } from '../../shared/rules'
 import type { WidgetPlan } from '../../shared/widgets'
 import type { Tx } from '../db'
@@ -29,7 +29,7 @@ import { setupOverview, writeWidgets } from './widgets'
 
 export type VerifyPlan = (tx: Tx, phase: 'before' | 'after', changes: Change[]) => Promise<void>
 type EditOperation = { note: NoteWrite, editId?: string, append?: boolean }
-  | { entries: EntryCommand[] | [NotebookRestoreCommand], editId?: string, windowId?: string, photoNames?: string[] }
+  | { entries: EntryCommand[] | [NotebookCommand], editId?: string, windowId?: string, photoNames?: string[] }
 export type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan, expectedParts?: ExpectedParts } | { chart: ChartWrite } | { widgets: WidgetPlan }
   | { recordBatch: RecordBatch }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | EditOperation

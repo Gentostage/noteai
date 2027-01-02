@@ -128,6 +128,7 @@ export const entries = app.table('entries', {
   createdAt: instant('created_at').notNull().defaultNow(),
   updatedAt: instant('updated_at').notNull().defaultNow(),
   pinned: boolean().notNull().default(false),
+  template: boolean().notNull().default(false),
   editedAt: instant('edited_at'),
 }, t => [
   check('entry_period', sql`(${t.startDate} is null or ${t.startAt} is null)
@@ -142,6 +143,7 @@ export const entries = app.table('entries', {
   check('entry_quick_root', sql`${t.expiresAt} is null or ${t.parentId} is null`),
   check('entry_folder', sql`not ${t.folder} or (${t.area} in ('notes', 'boards') and btrim(${t.title}) <> '' and ${t.body} = '')`),
   check('entry_pinned', sql`not ${t.pinned} or (${t.area} = 'notes' and not ${t.folder} and not ${t.archived})`),
+  check('entry_template', sql`not ${t.template} or (${t.area} = 'notes' and not ${t.folder} and not ${t.archived})`),
   check('entry_area', sql`${t.area} = 'planner' or (${t.area} in ('notes', 'boards')
     and ${t.startDate} is null and ${t.startAt} is null and ${t.endDate} is null and ${t.endAt} is null
     and ${t.done} is null and ${t.doneAt} is null and ${t.checkedLines} is null
@@ -155,7 +157,8 @@ export const entries = app.table('entries', {
     else false end`),
   check('entry_card', sql`(${t.area} = 'boards' and not ${t.folder}) or
     (${t.dueDate} is null and ${t.shelvedAt} is null
-      and (cardinality(${t.tags}) = 0 or (${t.area} = 'planner' and ${t.expiresAt} is null)))`),
+      and (cardinality(${t.tags}) = 0 or (${t.area} = 'planner' and ${t.expiresAt} is null)
+        or (${t.area} = 'notes' and not ${t.folder})))`),
   check('entry_important', sql`not ${t.important} or (${t.area} = 'planner' and ${t.expiresAt} is null)`),
   check('entry_tags', sql`case
     when cardinality(${t.tags}) = 0 then true
@@ -197,9 +200,11 @@ export const entryLinks = app.table('entry_links', {
   sourceId: uuid('source_id').notNull().references(() => entries.id),
   at: integer().notNull(),
   targetId: uuid('target_id').references(() => entries.id),
+  headingAt: integer('heading_at'),
 }, t => [
   primaryKey({ columns: [t.sourceId, t.at] }),
   index('entry_links_target').on(t.targetId),
+  check('entry_link_heading', sql`${t.headingAt} between 1 and 298`),
 ])
 
 export const collections = app.table('collections', {
@@ -530,9 +535,10 @@ type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
 // Прежние снимки журнала сохраняют форму записи на момент изменения.
-type LaterEntryFields = 'pinned' | 'editedAt' | 'related' | 'tags' | 'important' | 'dueDate' | 'shelvedAt' | 'color'
+type LaterEntryFields = 'pinned' | 'template' | 'editedAt' | 'related' | 'tags' | 'important' | 'dueDate' | 'shelvedAt' | 'color'
+export type EntryLinkSnapshot = EntryBinding | { at: number, targetId: null, headingAt: number }
 export type PlannerEntry = Omit<typeof entries.$inferSelect, LaterEntryFields>
-  & Partial<Pick<typeof entries.$inferSelect, LaterEntryFields>> & { links?: EntryBinding[] }
+  & Partial<Pick<typeof entries.$inferSelect, LaterEntryFields>> & { links?: EntryLinkSnapshot[] }
 export type Tag = typeof tags.$inferSelect
 export type SavedTableFilter = typeof tableFilters.$inferSelect
 export type GoalSnapshot = typeof goals.$inferSelect & { targets: { from: string, amount: string }[] }

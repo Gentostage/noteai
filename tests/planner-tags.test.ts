@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { expect, it, vi } from 'vitest'
 import type { ChatScope } from '../shared/chat'
@@ -105,29 +105,38 @@ it('повторяет квитанцию своего сообщения с н�
   })
 }))
 
-it('учитывает выполненное дело и карточку в архиве при удалении общего тега', () => withTemporaryDatabase(async (pool) => {
+it('учитывает заметку, выполненное дело и карточку в архиве при удалении общего тега', () => withTemporaryDatabase(async (pool) => {
   const { board, card } = await boardWithCard(pool, ['Выставка'])
-  const { entries: [task] } = await changeEntries([
+  const { entries: [task, note] } = await changeEntries([
     { op: 'create', title: 'Подписать паспорт', done: true, addTags: ['выставка'] },
+    { op: 'create', title: 'Паспорт', area: 'notes', addTags: ['выставка'] },
   ], context(pool))
   await changeEntries([{ op: 'shelve', id: card, expectedVersion: 1, shelved: true }], context(pool))
   const read = () => readBoard(board, context(pool))
   const [tag] = (await read()).tags
-  expect(tag).toMatchObject({ name: 'Выставка', taskCount: 1, cardCount: 1 })
+  expect(tag).toMatchObject({ name: 'Выставка', taskCount: 1, cardCount: 1, noteCount: 1 })
   const target = { op: 'deleteTag', id: tag!.id, expectedVersion: tag!.version, expectedCardCount: 1 }
   await expect(changeEntries([target], context(pool))).rejects.toMatchObject(invalid)
-  for (const counts of [{ expectedCardCount: 0, expectedTaskCount: 1 }, { expectedCardCount: 1, expectedTaskCount: 0 }]) {
+  for (const counts of [
+    { expectedCardCount: 0, expectedTaskCount: 1, expectedNoteCount: 1 },
+    { expectedCardCount: 1, expectedTaskCount: 0, expectedNoteCount: 1 },
+    { expectedCardCount: 1, expectedTaskCount: 1 },
+  ]) {
     await expect(changeEntries([{ ...target, ...counts }], context(pool))).rejects.toMatchObject(conflict)
   }
   expect((await read()).tags).toEqual([tag])
-  const removed = await changeEntries([{ ...target, expectedTaskCount: 1 }], context(pool))
+  const onCommit = vi.fn()
+  const removed = await changeEntries([{ ...target, expectedTaskCount: 1, expectedNoteCount: 1 }], { ...context(pool), onCommit })
+  expect(onCommit).toHaveBeenCalledExactlyOnceWith({ targets: ['boards', 'planner', 'notes'] })
   expect(await read()).toMatchObject({ tags: [], archive: [{ id: card, tags: [] }] })
   expect((await readEntry(task!.id, context(pool))).entry.tags ?? []).toEqual([])
+  expect((await readEntry(note!.id, context(pool))).entry.tags).toEqual([])
   const filter = { area: 'planner', state: 'done', tag: 'Выставка' }
   expect((await findEntries(filter, context(pool))).items).toEqual([])
   await undoGroup(removed.groupId, context(pool))
-  expect(await read()).toMatchObject({ tags: [{ id: tag!.id, taskCount: 1, cardCount: 1 }], archive: [{ id: card, tags: [tag!.id] }] })
+  expect(await read()).toMatchObject({ tags: [{ id: tag!.id, taskCount: 1, cardCount: 1, noteCount: 1 }], archive: [{ id: card, tags: [tag!.id] }] })
   expect((await findEntries(filter, context(pool))).items).toMatchObject([{ id: task!.id, tags: ['Выставка'], version: 1 }])
+  expect((await findEntries({ area: 'notes', tag: 'Выставка' }, context(pool))).items).toMatchObject([{ id: note!.id, tags: ['Выставка'], version: 1 }])
 }))
 
 it('отмена первого назначения сохраняет тег, если его назначили в другой области', () => withTemporaryDatabase(async (pool) => {
@@ -151,7 +160,7 @@ it('отмена первого назначения сохраняет тег, 
   expect((await readEntry(task!.id, context(pool))).entry.tags).toEqual(['Паспарту'])
 }))
 
-it('снимает важность и теги всей ветки при переносе в заметки и возвращает их при отмене', () => withTemporaryDatabase(async (pool) => {
+it('снимает важность ветки при переносе в заметки, сохраняет теги записей и возвращает важность при отмене', () => withTemporaryDatabase(async (pool) => {
   const { refs } = await changeEntries([
     { op: 'create', title: 'Подготовка', ref: 'root', important: true, addTags: ['Студия', 'Монтаж'] },
     { op: 'create', title: 'Стойки', ref: 'child', parentId: '$root', important: true, addTags: ['Студия'] },
@@ -165,10 +174,17 @@ it('снимает важность и теги всей ветки при пе�
   expect(edited.important ?? false).toBe(false)
   expect(edited.tags).toEqual(['Студия'])
   await undoGroup(update.groupId, context(pool))
-  const moved = await changeEntries([{ op: 'move', id: root, area: 'notes', parentId: null }], context(pool))
+  const onCommit = vi.fn()
+  const moved = await changeEntries([{ op: 'move', id: root, area: 'notes', parentId: null }], { ...context(pool), onCommit })
+  expect(onCommit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targets: expect.arrayContaining(['notes', 'planner', 'boards']) }))
   const rows = () => db(pool).select({ id: entries.id, area: entries.area, important: entries.important, tags: entries.tags })
     .from(entries).where(inArray(entries.id, Object.values(refs))).orderBy(entries.id)
-  expect(await rows()).toMatchObject([root, refs.child!, refs.leaf!].sort().map(id => ({ id, area: 'notes', important: false, tags: [] })))
+  expect(await rows()).toMatchObject([root, refs.child!, refs.leaf!].sort().map(id => ({ id, area: 'notes', important: false })))
+  expect((await readEntry(root, context(pool))).entry.tags).toEqual(['Студия', 'Монтаж'])
+  expect((await readEntry(refs.child!, context(pool))).entry.tags).toEqual(['Студия'])
+  expect((await readEntry(refs.leaf!, context(pool))).entry.tags).toEqual(['Студия'])
+  const folders = await db(pool).select({ tags: entries.tags }).from(entries).where(eq(entries.folder, true))
+  expect(folders).toEqual([{ tags: [] }, { tags: [] }])
   await undoGroup(moved.groupId, context(pool))
   const { entry, children } = await readEntry(root, context(pool))
   expect(entry).toMatchObject({ area: 'planner', important: true, tags: ['Студия', 'Монтаж'] })

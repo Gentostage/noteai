@@ -1,9 +1,10 @@
 import { Language, defineLanguageFacet, languageDataProp, syntaxTree } from '@codemirror/language'
-import { StateEffect, StateField, type EditorState, type Range, type Text } from '@codemirror/state'
+import { StateEffect, StateField, type EditorState, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
-import type { SyntaxNode } from '@lezer/common'
 import { entryMarkdown } from '#shared/entry-links'
-import type { EntryLink } from '#shared/planner'
+import { calloutLines } from './editor-callouts'
+import { tablePreview } from './editor-table-view'
+import { fileChange } from './editor-files'
 import { searchOverlaps, searchState } from './editor-find'
 import { linkAt, linkIndex } from './editor-links'
 import { linkHref } from './noteMarkdown'
@@ -30,42 +31,6 @@ class TaskBox extends WidgetType {
   }
 }
 
-class TablePreview extends WidgetType {
-  constructor(readonly node: SyntaxNode, readonly doc: Text, readonly links: ReadonlyMap<number, EntryLink>) { super() }
-  override eq(other: TablePreview) {
-    return this.node.from === other.node.from && this.links === other.links
-      && this.doc.sliceString(this.node.from, this.node.to) === other.doc.sliceString(other.node.from, other.node.to)
-  }
-  toDOM(view: EditorView) {
-    const container = document.createElement('div')
-    container.className = 'md-table'
-    const table = container.appendChild(document.createElement('table'))
-    for (let row = this.node.firstChild; row; row = row.nextSibling) {
-      if (row.name !== 'TableHeader' && row.name !== 'TableRow') continue
-      const tr = table.insertRow()
-      // Lezer опускает пустую ячейку между двумя разделителями.
-      for (let cell = row.firstChild; cell; cell = cell.nextSibling) {
-        const empty = cell.name === 'TableDelimiter'
-        if (empty && cell.prevSibling?.name !== 'TableDelimiter') continue
-        const td = tr.appendChild(document.createElement(row.name === 'TableHeader' ? 'th' : 'td'))
-        const anchor = cell.from
-        let pos = anchor
-        for (const token of cell.getChildren('EntryLink')) {
-          td.append(this.doc.sliceString(pos, token.from), linkAt(view.state, token.from, token.to).toDOM(view))
-          pos = token.to
-        }
-        if (!empty) td.append(this.doc.sliceString(pos, cell.to))
-        td.addEventListener('click', (event) => {
-          if (view.state.readOnly || event.target !== td) return
-          view.dispatch({ selection: { anchor } })
-          view.focus()
-        })
-      }
-    }
-    return container
-  }
-}
-
 // Документ всегда содержит исходный Markdown. На активной строке открываем
 // маркеры для правки, на остальных их заменяют декорации CodeMirror.
 function format(state: EditorState, focused: boolean) {
@@ -77,29 +42,33 @@ function format(state: EditorState, focused: boolean) {
   }
   const hide = (from: number, to: number) => ranges.push(Decoration.replace({}).range(from, to))
   const line = (at: number, style: string) => ranges.push(Decoration.line({ class: style }).range(doc.lineAt(at).from))
+  let calloutEnd = -1
   syntaxTree(state).iterate({
     enter(part) {
       const { name, from, to } = part
       const editing = (active && active.from <= to && active.to >= from) || searchOverlaps(state, from, to)
+      if (name === 'SetextHeading2' && active && active.from > from && active.from <= to && active.text.trim() === '-') return false
       if (name.startsWith('ATXHeading') || name.startsWith('SetextHeading')) {
         const level = name.at(-1)!
         ranges.push(Decoration.line({ attributes: { class: 'md-heading md-h' + level, role: 'heading', 'aria-level': level } }).range(doc.lineAt(from).from))
       }
       switch (name) {
-        case 'Table':
-          if (!editing && !doc.sliceString(from, to).includes('![[')) {
-            ranges.push(Decoration.replace({ block: true, widget: new TablePreview(part.node, doc, state.field(linkIndex)) }).range(from, to))
-          }
-          else {
-            for (let i = doc.lineAt(from).number; i <= doc.lineAt(to).number; i++) line(doc.line(i).from, 'md-raw')
-          }
+        case 'Table': {
+          const widget = tablePreview(state, part.node)
+          if (widget) ranges.push(Decoration.replace({ block: true, widget }).range(from, to))
+          else for (let i = doc.lineAt(from).number; i <= doc.lineAt(to).number; i++) line(doc.line(i).from, 'md-raw')
           return false
+        }
         case 'FencedCode': case 'CodeBlock': {
           const last = doc.lineAt(to).number
           for (let i = doc.lineAt(from).number; i <= last; i++) line(doc.line(i).from, 'md-raw')
           return false
         }
+        case 'Blockquote':
+          if (from >= calloutEnd && calloutLines(state, from, to, ranges, focused)) calloutEnd = to
+          break
         case 'QuoteMark':
+          if (from < calloutEnd) break
           line(from, 'md-quote')
           if (!editing) hide(from, doc.sliceString(to, to + 1) === ' ' ? to + 1 : to)
           break
@@ -119,14 +88,17 @@ function format(state: EditorState, focused: boolean) {
         case 'StrongEmphasis': mark(from, to, 'strong'); break
         case 'Emphasis': mark(from, to, 'em'); break
         case 'Strikethrough': mark(from, to, 's'); break
+        case 'Highlight': mark(from, to, 'mark', { class: 'md-highlight' }); break
         case 'InlineCode': mark(from, to, 'code'); break
-        case 'HeaderMark': case 'EmphasisMark': case 'StrikethroughMark': case 'CodeMark':
+        case 'HighlightMark': case 'HeaderMark': case 'EmphasisMark': case 'StrikethroughMark': case 'CodeMark':
           if (!editing) hide(from, name === 'HeaderMark' && doc.sliceString(to, to + 1) === ' ' ? to + 1 : to)
           break
+        case 'HorizontalRule': if (!editing) line(from, 'md-rule'); break
         case 'Image': return false
         case 'EntryLink':
           if (!searchOverlaps(state, from, to) && (!editing || state.selection.main.head <= from || state.selection.main.head >= to)) {
-            ranges.push(Decoration.replace({ widget: linkAt(state, from, to) }).range(from, to))
+            const widget = linkAt(state, from, to)
+            if (widget) ranges.push(Decoration.replace({ widget }).range(from, to))
           }
           break
         case 'Link': {
@@ -160,8 +132,8 @@ const preview = StateField.define<DecorationSet>({
     const next = tr.state
     const editing = next.field(focused) && !next.readOnly
     const wasEditing = prev.field(focused) && !prev.readOnly
-    if (!tr.docChanged && editing === wasEditing && syntaxTree(prev) === syntaxTree(next)
-      && prev.field(searchState, false)?.query === next.field(searchState, false)?.query
+    if (!tr.docChanged && editing === wasEditing && prev.readOnly === next.readOnly && syntaxTree(prev) === syntaxTree(next)
+      && prev.field(searchState, false) === next.field(searchState, false) && !tr.effects.some(effect => effect.is(fileChange))
       && prev.field(linkIndex) === next.field(linkIndex) && (!editing || !tr.selection)) return value
     return format(next, editing)
   },

@@ -70,7 +70,7 @@ it('считает первую строку без записи, сохраня
     expect((await fields()).some(input)).toBe(false)
     await undoGroup(archived.groupId, context(pool))
     const { bytes, data, parts } = await capture(pool)
-    expect(data.formatVersion).toBe(7)
+    expect(data.formatVersion).toBe(8)
     await replace(pool, bytes)
     expect((await preview(undefined, id, 6)).result).toBe(extra.result)
     const item = data.fields.find((f: FieldMeta) => f.id === hidden.id)

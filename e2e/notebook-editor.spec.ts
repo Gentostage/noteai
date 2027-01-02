@@ -287,6 +287,7 @@ test('Нижняя панель форматирует касанием и во�
   await button(toolbar, 'Жирный').tap()
   await expect(body).toBeFocused()
   await expect(body).toHaveText('**Подписать пакет**', { useInnerText: true })
+  await page.keyboard.press('ArrowRight')
   await button(toolbar, 'Дело').tap()
   await expect(body).toBeFocused()
   await expect(body).toHaveText('- [ ] **Подписать пакет**', { useInnerText: true })

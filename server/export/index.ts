@@ -55,7 +55,7 @@ async function* attachments(tx: Tx, stage: Staging, pool: Pool, backup: boolean)
 async function* manifest(tx: Tx, stage: Staging, settings: ExportSettings, now: Date, schemaVersion: number, backup: boolean) {
   const { timeZone, currency } = settings
   const list = (name: string, query: SQL, size?: number) => array(name, pages(tx, stage.signal, query, size))
-  yield JSON.stringify({ formatVersion: 7, exportedAt: now, timeZone, currency, schemaVersion }).slice(0, -1)
+  yield JSON.stringify({ formatVersion: 8, exportedAt: now, timeZone, currency, schemaVersion }).slice(0, -1)
 
   yield* list('sidebarGroups', sql`${selectColumns(sidebarGroups, ['id', 'name', 'version'])} order by ${sidebarGroups.id}`)
   yield* exportTables(tx, stage, now, timeZone)

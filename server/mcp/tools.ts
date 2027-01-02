@@ -26,6 +26,7 @@ export const mcpTools = agentTools.map(({ spec, write }) => {
   if (name === 'findEntries') {
     description = 'folder=true — папки, folder=false — записи. list=titles ищет цели ссылок среди заметок и дел. '
       + 'С list=titles допустимы только query и offset, параметр area запрещён. Карточки ищи через area=boards и query. '
+      + 'Для тегов заметок укажи area=notes и tag по имени. '
       + 'list=overdue с query и tag вернёт просроченные дела и команду moveAll для переноса на сегодня. '
       + 'В parentId передай UUID доски для поиска колонок или UUID колонки для поиска её карточек.'
     for (const id of ['parentId', 'labelSectionId']) properties[id] = { type: ['string', 'null'], format: 'uuid' }

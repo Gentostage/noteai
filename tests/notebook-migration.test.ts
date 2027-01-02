@@ -76,7 +76,7 @@ it('переезд 0016 → 0019 разделяет ветки, индексир
 
     const {
       area, folder, reminder: _reminder, reminderSetAt: _setAt, reminderVersion: _reminderVersion,
-      pinned: _pinned, editedAt: _editedAt, related: _related,
+      pinned: _pinned, template: _template, editedAt: _editedAt, related: _related,
       important: _important, tags: _tags, dueDate: _dueDate, shelvedAt: _shelvedAt, color: _color, ...legacyColumns
     } = getTableColumns(entries)
     const { targets: _targets, ...legacyMessages } = getTableColumns(messages)

@@ -3,6 +3,7 @@ import { and, desc, eq, getTableColumns, inArray, isNull, or, sql } from 'drizzl
 import type { Tx } from '../db'
 import { entries, type Change, type PlannerEntry } from '../db/schema'
 import { invalidEntry } from './entry-content'
+import { snapshotLink } from './entry-links'
 import { journalRow, nextPosition, reposition } from './entry-order'
 import type { ChatAccess } from './scope'
 
@@ -33,29 +34,30 @@ function plannerChildren(tx: Tx, rootId: string) {
   ) b`, sql`b.id = ${entries.id}`).orderBy(sql`b.depth`, entries.position, entries.id)
 }
 
-async function copyLinks(tx: Tx, ids: Map<string, string>, copies: Map<string, PlannerEntry>) {
+async function copyLinks(tx: Tx, ids: Map<string, string>, copies: Map<string, PlannerEntry>, remapTargets: boolean) {
   // Сохраняем исходную привязку по ID, даже если название цели изменилось или стало неоднозначным.
-  const { rows } = await tx.execute<{ id: string, at: number, target: string | null }>(sql`
+  const { rows } = await tx.execute<{ id: string, at: number, target: string | null, heading_at: number | null }>(sql`
     with copies as (
       select key::uuid as source_id, value::uuid as copy_id from jsonb_each_text(${JSON.stringify(Object.fromEntries(ids))}::jsonb)
     ), inserted as (
-      insert into app.entry_links (source_id, at, target_id)
-      select c.copy_id, l.at, coalesce(t.copy_id, l.target_id)
+      insert into app.entry_links (source_id, at, target_id, heading_at)
+      select c.copy_id, l.at, coalesce(t.copy_id, l.target_id), l.heading_at
       from copies c join app.entry_links l on l.source_id = c.source_id
-      left join copies t on t.source_id = l.target_id
-      returning source_id as id, at, target_id as target
+      left join copies t on t.source_id = l.target_id and ${remapTargets}
+      returning source_id as id, at, target_id as target, heading_at
     )
-    select id, at, target from inserted order by id, at`)
+    select id, at, target, heading_at from inserted order by id, at`)
   for (const link of rows) {
-    if (!link.target) continue
+    const snapshot = snapshotLink({ at: link.at, targetId: link.target, headingAt: link.heading_at })
+    if (!snapshot) continue
     const copy = copies.get(link.id)!
     copy.links ??= []
-    copy.links.push({ at: link.at, targetId: link.target })
+    copy.links.push(snapshot)
   }
 }
 
 export async function copyEntry(tx: Tx, section: string, source: PlannerEntry, now: Date, access?: ChatAccess) {
-  if (source.area === 'notes') invalidEntry('Скопировать можно запись ежедневника, доску или карточку.', 'id', 'область не поддерживает копирование')
+  if (source.area === 'notes' && source.folder) invalidEntry('Скопировать можно заметку.', 'id', 'нужна заметка')
   if (source.expiresAt) invalidEntry('Сначала перенесите быструю заметку в дела.', 'id', 'быстрая заметка')
   if (source.area === 'boards' && source.folder && source.parentId) {
     invalidEntry('Скопировать можно доску или карточку.', 'id', 'нужна доска или карточка')
@@ -87,10 +89,10 @@ export async function copyEntry(tx: Tx, section: string, source: PlannerEntry, n
     const batch = items.slice(start, start + 500).map((item): typeof entries.$inferInsert => ({
       id: ids.get(item.id), area: item.area, folder: item.folder, parentId: item === source ? source.parentId : ids.get(item.parentId!)!,
       title: item === source ? copyTitle(item.title) : item.title, position: item === source ? position : undefined,
-      body: item.body, tags: item.tags, dueDate: item.dueDate, related: item.related, color: item.color,
+      body: item.body, tags: item.tags, labelSectionId: item.labelSectionId, dueDate: item.dueDate, related: item.related, color: item.color,
       createdAt: at, updatedAt: at, editedAt: at, createdBy,
       ...(item.area === 'planner' && {
-        labelSectionId: item.labelSectionId, important: item.important, done: item.done === null ? null : false,
+        important: item.important, done: item.done === null ? null : false,
         checkedLines: item.checkedLines && [],
         startDate: item.startDate, endDate: item.endDate, startAt: item.startAt, endAt: item.endAt, reminder: item.reminder,
         reminderSetAt: item.startAt || item.startDate ? at : null,
@@ -99,7 +101,7 @@ export async function copyEntry(tx: Tx, section: string, source: PlannerEntry, n
     const inserted = await tx.insert(entries).values(batch).returning()
     for (const row of inserted) copies.set(row.id, row)
   }
-  await copyLinks(tx, ids, copies)
+  await copyLinks(tx, ids, copies, source.area !== 'notes')
   for (const item of items) {
     changes.push(journalRow(section, null, copies.get(ids.get(item.id)!)!, item !== source))
   }

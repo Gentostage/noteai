@@ -104,7 +104,7 @@ it('восстанавливает доску с тегами, сроками, �
       ['ссылка на пропавший тег', doc => doc.tags = doc.tags.filter((tag: { id: string }) => tag.id !== ids.deletedTag)],
       ['повтор тега', doc => row(doc, ids.card).tags = [ids.draft, ids.draft]],
       ['слишком много тегов', doc => row(doc, ids.card).tags = Array.from({ length: maxCardTags + 1 }, () => randomUUID())],
-      ['тег заметки', doc => row(doc, ids.note).tags = [ids.accent]],
+      ['тег папки заметок', doc => row(doc, ids.folder).tags = [ids.accent]],
       ['срок колонки', doc => row(doc, ids.column).dueDate = dueDate],
       ['неверное время архивации', doc => row(doc, ids.shelved).shelvedAt = '2033-06-11'],
       ['цвет доски', doc => row(doc, ids.board).color = 'blue'],

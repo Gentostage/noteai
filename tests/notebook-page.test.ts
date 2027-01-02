@@ -31,7 +31,7 @@ it('показывает все закреплённые и ограничива
   expect(first.recent.map(note => note.title)).toEqual(Array.from({ length: 30 }, (_, i) => `Выпуск ${31 - i}`))
   expect(first.recent.every(note => !note.pinned && note.folderName === null)).toBe(true)
   const extended = await readNotebookPage(60, { pool })
-  expect(extended).toEqual({ pinned: first.pinned, recent: [...first.recent, expect.objectContaining({ title: 'Выпуск 1' })], more: false })
+  expect(extended).toEqual({ pinned: first.pinned, recent: [...first.recent, expect.objectContaining({ title: 'Выпуск 1' })], more: false, tags: [] })
   expect(JSON.stringify(extended)).not.toMatch(/body|preview|Фрагмент|Содержимое/)
 }))
 

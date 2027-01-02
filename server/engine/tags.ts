@@ -27,7 +27,8 @@ function tagCounts(id?: string) {
   return sql`
     select assigned.id,
       count(*) filter (where e.area = 'boards')::int as cards,
-      count(*) filter (where e.area = 'planner')::int as tasks
+      count(*) filter (where e.area = 'planner')::int as tasks,
+      count(*) filter (where e.area = 'notes')::int as notes
     from app.entries e cross join lateral unnest(e.tags) as assigned(id)
     where not e.archived and cardinality(e.tags) > 0 ${id ? sql`and assigned.id = ${id}` : sql``}
     group by assigned.id`
@@ -35,7 +36,7 @@ function tagCounts(id?: string) {
 
 export const tagCatalog = sql`
   select t.id, t.name, t.color, t.version,
-    coalesce(c.cards, 0) as "cardCount", coalesce(c.tasks, 0) as "taskCount"
+    coalesce(c.cards, 0) as "cardCount", coalesce(c.tasks, 0) as "taskCount", coalesce(c.notes, 0) as "noteCount"
   from app.tags t left join (${tagCounts()}) c on c.id = t.id
   where not t.archived order by lower(t.name), t.id`
 
@@ -44,8 +45,8 @@ export async function readTags(pool: Pool) {
 }
 
 async function usage(tx: Tx, id: string) {
-  const { rows } = await tx.execute<{ cards: number, tasks: number }>(tagCounts(id))
-  return rows[0] ?? { cards: 0, tasks: 0 }
+  const { rows } = await tx.execute<{ cards: number, tasks: number, notes: number }>(tagCounts(id))
+  return rows[0] ?? { cards: 0, tasks: 0, notes: 0 }
 }
 
 async function save(tx: Tx, section: string, before: Tag, patch: Pick<Tag, 'name' | 'color' | 'archived'>) {
@@ -65,9 +66,9 @@ export async function writeTag(tx: Tx, section: string, cmd: TagChange) {
   const before = await current(tx, cmd.id, cmd.expectedVersion)
   if (before.archived) throw new EngineError('NOT_FOUND', 'Тег удалён.')
   if (cmd.op === 'deleteTag') {
-    const { cards, tasks } = await usage(tx, before.id)
-    if (cards !== cmd.expectedCardCount || tasks !== cmd.expectedTaskCount) {
-      throw new EngineError('CONFLICT', 'Изменилось число карточек или дел с тегом. Проверьте их перед удалением.')
+    const { cards, tasks, notes } = await usage(tx, before.id)
+    if (cards !== cmd.expectedCardCount || tasks !== cmd.expectedTaskCount || notes !== (cmd.expectedNoteCount ?? 0)) {
+      throw new EngineError('CONFLICT', 'Изменилось число карточек, дел или заметок с тегом. Проверьте их перед удалением.')
     }
     return save(tx, section, before, { ...before, archived: true })
   }
@@ -84,8 +85,8 @@ export async function restoreTag(tx: Tx, { parentId, after, before }: Change, ex
   // Записи этой группы уже отменены. Позднейшее использование тега не мешает отмене.
   const row = await current(tx, after.id)
   if (row.archived || row.version !== after.version) return
-  const { cards, tasks } = await usage(tx, row.id)
-  if (cards || tasks) return
+  const { cards, tasks, notes } = await usage(tx, row.id)
+  if (cards || tasks || notes) return
   return save(tx, parentId, row, { ...row, archived: true })
 }
 

@@ -95,9 +95,9 @@ function closeCard() {
   emit('close')
 }
 
-function openRelated(id: string, area: EntryArea, created?: boolean) {
+function openRelated(id: string, area: EntryArea, created?: boolean, heading?: string) {
   if (created) emit('entriesChanged')
-  emit('open', { id, area }, values.value?.title || props.board?.title || 'Доска')
+  emit('open', { id, area, heading }, values.value?.title || props.board?.title || 'Доска')
 }
 
 async function load() {
@@ -355,7 +355,7 @@ async function remove() {
             </template>
             <LazyNotebookEditor
               ref="markdown" label="Описание карточки" :desktop="wide" :text="values.body" :links="links"
-              :chosen="values.links" :files="detail?.files" @uploading="uploading = $event" @edit="edit" @follow="follow"
+              :chosen="values.links" :files="detail?.files" @uploading="uploading = $event" @composition="store.composition(draft, $event)" @edit="edit" @follow="follow"
             />
             <UButton
               variant="link" aria-label="Добавить пункт" class="min-h-11 px-0" :disabled="!markdown"

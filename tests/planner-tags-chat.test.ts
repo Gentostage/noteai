@@ -2,12 +2,54 @@ import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { createChat } from '../server/assistant/chat'
 import type { ModelInput } from '../server/assistant/provider'
-import { applyPlan, changeEntries, readEntry } from '../server/engine'
+import { applyPlan, changeEntries, describeCatalog, readEntry } from '../server/engine'
 import { useTestDatabase } from './database'
 
 const pool = useTestDatabase()
 const context = () => ({ pool, clientId: randomUUID(), source: 'Тест чата с тегами' })
 const call = (name: string, args: unknown) => ({ calls: [{ id: randomUUID(), name, arguments: JSON.stringify(args) }] })
+
+it('чат Заметок добавляет и снимает теги по имени, находит заметку по тегу и копирует её', async () => {
+  const { notes } = await describeCatalog({ pool })
+  const { refs } = await changeEntries([
+    { op: 'create', area: 'notes', title: 'Пример', ref: 'note', addTags: ['Снимок'] },
+    { op: 'create', title: 'Сверить отпечаток', done: false, addTags: ['Фотобумага'] },
+  ], context())
+  const id = refs.note!
+  const outputs: unknown[] = []
+  const chat = createChat({ pool, timeZone: 'UTC', provider: { start(input) {
+    const search = input.tools.find(tool => tool.name === 'findEntries')
+    const change = input.tools.find(tool => tool.name === 'changeEntries')
+    expect(search?.parameters).toHaveProperty('properties.tag')
+    expect(change?.description).toContain('addTags/removeTags')
+    expect(JSON.stringify(change?.parameters)).toContain('"copy"')
+    expect(JSON.stringify(change?.parameters)).not.toContain('setTemplate')
+    expect(input.data).not.toContain('Сверить отпечаток')
+    return { async step({ results }) {
+      if (results[0]) outputs.push(JSON.parse(results[0].output))
+      switch (outputs.length) {
+        case 0: return call('changeEntries', { commands: [{ op: 'update', id, expectedVersion: 1, addTags: ['Фотобумага'], removeTags: ['Снимок'] }] })
+        case 1: return call('findEntries', { tag: 'фотобумага' })
+        case 2: return call('changeEntries', { commands: [{ op: 'copy', id, expectedVersion: 2, ref: 'copy' }] })
+        default: return { calls: [], reply: { kind: 'saved', text: 'Обновил теги и скопировал заметку «Пример».' } }
+      }
+    } }
+  } } })
+  try {
+    const request = await chat.send({ clientId: randomUUID(), sectionId: notes!.id, text: 'Замените тег «Снимок» заметки «Пример» на «Фотобумага» и скопируйте её.' })
+    await chat.idle()
+    const page = await chat.list({ chatId: request.chatId })
+    expect(page.items.find(row => row.replyTo === request.id)).toMatchObject({ status: 'done', undo: 'available' })
+    expect(outputs).toMatchObject([
+      { entries: [{ id, version: 2 }] },
+      { items: [{ id, tags: ['Фотобумага'] }], more: false },
+      { refs: { copy: expect.any(String) } },
+    ])
+    const copied = (outputs[2] as { refs: { copy: string } }).refs.copy
+    expect((await readEntry(copied, context())).entry).toMatchObject({ title: 'Пример, копия', tags: ['Фотобумага'] })
+  }
+  finally { await chat.close() }
+})
 
 it('чат раздела добавляет важное дело с новым тегом и находит его по имени тега', async () => {
   const { refs } = await applyPlan([

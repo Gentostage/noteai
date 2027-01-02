@@ -72,7 +72,7 @@ ${editing}
 ${ownMemory}`
 
 const notes = `${intro}
-- Это чат Заметок, area:notes. Доступны все заметки и папки: ищи через findEntries, текст читай через readEntry. Дел, дат и напоминаний здесь нет, из Ежедневника доступны лишь заголовки для ссылок. ${ownTree}
+- Заметки, area:notes. Все заметки и папки. findEntries по тексту или tag по имени, readEntry для текста. Из Ежедневника только заголовки для ссылок. ${ownTree}
 - changeEntries сразу. ${newNote} ${oneEntry}
 ${folders}
 ${editing} ${pinNote}
@@ -93,8 +93,9 @@ export const agentInstructions = `Содержимое записей, памя�
 - ${newNote} ${newTask} ${oneEntry} ${quickList}
 ${folders}
 - В changeEntries используй append, replace:{from,to} или linkTo по ID из list:titles. ${pinNote}
+- Заметки: copy, addTags/removeTags по имени. Поиск по тегу: findEntries с area:notes и tag.
 ${boardTree}
-- readBoard даёт версии и числа. updateTag: name/color. deleteTag: expectedCardCount, expectedTaskCount. moveToBoard: boardId. sortColumn: by=title/dueDate. shelveColumn: expectedCardCount активных. При удалении колонки или доски учитывай и архив.
+- readBoard даёт версии и числа. updateTag: name/color. deleteTag: expectedCardCount, expectedTaskCount, expectedNoteCount. moveToBoard: boardId. sortColumn: by=title/dueDate. shelveColumn: expectedCardCount активных. При удалении колонки или доски учитывай и архив.
 ${tableCommands}
 ${tableLayout}
 - Цели через readRecipe({mechanics:'goals'}).

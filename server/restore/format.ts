@@ -41,10 +41,10 @@ const entryTags = id.array().max(maxCardTags).refine(ids => new Set(ids).size ==
 const dueDate = z.iso.date().refine(value => !value.startsWith('0000-')).nullable()
 const boardColor = z.enum(boardColors)
 
-export const latestFormatVersion = 7
+export const latestFormatVersion = 8
 
 export const header = z.strictObject({
-  formatVersion: z.literal([1, 2, 3, 4, 5, 6, latestFormatVersion]), exportedAt: instant,
+  formatVersion: z.literal([1, 2, 3, 4, 5, 6, 7, latestFormatVersion]), exportedAt: instant,
   timeZone: z.string().max(100), currency, schemaVersion: z.int32().nonnegative().lt(2147483647),
 })
 
@@ -100,22 +100,22 @@ export const rows = {
   memory: z.strictObject({ id, sectionId, title: text.max(100), text: text.max(200000), enabled: flag, createdBy, position, version })
     .refine(r => r.enabled ? ruleTextSchema.safeParse(r.text).success : [...r.text].length <= 100000),
   entries: z.strictObject({
-    id, area, folder: flag, pinned: flag.optional(), editedAt: instant.optional(), related: related.optional(),
+    id, area, folder: flag, pinned: flag.optional(), template: flag.optional(), editedAt: instant.optional(), related: related.optional(),
     tags: entryTags.optional(), important: flag.optional(), dueDate: dueDate.optional(), shelvedAt: instant.nullable().optional(),
     color: boardColor.nullable().optional(),
     parentId: id.nullable(), position, title: text, body: text, labelSectionId: sectionId,
     done: flag.nullable(), doneAt: instant.nullable(), startDate: date, endDate: date, startAt: instant.nullable(),
     endAt: instant.nullable(), reminder: reminderSchema.nullish(), reminderSetAt: instant.nullish(), reminderVersion: version.optional(),
     expiresAt: instant.nullable(), checkedLines: z.int32().nonnegative().array().nullable(), version, createdBy, ...timestamps, path,
-  }).refine(entry => !entry.pinned || (entry.area === 'notes' && !entry.folder))
+  }).refine(entry => !(entry.pinned || entry.template) || (entry.area === 'notes' && !entry.folder))
     .refine(entry => entry.area !== 'boards' || (!!entry.title.trim() && (entry.folder || entry.related !== undefined)))
     .refine(entry => !(entry.related?.length || entry.dueDate || entry.shelvedAt) || (entry.area === 'boards' && !entry.folder))
-    .refine(entry => !entry.tags?.length || (entry.area === 'boards' && !entry.folder)
+    .refine(entry => !entry.tags?.length || ((entry.area === 'boards' || entry.area === 'notes') && !entry.folder)
       || (entry.area === 'planner' && entry.expiresAt === null))
     .refine(entry => !entry.important || (entry.area === 'planner' && entry.expiresAt === null))
     .refine(entry => !entry.color || (entry.area === 'boards' && entry.folder && entry.parentId !== null)),
   reminders: z.strictObject({ entryId: id, handledAt: reminderInstant, snoozedUntil: reminderInstant.nullable() }),
-  entryLinks: z.strictObject({ sourceId: id, at: z.int32().nonnegative(), targetId: id.nullable() }),
+  entryLinks: z.strictObject({ sourceId: id, at: z.int32().nonnegative(), targetId: id.nullable(), headingAt: z.int32().min(1).max(298).nullish() }),
   files: attachment,
   missingFiles: z.strictObject({ id, name: text }),
   chats: z.strictObject({ id, sectionId, title: text, archived: flag, ...timestamps }),

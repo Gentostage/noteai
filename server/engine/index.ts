@@ -7,7 +7,7 @@ import type { DataChange } from '../../shared/live'
 import { recordBatchSchema } from '../../shared/record-batch'
 import type { ExpectedParts } from '../../shared/record-parts'
 import { noteWriteSchema } from '../../shared/notes'
-import { manualEntryCommandsSchema, type EntryResult } from '../../shared/planner'
+import { isNoteAction, manualEntryCommandsSchema, type EntryResult } from '../../shared/planner'
 import { ruleSchema } from '../../shared/rules'
 import { widgetPlanSchema } from '../../shared/widgets'
 import { withTransaction } from '../db'
@@ -144,6 +144,7 @@ export async function changeEntries(input: unknown, context: ChangeContext & { e
   const entries = parse(manualEntryCommandsSchema(input), input)
   const editId = parse(z.uuid().toLowerCase().optional(), context.editId)
   const first = entries[0]!
+  if (isNoteAction(first) && (editId || context.scope || context.messageId)) scopeViolation()
   if ('restoreVersion' in first && (editId || context.scope || context.messageId)) {
     throw new EngineError('VALIDATION', 'Возврат версии доступен только отдельной ручной правкой.')
   }

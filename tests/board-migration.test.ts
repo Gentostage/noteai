@@ -38,7 +38,7 @@ it('добавляет доски к базе 0028 и сохраняет ста�
     const withBoard = (await pool.query(sql)).rows
     for (const migration of migrations.slice(30)) await pool.query(migration.sql.join('\n'))
     expect((await pool.query(sql)).rows).toEqual(withBoard.map(row => ({
-      ...row, tags: [], due_date: null, shelved_at: null, color: null, important: false,
+      ...row, tags: [], due_date: null, shelved_at: null, color: null, important: false, template: false,
     })))
     expect((await pool.query('select * from app.tags')).rows).toEqual([])
     await expect(pool.query('update app.entries set due_date = current_date where id = $1', [task]))

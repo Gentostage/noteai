@@ -9,7 +9,7 @@ export const boardColorNames: Record<BoardColor, string> = {
   orange: 'Оранжевый', blue: 'Синий', green: 'Зелёный', purple: 'Фиолетовый', red: 'Красный', gray: 'Серый',
 }
 export const maxCardTags = 20
-export type BoardTag = { id: string, name: string, color: BoardColor, version: number, cardCount: number, taskCount: number }
+export type BoardTag = { id: string, name: string, color: BoardColor, version: number, cardCount: number, taskCount: number, noteCount: number }
 export type BoardItem = { id: string, title: string, version: number }
 export type BoardSummary = BoardItem & { cardCount: number, shelvedCount: number, columnCount: number }
 export type BoardList = { items: BoardSummary[] }

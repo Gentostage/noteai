@@ -1,4 +1,4 @@
-import type { EntryCommand, EntryPage, EntryPreview, EntryResult } from '#shared/planner'
+import type { EntryCommand, EntryPage, EntryPreview, EntryResult, NotebookCommand } from '#shared/planner'
 import { nextQuickNoteChange } from '~/utils/quickNote'
 
 // Подпись срока меняется в местный час создания или правки, в том числе у открытой вкладки.
@@ -18,12 +18,13 @@ export function useQuickNoteClock(expirations: () => (string | null)[], timeZone
 export function useEntryUndo(changed: () => void, label = 'Отменить') {
   const api = useNoteApi()
   const toast = useToast()
-  return function offerUndo(groupId: string, title: string) {
+  return function offerUndo(groupId: string, title: string, after?: () => void) {
     const clientId = newClientId()
     async function undo() {
       try {
         await api('/undo', { method: 'POST', notifySelf: true, body: { groupId, clientId } })
         changed()
+        after?.()
       }
       catch (error) {
         toast.add({
@@ -42,7 +43,7 @@ export function useEntryAction(changed: () => void) {
   const toast = useToast()
   const pending = ref(false)
   let retry: { key: string, clientId: string } | undefined
-  async function send(command: EntryCommand | EntryCommand[], onBounds?: (error: RequestError) => void, onNetwork?: () => void) {
+  async function send(command: EntryCommand | NotebookCommand | EntryCommand[], onBounds?: (error: RequestError) => void, onNetwork?: () => void) {
     if (pending.value) return
     const commands = Array.isArray(command) ? command : [command]
     const key = JSON.stringify(commands)

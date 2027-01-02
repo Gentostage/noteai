@@ -4,7 +4,8 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import { entryFileTokens, entryPreview } from '../../shared/entry-links'
 import {
-  entryLines, findEntriesSchema, type CardDetails, type EntryDetail, type EntryPage, type EntryPreview, type NotebookPage, type NotebookPageItem, type NotebookTree,
+  entryLines, findEntriesSchema, type CardDetails, type EntryDetail, type EntryPage, type EntryPreview,
+  type NotebookPage, type NotebookPageItem, type NotebookTag, type NotebookTree,
 } from '../../shared/planner'
 import { db, withTransaction, type Tx } from '../db'
 import { entries } from '../db/schema'
@@ -70,7 +71,7 @@ const entryTagNames = sql<string[]>`array(select t.name from unnest(${entries.ta
 const entryDetails = sql<Partial<CardDetails> | null>`case when ${entries.area} = 'boards' and not ${entries.folder} then
   json_build_object('dueDate', ${entries.dueDate}, 'shelved', ${entries.shelvedAt} is not null,
     'tags', ${entryTagNames})
-  when ${entries.area} = 'planner' and cardinality(${entries.tags}) > 0 then json_build_object('tags', ${entryTagNames})
+  when cardinality(${entries.tags}) > 0 then json_build_object('tags', ${entryTagNames})
   end`
 
 function preview({ card, ...item }: EntryPreview & { card?: Partial<CardDetails> | null }): EntryPreview {
@@ -102,22 +103,40 @@ export async function readNotebookTree({ pool, scope }: Context): Promise<Notebo
   }, 'read')
 }
 
-export async function readNotebookPage(limit: number, { pool }: Pick<Context, 'pool'>): Promise<NotebookPage> {
-  const notes = sql`select id, parent_id, title, version, pinned, coalesce(edited_at, updated_at) as edited_at
-    from app.entries where area = 'notes' and not folder and not archived`
-  const { rows } = await db(pool).execute<NotebookPageItem>(sql`
-    with shown as (
-      ${notes} and pinned
-      union all
-      (${notes} and not pinned order by edited_at desc, id limit ${limit + 1})
+export async function readNotebookPage(limit: number, { pool }: Pick<Context, 'pool'>, tag?: string): Promise<NotebookPage> {
+  const tagId = tag === undefined ? undefined : parse(z.uuid().toLowerCase(), tag)
+  const activeNotes = sql`area = 'notes' and not folder and not archived`
+  const notes = sql`select id, parent_id, title, version, pinned, tags, coalesce(edited_at, updated_at) as edited_at
+    from app.entries where ${activeNotes}`
+  const shown = tagId ? sql`
+    ${notes} and ${tagId}::uuid = any(tags) and exists (select 1 from app.tags where id = ${tagId} and not archived)
+    order by pinned desc, edited_at desc, id limit ${limit + 1}
+  ` : sql`
+    ${notes} and pinned
+    union all
+    (${notes} and not pinned order by edited_at desc, id limit ${limit + 1})
+  `
+  const { rows: [page] } = await db(pool).execute<{ items: NotebookPageItem[], tags: NotebookTag[] }>(sql`
+    with shown as (${shown}), used_tags as (
+      select distinct assigned.id from app.entries cross join lateral unnest(tags) as assigned(id)
+      where ${activeNotes} and cardinality(tags) > 0
     )
-    select n.id, n.title, n.version, n.pinned, p.title as "folderName",
-      to_char(n.edited_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "editedAt"
-    from shown n left join app.entries p on p.id = n.parent_id
-    order by n.pinned desc, n.edited_at desc, n.id`)
-  const pinned = rows.filter(row => row.pinned)
-  const recent = rows.slice(pinned.length)
-  return { pinned, recent: recent.slice(0, limit), more: recent.length > limit }
+    select coalesce((
+      select json_agg(json_build_object(
+        'id', n.id, 'title', n.title, 'version', n.version, 'pinned', n.pinned, 'folderName', p.title,
+        'editedAt', to_char(n.edited_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'tags', array(select t.id from unnest(n.tags) with ordinality r(id, pos)
+          join app.tags t on t.id = r.id where not t.archived order by r.pos)
+      ) order by n.pinned desc, n.edited_at desc, n.id)
+      from shown n left join app.entries p on p.id = n.parent_id
+    ), '[]') as items, coalesce((
+      select json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color) order by lower(t.name), t.id)
+      from used_tags u join app.tags t on t.id = u.id where not t.archived
+    ), '[]') as tags`)
+  const items = page!.items.map(({ tags, ...item }) => tags?.length ? { ...item, tags } : item)
+  const pinned = (tagId ? items.slice(0, limit) : items).filter(item => item.pinned)
+  const end = tagId ? limit : pinned.length + limit
+  return { pinned, recent: items.slice(pinned.length, end), more: items.length > end, tags: page!.tags }
 }
 
 export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now = new Date(), scope }: Context): Promise<EntryPage> {
@@ -126,10 +145,9 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
   const at = now.toISOString()
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
-    const taggedArea = access?.entrySection || access?.entryArea === 'planner' ? 'planner' : 'boards'
+    const taggedArea = access?.entryArea ?? (access?.entrySection ? 'planner' : 'boards')
     const area = filter.area ?? (tag ? taggedArea : filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
     if (area) access?.requireArea(area)
-    if (tag && area === 'notes') throw new EngineError('VALIDATION', 'По тегу можно искать записи ежедневника и карточки.', {}, 'tag, недоступно для заметок')
     if (filter.folder && area !== 'boards') access?.requireArea('notes')
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
@@ -139,7 +157,7 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
     const end = area === 'boards' ? entries.dueDate : sql`coalesce(${entries.endDate}, (${entries.endAt} AT TIME ZONE ${timeZone})::date, ${start})`
     const order = archive ? [desc(entries.shelvedAt)] : list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)]
       : query && area === 'notes' ? [desc(sql`lower(${entries.title}) = lower(${query})`)] : []
-    const items = await entryPreviews(tx, at, area !== 'notes').where(and(
+    const items = await entryPreviews(tx, at, true).where(and(
       archive ? and(activeEntry(entries, at), isNotNull(entries.shelvedAt)) : list === 'archive' ? expiredEntry(at, timeZone) : listedEntry(at),
       access?.entryFilter(), area ? eq(entries.area, area) : undefined,
       tag ? sql`exists (select 1 from app.tags t where not t.archived and t.id = any(${entries.tags}) and lower(t.name) = lower(${tag}))` : undefined,
@@ -166,7 +184,8 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
     const totals = countedEntries(tx, at)
     const [row] = await tx.select({
       ...entryPreviewColumns, ...entryCounts(totals), card: entryDetails,
-      checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt), related: entries.related,
+      checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt),
+      related: entries.related, template: entries.template,
     }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id)).where(and(
       eq(entries.id, entryId), access?.entryFilter(), or(activeEntry(entries, at), expiredEntry(at, timeZone)),
     ))
@@ -174,7 +193,7 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
       if (access?.sectionId) scopeViolation()
       throw new EngineError('NOT_FOUND', 'Запись не найдена или удалена.')
     }
-    const { related: relatedIds, card, ...entry } = row
+    const { related: relatedIds, card, template, ...entry } = row
     const path: EntryDetail['path'] = []
     if (entry.parentId) {
       const { rows } = await tx.execute<{ id: string, title: string, label: string | null }>(sql`
@@ -190,14 +209,15 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
         path.push({ id: row.id, title: row.title })
       }
     }
-    const children = entry.childCount ? await entryPreviews(tx, at, entry.area !== 'notes')
+    const children = entry.childCount ? await entryPreviews(tx, at, true)
       .where(and(eq(entries.parentId, entryId), access?.entryFilter(), listedEntry(at)))
       .orderBy(...entry.area === 'notes' ? notebookOrder : [entries.position, entries.id]) : []
     const relations = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)
     const related = entry.area === 'boards' && !entry.folder ? await readRelatedEntries(tx, relatedIds, at) : undefined
     const files = scope || entry.folder || entry.expiresAt || entry.checkedLines
       ? [] : await resolveFiles(tx, entryFileTokens(entry.body).map(token => token.name))
-    return { entry: { ...entry, ...card, lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 }, path, children: children.map(preview), files, ...relations,
+    return { entry: { ...entry, ...card, ...(!scope && template && { template }), lineCount: entry.checkedLines ? entryLines(entry.body).length : 0 },
+      path, children: children.map(preview), files, ...relations,
       ...(related && { related }) }
   }, 'read')
 }
