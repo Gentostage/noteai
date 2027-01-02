@@ -20,6 +20,7 @@ import { withTemporaryDatabase } from './temp-db'
 const root = privateStore()
 const when = new Date('2033-06-11T08:20:00Z')
 const clock = (pool: Pool) => ({ ...settings(pool), now: when })
+const instructions = Buffer.from('Чертёж и порядок проверки.')
 
 it('сохраняет закрепление, время правки и подписи целей, включая удалённые цели', () => withTemporaryDatabase(async (pool) => {
   const { refs } = await changeEntries([{ op: 'create', area: 'notes', title: 'Пробный лист', ref: 'note' }],
@@ -243,6 +244,11 @@ async function seed(pool: Pool) {
   ], context(pool))
   await changeNote({ title: 'Подписи', sectionId: r.s, text: 'Не сокращать', enabled: true }, context(pool))
   const file = await saveFile(pool, localFiles(), randomUUID(), 'Схема.png', Readable.from([png()]), signal())
+  const document = await saveFile(pool, localFiles(), randomUUID(), 'Инструкция.txt', Readable.from([instructions]), signal())
+  const fileIds = [file.id, document.id].sort().reverse()
+  await applyPlan([{
+    op: 'updateRecord', collectionId: r.t, recordId: r.station, expectedVersion: 2, values: {}, fileIds,
+  }], context(pool))
   const { refs } = await changeEntries([
     { op: 'create', area: 'notes', title: 'Материалы', folder: true, labelSectionId: r.s, ref: 'folder' },
     { op: 'create', area: 'notes', title: 'Схема', parentId: '$folder', body: '## Образец\r\n\r\n![[Схема.png]]', ref: 'page' },
@@ -267,12 +273,12 @@ async function seed(pool: Pool) {
     const { items } = await chat.list({ chatId: message.chatId })
     const plan = items.at(-1)?.photoPlan
     expect(plan?.status).toBe('pending')
-    return { r, file, chatId: message.chatId, planId: plan!.id }
+    return { r, file, document, fileIds, chatId: message.chatId, planId: plan!.id }
   }
   finally { await chat.close() }
 }
 
-it('экспорт → чистая база → экспорт сохраняет снимок, расчёты и фото. Новые команды работают', async () => {
+it('экспорт → чистая база → экспорт сохраняет снимок, расчёты и вложения записей и чата', async () => {
   const source = await withTemporaryDatabase(async (pool) => {
     const seedData = await seed(pool)
     const snapshot = await capture(pool)
@@ -284,6 +290,10 @@ it('экспорт → чистая база → экспорт сохраняе
     expect(snapshot.data.goalTargets).toHaveLength(2)
     expect(snapshot.data.entryLinks[0].targetId).toBeTruthy()
     expect(snapshot.data.reminders[0].snoozedUntil).toBeTruthy()
+    const record = snapshot.data.records.find((row: { id: string }) => row.id === seedData.r.station)
+    expect(record.fileIds).toEqual(seedData.fileIds)
+    expect(record.values).not.toHaveProperty('fileIds')
+    expect(snapshot.data.records.find((row: { id: string }) => row.id === seedData.r.adjacent)).not.toHaveProperty('fileIds')
     expect(snapshot.data.computed.find((row: { id: string }) => row.id === seedData.r.station).values)
       .toEqual({ [seedData.r.formula!]: '4.25', [seedData.r.sum!]: '2.125' })
     return { ...seedData, ...snapshot, overview, list }
@@ -292,13 +302,15 @@ it('экспорт → чистая база → экспорт сохраняе
   await mkdir(fresh)
   vi.stubEnv('NOTEAI_FILES_DIR', fresh)
   await withTemporaryDatabase(async (pool) => {
-    const { r, data, parts, file, chatId, planId } = source
+    const { r, data, parts, file, document, chatId, planId } = source
     for (const name of parts.keys()) if (/\.(md|csv)$/.test(name)) parts.set(name, Buffer.from('Правка вне приложения'))
     await replace(pool, await pack(data, parts))
     const result = await capture(pool)
     expect(result.data).toEqual({ ...data, exportedAt: expect.any(String) })
     expect(result.parts.get('Файлы/Схема.png')).toEqual(png())
     expect(await localFiles().readBytes(file.id, file.size)).toEqual(png())
+    expect(result.parts.get('Файлы/Инструкция.txt')).toEqual(instructions)
+    expect(await localFiles().readBytes(document.id, document.size)).toEqual(instructions)
     expect(await readOverview({ ...clock(pool), sectionId: r.s })).toEqual(source.overview)
     expect(await upcoming({ sectionId: r.s }, clock(pool))).toEqual(source.list)
     expect(await readReminders(clock(pool))).toMatchObject({ items: [], nextAt: new Date(source.data.reminders[0].snoozedUntil).toISOString() })

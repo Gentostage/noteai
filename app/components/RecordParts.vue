@@ -7,6 +7,7 @@ const props = defineProps<{
   collectionId: string
   catalog: Catalog
   row?: RecordRow
+  copy?: { row: RecordRow, now: Date }
   timeZone: string
   currency: string
   locked: boolean
@@ -22,7 +23,7 @@ const active = computed(() => lines.value.find(line => line.key === activeKey.va
 const allFields = ref(false)
 const forms = useTemplateRef('forms')
 const editor = useTemplateRef('editor')
-const ready = computed(() => !props.row || !!state.value)
+const ready = computed(() => !props.row && !props.copy || !!state.value)
 const busy = computed(() => props.disabled || adding.value)
 const totals = computed(() => state.value?.total ?? 0)
 const lineError = ref('')
@@ -103,6 +104,7 @@ async function showError(line: PartLine, name: string | undefined, message: stri
 }
 
 function changes(recordId: string, candidates = lines.value) {
+  if (props.copy && !ready.value) return
   const result: { command: Command, line: PartLine }[] = []
   lineError.value = ''
   for (const line of candidates.filter(partChanged)) {

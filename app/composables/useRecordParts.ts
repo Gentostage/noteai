@@ -5,7 +5,8 @@ import { partChanged, partLine, recordPartTables, type PartLine, type PartTable 
 import { recordEdit } from '~/utils/recordForm'
 
 export function useRecordParts(props: {
-  collectionId: string, catalog: Catalog, row?: RecordRow, timeZone: string, currency: string, locked: boolean,
+  collectionId: string, catalog: Catalog, row?: RecordRow, copy?: { row: RecordRow, now: Date },
+  timeZone: string, currency: string, locked: boolean,
 }, conflict: () => void) {
   const api = useNoteApi()
   const tables = recordPartTables(props.catalog, props.collectionId)
@@ -16,7 +17,7 @@ export function useRecordParts(props: {
   const error = ref('')
   const adding = ref(false)
   const loaded = computed(() => lines.value.filter(line => line.row).length)
-  const more = computed(() => loaded.value < (state.value?.total ?? 0))
+  const more = computed(() => !props.copy && loaded.value < (state.value?.total ?? 0))
   const expected = computed<ExpectedParts | undefined>(() => props.row && state.value ? {
     collectionId: props.collectionId, recordId: props.row.id, expectedVersion: props.row.version, revision: state.value.revision,
   } : undefined)
@@ -49,7 +50,48 @@ export function useRecordParts(props: {
     return { table, groups, used: [...used], options }
   }))
 
+  function readParts(recordId: string, offset: number, signal: AbortSignal) {
+    return api<RecordParts>('/record-parts', {
+      method: 'POST', signal, body: { collectionId: props.collectionId, recordId, offset },
+    })
+  }
+
+  async function loadCopy(source: NonNullable<typeof props.copy>) {
+    if (state.value || loading.value) return
+    const controller = new AbortController()
+    request = controller
+    loading.value = true
+    error.value = ''
+    try {
+      const fetched: PartLine[] = []
+      let first: RecordParts | undefined
+      do {
+        const page = await readParts(source.row.id, fetched.length, controller.signal)
+        if (controller.signal.aborted) return
+        first ??= page
+        if (page.version !== source.row.version || page.revision !== first.revision || page.total !== first.total
+          || !page.rows.length && fetched.length < first.total) {
+          throw new Error('Запись или строки внутри неё изменились. Откройте запись заново.')
+        }
+        for (const { fieldId, row } of page.rows) {
+          const table = tables.find(table => table.link.id === fieldId)
+          if (!table || !row) throw new Error('Состав записи изменился. Откройте запись заново.')
+          fetched.push(partLine(table, row, props.catalog, props.timeZone, props.currency, source.now))
+        }
+      } while (fetched.length < first.total)
+      lines.value = fetched
+      state.value = { total: first.total, revision: first.revision, groups: [] }
+    }
+    catch (e) {
+      if (!controller.signal.aborted) error.value = recordErrorText(e)
+    }
+    finally {
+      if (!controller.signal.aborted) loading.value = false
+    }
+  }
+
   async function load(mode: 'refresh' | 'append' | { line: PartLine, key?: string } = 'refresh') {
+    if (props.copy) return loadCopy(props.copy)
     const append = mode === 'append'
     const saved = typeof mode === 'object' ? mode : undefined
     if (!props.row || !tables.length) return
@@ -65,10 +107,7 @@ export function useRecordParts(props: {
       const fetched: PartLine[] = []
       let first: RecordParts | undefined
       do {
-        const response = await api<RecordParts>('/record-parts', {
-          method: 'POST', signal: controller.signal,
-          body: { collectionId: props.collectionId, recordId: props.row.id, offset: start + fetched.length },
-        })
+        const response = await readParts(props.row.id, start + fetched.length, controller.signal)
         if (controller.signal.aborted) return
         const locked = mode === 'refresh' && (dirty.value || props.locked)
         if (response.version !== props.row.version || first && first.revision !== response.revision
@@ -160,6 +199,7 @@ export function useRecordParts(props: {
     if (last) {
       for (const [id, input] of Object.entries(last.edit.draft)) edit.draft[id] = { ...input }
       edit.incompleteDates = new Set(last.edit.incompleteDates)
+      edit.copiedTimes = { ...last.edit.copiedTimes }
     }
     let maximum = tail?.maximum ?? null
     for (const member of members) {

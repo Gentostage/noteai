@@ -55,9 +55,9 @@ async function* records(tx: Tx, signal: AbortSignal, tables: string[], byTable: 
     const statement = sql`select ${sql.join(columns, sql`, `)},
       to_json(created_at) as "createdAt", to_json(updated_at) as "updatedAt"
       from ${table(collectionId)} source where not deleted order by id`
-    for await (const batch of pages(tx, signal, statement)) {
-      yield batch.map(({ id, version, createdAt, updatedAt, deleted: _deleted, ...values }) =>
-        ({ collectionId, id, version, createdAt, updatedAt, values }))
+    for await (const batch of pages<Record<string, unknown> & { fileIds: string[] }>(tx, signal, statement)) {
+      yield batch.map(({ id, version, createdAt, updatedAt, deleted: _deleted, fileIds, ...values }) =>
+        ({ collectionId, id, version, createdAt, updatedAt, values, ...(fileIds.length ? { fileIds } : {}) }))
     }
   }
 }

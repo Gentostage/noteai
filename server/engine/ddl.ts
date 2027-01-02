@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm'
+import { maxRecordFiles } from '../../shared/files'
 import type { Tx } from '../db'
 import type { Field, Relation } from '../db/schema'
 import { fieldTypes } from './field-types'
@@ -13,7 +14,15 @@ export async function createTable(tx: Tx, collectionId: string) {
   await tx.execute(sql`create table ${table(collectionId)} (
     ${systemColumns},
     created_at timestamptz not null default clock_timestamp(),
-    updated_at timestamptz not null default clock_timestamp()
+    updated_at timestamptz not null default clock_timestamp(),
+    file_ids uuid[] not null default '{}'::uuid[] constraint record_file_ids check (
+      case
+        when cardinality(file_ids) = 0 then true
+        when cardinality(file_ids) <= ${sql.raw(String(maxRecordFiles))} and array_ndims(file_ids) = 1
+          then array_lower(file_ids, 1) = 1 and array_position(file_ids, null) is null
+        else false
+      end
+    )
   )`)
 }
 

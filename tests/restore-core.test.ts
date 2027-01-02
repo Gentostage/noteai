@@ -1,17 +1,31 @@
 import { randomUUID } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { expect, it } from 'vitest'
 import { db } from '../server/db'
 import { entries, sections } from '../server/db/schema'
 import { applyPlan, changeEntries, describeCatalog, readReminders, undoGroup } from '../server/engine'
+import { table } from '../server/engine/names'
 import { replaceArchive } from '../server/restore'
 import { availableBackups, currentGeneration } from '../server/restore/backups'
 import { capture, context, pack, privateStore, replace, settings, signal } from './restore-fixture'
 import { withTemporaryDatabase } from './temp-db'
 
 const root = privateStore()
+
+it('восстанавливает запись из формата 4 с пустым списком вложений', () => withTemporaryDatabase(async (pool) => {
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Пробный', ref: 'section' },
+    { op: 'createCollection', sectionId: '$section', name: 'Листы', ref: 'collection' },
+    { op: 'createRecord', collectionId: '$collection', values: {}, ref: 'record' },
+  ], context(pool))
+  const { data, parts } = await capture(pool)
+  await replace(pool, await pack({ ...data, formatVersion: 4 }, parts))
+  expect((await db(pool).execute(sql`select id, file_ids from ${table(refs.collection!)}`)).rows)
+    .toEqual([{ id: refs.record, file_ids: [] }])
+  expect((await capture(pool)).data).toEqual({ ...data, exportedAt: expect.any(String) })
+}))
 
 it('читает прежний экспорт, сохраняет обязательность при следующем переносе и отвергает пустые значения', () =>
   withTemporaryDatabase(async (pool) => {

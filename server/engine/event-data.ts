@@ -98,7 +98,7 @@ export async function validateEventRows(tx: Tx, id: string, event: EventSpec, fi
 
 // Проверяем конечное состояние. Несколько команд одного плана могут последовательно
 // заполнить разные части одной строки или перенастроить её зависимости.
-export async function finishEvents(tx: Tx, batches: Change[][], timeZone: string, now: Date, access?: ChatAccess) {
+export async function finishEvents(tx: Tx, batches: Change[][], timeZone: string, now: Date, access?: ChatAccess, recordBatch = false) {
   const touched = new Set<string>()
   for (const change of batches.flat()) {
     const { kind, parentId, after } = change
@@ -117,7 +117,7 @@ export async function finishEvents(tx: Tx, batches: Change[][], timeZone: string
     const fields = new Map((await listFields(tx, id)).map(f => [f.id, f]))
     const estimate = event.parts?.estimate
     if (estimate) {
-      await refreshEstimates(tx, id, fields, event, estimate, queryCalendar(timeZone, now), batches, access, sectionId)
+      await refreshEstimates(tx, id, fields, event, estimate, queryCalendar(timeZone, now), batches, access, sectionId, recordBatch)
     }
     if (touched.has(id) || (event.transfer?.unitFieldId && touched.has(fields.get(event.transfer.fromFieldId)!.targetCollectionId!))) {
       await validateEventRows(tx, id, event, fields)

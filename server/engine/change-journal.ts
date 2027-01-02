@@ -14,6 +14,7 @@ export function journalClientId(operation: Operation, { requestId, messageId, ac
   if (agent) return `agent:${agent.id}:${requestId}`
   const scopedId = access && !messageId ? `scope:${access.chatId}:${requestId}` : requestId
   if ('ruleSuggestionId' in operation) return `rule-suggestion:${operation.ruleSuggestionId}:${requestId}`
+  if ('recordBatch' in operation) return `records:${scopedId}`
   if ('note' in operation) return `notes:${scopedId}`
   if ('entries' in operation) return `entries:${scopedId}`
   return scopedId
@@ -30,6 +31,10 @@ export async function previousOperationResult(tx: Tx, operation: Operation, { cl
     throw new EngineError('CONFLICT', 'Этот clientId уже использован для другого сообщения.', { clientId })
   }
   const entries = await tx.select().from(journal).where(eq(journal.groupId, previous.id)).orderBy(journal.position)
+  if (entries.length && entries.some(({ kind, after }) => kind === 'record' && 'recordBatch' in after && after.recordBatch)
+    !== ('recordBatch' in operation)) {
+    throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
+  }
   if (access) await authorizePreviousChanges(tx, operation, previous, entries, access)
   return { groupId: entries.length ? previous.id : '', schemaVersion: previous.schemaVersion, refs: previous.refs, ...operationResult(entries, operation) }
 }

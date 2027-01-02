@@ -1,22 +1,21 @@
 import { isDeepStrictEqual } from 'node:util'
-import { and, eq } from 'drizzle-orm'
-import { boardColors } from '../../shared/boards'
 import type { Command, RollupField } from '../../shared/commands'
 import type { Tx } from '../db'
-import { collections, fields, options, relations, sections } from '../db/schema'
+import { collections, fields, relations, sections } from '../db/schema'
 import type { Change } from '../db/schema'
 import { allocate } from './allocate'
 import { fulfill } from './fulfill'
 import { createGoal, changeGoal } from './goals'
 import { asTransfer } from './as-transfer'
 import { markValue, trackValue } from './track-value'
-import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, getOption, moveSection } from './catalog'
+import { archiveField, changeCatalog, checkVersion, getCollection, getCustomSection, getField, getOption, moveSection } from './catalog'
 import { setFormula } from './set-formula'
 import { addColumn, createRelationTable, createTable } from './ddl'
 import { EngineError } from './errors'
 import { inferEventRoles, mapEventIds } from './event-config'
 import { allowedAggregates } from './field-types'
 import { validateComputedField } from './query'
+import { createOption } from './record-options'
 import { writeEdge, writeRecord } from './records'
 import { createRule } from './rules'
 import { scopeViolation, setupRuleLimit, setupRuleTextLimit, type ChatAccess } from './scope'
@@ -112,10 +111,11 @@ async function writeWithExclusion(ctx: CommandContext, cmd: Commands['createReco
       values[flag] = cmd.excludeFromTotals
     }
   }
-  if (cmd.op === 'updateRecord' && !Object.keys(values).length) {
+  if (cmd.fileIds && access) scopeViolation()
+  if (cmd.op === 'updateRecord' && !Object.keys(values).length && !cmd.fileIds) {
     throw new EngineError('VALIDATION', 'Укажите хотя бы одно изменение записи.', {}, 'commands[].values, нет изменений')
   }
-  const record = await writeRecord(tx, { collectionId, ...target, values }, resolve, access)
+  const record = await writeRecord(tx, { collectionId, ...target, values, fileIds: cmd.fileIds }, resolve, access)
   if (!setup.length) return record
   if (cmd.op === 'createRecord' && cmd.ref) ctx.bind(cmd.ref, record.after.id)
   return [...setup, record]
@@ -272,20 +272,10 @@ const registry: Registry = {
     return changeCatalog(tx, 'field', field.id, { inside })
   },
   archiveField: ({ tx, resolve, access }, cmd) =>
-    changeCatalog(tx, 'field', resolve(cmd.fieldId), { archived: true }, { expectedVersion: cmd.expectedVersion }, access),
+    archiveField(tx, resolve(cmd.fieldId), cmd.expectedVersion, access),
 
-  async addOption({ tx, resolve }, cmd) {
-    const field = await getField(tx, resolve(cmd.fieldId))
-    if (field.type !== 'choice') {
-      throw new EngineError('VALIDATION', 'Варианты доступны только для поля выбора.', {}, 'commands[].fieldId, нужно поле выбора')
-    }
-    const active = cmd.color ? [] : await tx.select({ color: options.color }).from(options)
-      .where(and(eq(options.fieldId, field.id), eq(options.archived, false)))
-    const used = new Set(active.map(option => option.color))
-    const color = cmd.color ?? boardColors.find(color => !used.has(color)) ?? boardColors[0]
-    const [option] = await tx.insert(options).values({ fieldId: field.id, name: cmd.name, color }).returning()
-    return { kind: 'option', parentId: null, before: null, after: option! }
-  },
+  addOption: async ({ tx, resolve }, cmd) =>
+    createOption(tx, await getField(tx, resolve(cmd.fieldId)), cmd.name, cmd.color),
 
   renameOption: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'option', resolve(cmd.optionId), { name: cmd.name }, { expectedVersion: cmd.expectedVersion }),

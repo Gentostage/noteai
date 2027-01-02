@@ -1,12 +1,14 @@
 import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
-import { messageSchema, planSchema } from '../../shared/commands'
+import { manualPlanSchema, messageSchema } from '../../shared/commands'
+import { recordBatchSchema } from '../../shared/record-batch'
 import { widgetPlanSchema } from '../../shared/widgets'
 import {
-  applyPlan, changeWidgets, describeCatalog, listCharts, previewWidget, readGoal, readOverview, readRecordParts, removeChart, runQuery,
-  saveChart, undoGroup, undoMessage, upcoming,
+  applyPlan, changeRecords, changeWidgets, describeCatalog, listCharts, previewWidget, readGoal, readOverview, readRecordParts, readRecordSelection,
+  removeChart, runQuery, saveChart, undoGroup, undoMessage, upcoming,
 } from '../engine'
+import { readFieldArchive } from '../engine/catalog'
 import { parse } from '../engine/errors'
 import { expectedPartsSchema } from '../engine/record-parts'
 import { search } from '../engine/search'
@@ -15,7 +17,8 @@ import type { ApiContext, ApiRequest } from './api'
 import { readJson } from './body'
 
 const mutation = messageSchema.extend({ source: messageSchema.shape.source.optional() })
-const plan = mutation.extend({ commands: planSchema, expectedParts: expectedPartsSchema.optional() })
+const recordBatch = mutation.extend({ batch: recordBatchSchema })
+const plan = mutation.extend({ commands: manualPlanSchema, expectedParts: expectedPartsSchema.optional() })
 const widgets = mutation.extend({ commands: widgetPlanSchema })
 const undo = z.union([
   mutation.extend({ groupId: z.uuid() }),
@@ -60,6 +63,13 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     return applyPlan(request.commands, { ...context(request, 'Ручная правка', onCommit), expectedParts: request.expectedParts })
   }
 
+  async function editRecords({ event, onCommit }: ApiRequest) {
+    const request = parse(recordBatch, await readJson(event))
+    const removing = request.batch.op === 'delete'
+    await checkQuota([{ op: removing ? 'deleteRecord' : 'updateRecord' }])
+    return changeRecords(request.batch, context(request, removing ? 'Удаление записей' : 'Изменение записей', onCommit))
+  }
+
   async function undoChanges({ event, onCommit }: ApiRequest) {
     const input = await readJson(event)
     await checkQuota()
@@ -81,11 +91,16 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
   }
 
   return {
-    renameGroup, overview, preview, editWidgets, editData, undoChanges, saveChartConfig, removeChartConfig,
+    renameGroup, overview, preview, editWidgets, editData, editRecords, undoChanges, saveChartConfig, removeChartConfig,
     sidebar: () => readSidebar(pool),
     catalog: () => describeCatalog({ pool }),
+    fieldArchive: async (event: H3Event) => {
+      const { fieldId } = parse(z.strictObject({ fieldId: z.uuid().toLowerCase() }), await readJson(event))
+      return readFieldArchive(fieldId, { pool })
+    },
     charts: () => listCharts({ pool }),
     query: async (event: H3Event) => runQuery(await readJson(event), { pool, timeZone }),
+    recordSelection: async (event: H3Event) => readRecordSelection(await readJson(event), { pool }),
     recordParts: async (event: H3Event) => readRecordParts(await readJson(event), { pool, timeZone }),
     search: async (event: H3Event) => search(await readJson(event), { pool, timeZone }),
     goalDetail: async (event: H3Event) => readGoal(await readJson(event), { pool, timeZone }),

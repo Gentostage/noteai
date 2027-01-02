@@ -198,19 +198,32 @@ export async function validateEventSpec(tx: Tx, collectionId: string, spec: Even
   }
 }
 
-export async function checkEventField(tx: Tx, fieldId: string, conversion = false) {
-  const rows = await tx.select({ event: collections.event }).from(collections)
+export async function checkEventField(tx: Tx, fieldId: string, conversion = false, archive?: {
+  detachLabelOf?: string, access?: ChatAccess,
+}) {
+  const rows = await tx.select({ id: collections.id, name: collections.name, sectionId: collections.sectionId, event: collections.event })
+    .from(collections)
     .where(and(eq(collections.archived, false), isNotNull(collections.event)))
-  for (const row of rows) {
-    const spec = row.event
-    if (!spec) continue
+  for (const { id, name, sectionId, event } of rows) {
+    if (!event) continue
     // Базу оценки читаем через executeQuery, остальные роли требуют физической колонки.
-    const allowed = conversion && spec.parts?.estimate?.baseFieldId === fieldId ? 1 : 0
-    let occurrences = 0
-    mapEventIds(spec, (id) => {
-      if (id === fieldId && ++occurrences > allowed) dependency('Столбец участвует в настройке событий. Сначала измените её.', id)
-      return id
-    })
+    const { dateFieldId, valueFieldId, labelFieldId, obligation, transfer, parts } = event
+    const estimate = parts?.estimate
+    const roles: [string, Array<string | undefined>][] = [
+      ['даты события', [dateFieldId]],
+      ['величины события', [valueFieldId]],
+      ['учёта перемещений', transfer ? Object.values(transfer) : []],
+      ['разбивки величины на части', [...(parts?.fieldIds ?? []), parts?.requiredWhenFieldId,
+        estimate?.flagFieldId, estimate?.linkFieldId, conversion ? undefined : estimate?.baseFieldId, estimate?.rateFieldId]],
+      ['учёта сроков и исполнений', [obligation?.linkFieldId, obligation?.objectFieldId, obligation?.sourceFieldId, obligation?.priorityFieldId]],
+      ['подписи события', [archive?.detachLabelOf !== id ? labelFieldId : undefined]],
+    ]
+    const [role] = roles.find(([, ids]) => ids.includes(fieldId)) ?? []
+    if (role) {
+      archive?.access?.section(sectionId)
+      const owner = archive ? ` в таблице «${name}»` : ''
+      dependency(`Столбец нужен для ${role}${owner}. Попросите в чате раздела выбрать для этого другой столбец.`, fieldId)
+    }
   }
 }
 

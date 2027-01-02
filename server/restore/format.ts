@@ -8,6 +8,7 @@ import { maxFileSize } from '../../shared/files'
 import { goalPeriodSchema } from '../../shared/goal-period'
 import { entryAreas, maxEntryRelations } from '../../shared/planner'
 import { tableConditionsSchema } from '../../shared/query'
+import { recordFileIdsSchema } from '../../shared/record-files'
 import { tableColumnSchema } from '../../shared/table-columns'
 import { reminderSchema } from '../../shared/reminders'
 import { ruleTextSchema } from '../../shared/rules'
@@ -40,10 +41,10 @@ const cardTags = id.array().max(maxCardTags).refine(ids => new Set(ids).size ===
 const dueDate = z.iso.date().refine(value => !value.startsWith('0000-')).nullable()
 const boardColor = z.enum(boardColors)
 
-export const latestFormatVersion = 4
+export const latestFormatVersion = 5
 
 export const header = z.strictObject({
-  formatVersion: z.literal([1, 2, 3, latestFormatVersion]), exportedAt: instant,
+  formatVersion: z.literal([1, 2, 3, 4, latestFormatVersion]), exportedAt: instant,
   timeZone: z.string().max(100), currency, schemaVersion: z.int32().nonnegative().lt(2147483647),
 })
 
@@ -82,7 +83,7 @@ export const rows = {
   tableFilters: z.strictObject({ ...named, collectionId: id, filter: tableConditionsSchema, groupBy: id.nullable() }),
   tags: z.strictObject({ id, name: name.refine(value => Array.from(value).length <= 40), color: boardColor, version, archived: flag }),
   relations: z.strictObject({ ...named, sourceCollectionId: id, targetCollectionId: id }),
-  records: z.strictObject({ collectionId: id, id, version, ...timestamps, values: object }),
+  records: z.strictObject({ collectionId: id, id, version, ...timestamps, values: object, fileIds: recordFileIdsSchema.optional() }),
   computed: z.strictObject({ collectionId: id, id, values: object }),
   edges: z.strictObject({ relationId: id, id, version, sourceId: id, targetId: id }),
   goals: z.strictObject({

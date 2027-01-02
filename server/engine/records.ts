@@ -1,17 +1,17 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { FieldValue } from '../../shared/fields'
 import type { Tx } from '../db'
-import { fields as fieldTable, options } from '../db/schema'
+import { fields as fieldTable, files, options } from '../db/schema'
 import type { Change, EdgeSnapshot, Field, RecordSnapshot } from '../db/schema'
 import { checkVersion, collectionRelations, dependency, getCollection, getRelation, incomingLinks, inUse, listFields } from './catalog'
 import { EngineError, parse } from './errors'
 import { fieldTypes } from './field-types'
 import { column, currencyColumn, relationTable, table } from './names'
 import { checkQueryDependencies } from './query-dependencies'
-import type { ChatAccess } from './scope'
+import { scopeViolation, type ChatAccess } from './scope'
 
-type Row = Record<string, FieldValue> & { id: string, version: number, deleted: boolean }
+type Row = Record<string, FieldValue> & { id: string, version: number, deleted: boolean, fileIds: string[] }
 
 export function recordProjection(fields: Field[]) {
   const columns = fields.filter(field => !field.computed).map((field) => {
@@ -25,13 +25,13 @@ export function recordProjection(fields: Field[]) {
     }
     return sql`${value} as ${sql.identifier(field.id)}`
   })
-  return sql.join([sql`id, version, deleted`, ...columns], sql`, `)
+  return sql.join([sql`id, version, deleted, file_ids AS "fileIds"`, ...columns], sql`, `)
 }
 
 function snapshot(row: Row | undefined, id?: string): RecordSnapshot {
   if (!row) throw new EngineError('NOT_FOUND', 'Запись не найдена.', { id })
-  const { id: recordId, version, deleted, ...values } = row
-  return { id: recordId, version, deleted, values }
+  const { id: recordId, version, deleted, fileIds, ...values } = row
+  return { id: recordId, version, deleted, values, ...(fileIds.length && { fileIds }) }
 }
 
 async function selectRecord(tx: Tx, target: SQL, returning: SQL, id: string) {
@@ -81,6 +81,16 @@ async function checkReference(tx: Tx, field: Field, value: FieldValue | undefine
   }
 }
 
+export function writableField(fields: ReadonlyMap<string, Field>, id: string, key = id) {
+  const field = fields.get(id)
+  if (!field) throw new EngineError('NOT_FOUND', 'Столбец отсутствует в таблице или перенесён в архив.', { fieldId: key })
+  if (field.computed) {
+    throw new EngineError('VALIDATION', `Столбец «${field.name}» вычисляется автоматически. Измените связанные записи.`,
+      { fieldId: field.id }, 'commands[].values, вычисляемый столбец')
+  }
+  return field
+}
+
 type Assignment = { column: SQL, value: string | number | boolean | null | SQL }
 
 async function assignments(
@@ -96,12 +106,7 @@ async function assignments(
       const actual = await access.field(id, 'values')
       if (actual && !actual.archived && !byId.has(id)) access.reject(id, 'values')
     }
-    const field = byId.get(id)
-    if (!field) throw new EngineError('NOT_FOUND', 'Столбец отсутствует в таблице или перенесён в архив.', { fieldId: key })
-    if (field.computed) {
-      throw new EngineError('VALIDATION', `Столбец «${field.name}» вычисляется автоматически. Измените связанные записи.`,
-        { fieldId: field.id }, 'commands[].values, вычисляемый столбец')
-    }
+    const field = writableField(byId, id, key)
     byId.delete(field.id)
     let input = raw
     if (typeof raw === 'string' && field.type !== 'text') {
@@ -150,13 +155,22 @@ type Write = {
   // Момент исходной отметки или единого распределения. Через публичные команды его подменить нельзя.
   recordedAt?: string
   values?: Record<string, FieldValue>
+  fileIds?: string[]
   expectedVersion?: number
   deleted?: boolean
   restore?: boolean
 }
 
+async function checkRecordFiles(tx: Tx, fileIds: string[]) {
+  if (!fileIds.length) return
+  const present = new Set((await tx.select({ id: files.id }).from(files).where(inArray(files.id, fileIds))).map(row => row.id))
+  const missing = fileIds.find(id => !present.has(id))
+  if (missing) throw new EngineError('NOT_FOUND', 'Прикреплённый файл не найден.', { fileId: missing })
+}
+
 export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) => id, access?: ChatAccess): Promise<Change> {
   const { collectionId, recordId, deleted = false } = input
+  if (input.fileIds !== undefined && access) scopeViolation()
   await access?.collection(collectionId)
   if (recordId) await access?.record(collectionId, recordId)
   const collection = await getCollection(tx, collectionId)
@@ -178,6 +192,10 @@ export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) =
     if (deleted) await checkReferences(tx, collectionId, recordId, access)
   }
   const { pairs, links, instants } = await assignments(tx, fields, input.values ?? {}, resolve, access)
+  if (input.fileIds !== undefined) {
+    await checkRecordFiles(tx, input.fileIds)
+    pairs.push({ column: sql`file_ids`, value: sql`${sql.param(input.fileIds)}::uuid[]` })
+  }
   let statement: SQL
   if (recordId) {
     const set = pairs.map(p => sql`${p.column} = ${p.value}`)
@@ -197,6 +215,83 @@ export async function writeRecord(tx: Tx, input: Write, resolve = (id: string) =
   }
   const { rows } = await tx.execute<Row>(sql`${statement} returning ${returning}`)
   return { kind: 'record', parentId: collectionId, before, after: snapshot(rows[0]) }
+}
+
+export async function readRecordSnapshots(tx: Tx, collectionId: string, fields: Field[], ids: string[]) {
+  const { rows } = await tx.execute<Row>(sql`SELECT ${recordProjection(fields)} FROM ${table(collectionId)}
+    WHERE id = ANY(${sql.param(ids)}::uuid[])`)
+  return new Map(rows.map(row => [row.id, snapshot(row)]))
+}
+
+function recordChanges(collectionId: string, before: RecordSnapshot[], updated: Row[]): Change[] {
+  const after = new Map(updated.map(row => [row.id, snapshot(row)]))
+  return before.map(record => ({ kind: 'record', parentId: collectionId, before: record, after: after.get(record.id)! }))
+}
+
+export async function writeRecordSet(
+  tx: Tx, collectionId: string, fields: Field[], records: RecordSnapshot[], deleted: boolean, values?: Record<string, FieldValue>,
+) {
+  const { pairs } = values ? await assignments(tx, fields, values, id => id.toLowerCase()) : { pairs: [] }
+  const set = pairs.map(pair => sql`${pair.column} = ${pair.value}`)
+  set.push(sql`version = version + 1`, sql`deleted = ${deleted}`, sql`updated_at = clock_timestamp()`)
+  const { rows } = await tx.execute<Row>(sql`UPDATE ${table(collectionId)} SET ${sql.join(set, sql`, `)}
+    WHERE id = ANY(${sql.param(records.map(record => record.id))}::uuid[]) RETURNING ${recordProjection(fields)}`)
+  return recordChanges(collectionId, records, rows)
+}
+
+type RecordPatch = { recordId: string, cells: Record<string, FieldValue>, fileList?: string[], removed: boolean }
+
+export async function patchRecordSet(tx: Tx, collectionId: string, fields: Field[], records: RecordSnapshot[], patches: RecordPatch[]) {
+  const byId = new Map(fields.map(field => [field.id, field]))
+  const cellIds = new Set(patches.flatMap(patch => Object.keys(patch.cells)))
+  const set: SQL[] = []
+  for (const id of cellIds) {
+    const field = writableField(byId, id)
+    for (const { cells } of patches) {
+      const value = cells[id]
+      if (value != null) parse(fieldTypes[field.type].schema, value, { field: id, type: field.type })
+    }
+    const target = column(id)
+    const value = field.type === 'money' ? sql`p.cells->${id}->>'amount'` : sql`p.cells->>${id}`
+    set.push(sql`${target} = CASE WHEN p.cells ? ${id} THEN (${value})::${fieldTypes[field.type].sqlType} ELSE ${target} END`)
+    if (field.type === 'money') {
+      const currency = currencyColumn(id)
+      set.push(sql`${currency} = CASE WHEN p.cells ? ${id} THEN p.cells->${id}->>'currency' ELSE ${currency} END`)
+    }
+  }
+  const fileIds = [...new Set(patches.flatMap(patch => patch.fileList ?? []))]
+  if (patches.some(patch => patch.fileList !== undefined)) {
+    await checkRecordFiles(tx, fileIds)
+    set.push(sql`file_ids = coalesce(p."fileList", file_ids)`)
+  }
+  set.push(sql`version = version + 1`, sql`deleted = p.removed`, sql`updated_at = clock_timestamp()`)
+  const { rows } = await tx.execute<Row>(sql`UPDATE ${table(collectionId)} SET ${sql.join(set, sql`, `)}
+    FROM jsonb_to_recordset(${JSON.stringify(patches)}::jsonb) AS p("recordId" uuid, cells jsonb, "fileList" uuid[], removed boolean)
+    WHERE id = p."recordId" RETURNING ${recordProjection(fields)}`)
+  return recordChanges(collectionId, records, rows)
+}
+
+// Для возвращаемых записей проверяем все ссылки, для изменённых — только возвращённые значения.
+export async function checkRestoredReferences(tx: Tx, fields: Field[], changes: Change[]) {
+  for (const field of fields) {
+    if (field.type !== 'link' && field.type !== 'choice') continue
+    const ids = new Set<string>()
+    for (const { before, after } of changes) {
+      if (!before || !('values' in before) || !('values' in after) || after.deleted) continue
+      const value = after.values[field.id]
+      if (typeof value === 'string' && (before.deleted || before.values[field.id] !== value)) ids.add(value)
+    }
+    if (!ids.size) continue
+    const chosen = sql`id = ANY(${sql.param([...ids])}::uuid[])`
+    const existing = field.type === 'link'
+      ? (await tx.execute<{ id: string }>(sql`SELECT id FROM ${table(field.targetCollectionId!)} WHERE NOT deleted AND ${chosen}`)).rows
+      : await tx.select({ id: options.id }).from(options).where(and(eq(options.fieldId, field.id), eq(options.archived, false), chosen))
+    for (const { id } of existing) ids.delete(id)
+    if (!ids.size) continue
+    const id = ids.values().next().value!
+    if (field.type === 'link') throw new EngineError('NOT_FOUND', 'Связанная запись не найдена или удалена.', { collectionId: field.targetCollectionId, id })
+    throw new EngineError('NOT_FOUND', 'В списке поля нет такого варианта.', { fieldId: field.id, value: id })
+  }
 }
 
 const edgeColumns = sql`id, version, deleted, source_id as "sourceId", target_id as "targetId"`

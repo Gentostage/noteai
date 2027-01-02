@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { z } from 'zod'
 import type { ChartWrite } from '../../shared/charts'
 import type { Plan } from '../../shared/commands'
+import type { RecordBatch } from '../../shared/record-batch'
 import type { ExpectedParts } from '../../shared/record-parts'
 import type { DataChange } from '../../shared/live'
 import type { EntryCommand, NotebookRestoreCommand } from '../../shared/planner'
@@ -14,9 +15,10 @@ import { writeChart } from './charts'
 import { writeEntries } from './entry-write'
 import { EngineError } from './errors'
 import { finishEvents } from './event-data'
-import { planGoalFeedback } from './goal-query'
+import { goalFeedback, planGoalFeedback } from './goal-query'
 import { describeChange } from './live'
 import { saveEdit, type NoteWrite } from './note-edits'
+import { writeRecordBatch } from './record-batch'
 import { planWithParts } from './record-parts'
 import { finishRequiredFields } from './required-fields'
 import { writeAcceptedRule, writeNote, writeRule } from './rules'
@@ -29,6 +31,7 @@ export type VerifyPlan = (tx: Tx, phase: 'before' | 'after', changes: Change[]) 
 type EditOperation = { note: NoteWrite, editId?: string, append?: boolean }
   | { entries: EntryCommand[] | [NotebookRestoreCommand], editId?: string, windowId?: string, photoNames?: string[] }
 export type Operation = { commands: Plan, buildOverview?: boolean, verify?: VerifyPlan, expectedParts?: ExpectedParts } | { chart: ChartWrite } | { widgets: WidgetPlan }
+  | { recordBatch: RecordBatch }
   | { undo: UndoTarget } | { rule: z.infer<typeof ruleSchema> } | { ruleSuggestionId: string } | EditOperation
 
 export type OperationChanges = { refs: Record<string, string>, batches: { changes: Change[], undoOf?: string }[] }
@@ -62,7 +65,7 @@ export async function executeOperation(tx: Tx, operation: Operation, context: Op
   const { timeZone, now, access, messageId, scope } = context
   if ('undo' in operation) {
     const batches = await reverseGroups(tx, operation.undo, timeZone, access, now)
-    await finishEvents(tx, batches.map(b => b.changes), timeZone, now, access)
+    await finishEvents(tx, batches.map(b => b.changes), timeZone, now, access, batches.some(b => b.recordBatch))
     await finishRequiredFields(tx, batches.flatMap(b => b.changes))
     return { refs: {}, batches }
   }
@@ -86,6 +89,14 @@ export async function executeOperation(tx: Tx, operation: Operation, context: Op
   }
   if ('widgets' in operation) {
     const plan = await writeWidgets(tx, operation.widgets, timeZone, access, now)
+    return { refs: plan.refs, batches: [plan] }
+  }
+  if ('recordBatch' in operation) {
+    const feedback = await goalFeedback(tx, [operation.recordBatch.collectionId], timeZone, now)
+    const plan = await writeRecordBatch(tx, operation.recordBatch, timeZone, now)
+    await finishEvents(tx, [plan.changes], timeZone, now, undefined, true)
+    await finishRequiredFields(tx, plan.changes)
+    await feedback?.(plan.changes)
     return { refs: plan.refs, batches: [plan] }
   }
   await operation.verify?.(tx, 'before', [])

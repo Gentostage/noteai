@@ -73,7 +73,10 @@ export function useWidgetSettings(props: {
     if (Object.keys(changes).length) return { op: 'configure', ...target.value, ...changes }
   })
 
-  watch(() => props.items.find(w => w.id === original.value.id), (latest) => {
+  const current = computed(() => props.items.find(w => w.id === original.value.id))
+  const previewPaused = ref(false)
+  const canPreview = computed(() => !previewPaused.value && current.value?.version === original.value.version)
+  watch(current, (latest) => {
     if (saving.value) return
     if (!latest || command.value || retry.value) {
       if (latest?.version !== original.value.version && !retry.value) error.value = conflict
@@ -88,9 +91,10 @@ export function useWidgetSettings(props: {
     preview.value = latest
   })
 
-  watch([command, revision], ([request], _, cleanup) => {
-    previewError.value = ''
+  watch([command, revision, canPreview], ([request], _, cleanup) => {
     loading.value = false
+    if (!canPreview.value) return
+    previewError.value = ''
     if (!request || !title.value.trim()) {
       preview.value = original.value
       return
@@ -120,6 +124,9 @@ export function useWidgetSettings(props: {
   async function submit(action: ManualWidgetCommand | undefined) {
     if (saving.value) return false
     if (!action) return true
+    // Окно остаётся смонтированным до конца анимации. После успешной записи
+    // запрос просмотра с исходной версией уже не должен возобновляться.
+    previewPaused.value = true
     saving.value = true
     error.value = ''
     const clientId = retry.value && JSON.stringify(retry.value.action) === JSON.stringify(action)
@@ -132,6 +139,8 @@ export function useWidgetSettings(props: {
       // После потери ответа перечитанный порядок уже может содержать наш перенос.
       // Его beforeId и clientId при повторе должны остаться прежними.
       retry.value = e instanceof RequestError && e.status < 500 && e.code ? undefined : { action, clientId }
+      previewPaused.value = e instanceof RequestError && e.code === 'CONFLICT'
+      if (retry.value && current.value && current.value.version !== original.value.version) preview.value = current.value
       error.value = e instanceof RequestError && e.code === 'CONFLICT' ? conflict
         : e instanceof RequestError ? e.message : 'Не удалось сохранить. Проверьте подключение.'
       return false

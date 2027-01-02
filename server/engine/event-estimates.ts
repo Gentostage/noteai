@@ -4,12 +4,12 @@ import type { CellValue } from '../../shared/model'
 import { querySchema } from '../../shared/query'
 import type { Tx } from '../db'
 import type { Change, Field } from '../db/schema'
-import { getField } from './catalog'
+import { checkVersion, getField } from './catalog'
 import { EngineError } from './errors'
 import { column, currencyColumn, table } from './names'
 import { executeQuery } from './query'
 import { throughNow, type QueryCalendar } from './query/events'
-import { writeRecord } from './records'
+import { patchRecordSet, readRecordSnapshots, writeRecord } from './records'
 import type { ChatAccess } from './scope'
 
 type Estimate = NonNullable<NonNullable<EventSpec['parts']>['estimate']>
@@ -29,7 +29,7 @@ function sourceNumber(value: CellValue | undefined, currency: string | null) {
 
 export async function refreshEstimates(
   tx: Tx, collectionId: string, fields: Map<string, Field>, event: EventSpec, spec: Estimate,
-  calendar: QueryCalendar, batches: Change[][], access: ChatAccess | undefined, sectionId: string,
+  calendar: QueryCalendar, batches: Change[][], access: ChatAccess | undefined, sectionId: string, recordBatch = false,
 ) {
   const [first, second] = event.parts!.fieldIds as [string, string]
   const total = fields.get(event.valueFieldId!)!
@@ -61,6 +61,14 @@ export async function refreshEstimates(
 
   const currentChanges = new Map(batches.flat().filter(c => c.kind === 'record' && c.parentId === collectionId)
     .map(c => [c.after.id, c]))
+  function journalEstimate(updated: Change) {
+    const prior = currentChanges.get(updated.after.id)
+    if (prior) prior.after = { ...prior.after, ...updated.after }
+    else {
+      Object.assign(updated.after, { estimateRefresh: true })
+      batches.at(-1)!.push(updated)
+    }
+  }
   const local = access?.publishedIn(sectionId)
   async function recalculate(candidates: Candidate[], calendar: QueryCalendar) {
     if (!candidates.length) return
@@ -87,7 +95,7 @@ export async function refreshEstimates(
       WHERE e.${column(first)} IS DISTINCT FROM part OR e.${column(second)} IS DISTINCT FROM total - part
       ORDER BY e.id`)
     const byId = new Map(candidates.map(r => [r.id, r]))
-    for (const { id, part, rest } of calculated.rows) {
+    function update({ id, part, rest }: (typeof calculated.rows)[number]) {
       if (part.startsWith('-') || rest.startsWith('-')) {
         throw new EngineError('VALIDATION', 'Оценка за пределами общей величины. Уточните разбивку.')
       }
@@ -96,16 +104,25 @@ export async function refreshEstimates(
       }
       const { version, currency } = byId.get(id)!
       const asValue = (amount: string) => currency ? { amount, currency } : amount
-      const updated = await writeRecord(tx, {
-        collectionId, recordId: id, expectedVersion: version, values: { [first]: asValue(part), [second]: asValue(rest) },
-      }, undefined, local)
-      const prior = currentChanges.get(id)
-      if (prior) prior.after = { ...prior.after, ...updated.after }
-      else {
-        Object.assign(updated.after, { estimateRefresh: true })
-        batches.at(-1)!.push(updated)
-      }
+      return { recordId: id, expectedVersion: version, values: { [first]: asValue(part), [second]: asValue(rest) } }
     }
+    if (recordBatch && !access && calculated.rows.length > 1) {
+      const updates = calculated.rows.map(update)
+      const active = [...fields.values()]
+      const snapshots = await readRecordSnapshots(tx, collectionId, active, updates.map(row => row.recordId))
+      const before = updates.map(({ recordId, expectedVersion }) => {
+        const row = snapshots.get(recordId)
+        if (!row || row.deleted) throw new EngineError('NOT_FOUND', 'Запись удалена.', { recordId })
+        checkVersion(row, expectedVersion)
+        return row
+      })
+      const changes = await patchRecordSet(tx, collectionId, active, before, updates.map(({ recordId, values }) => ({
+        recordId, cells: values, removed: false,
+      })))
+      for (const change of changes) journalEstimate(change)
+      return
+    }
+    for (const row of calculated.rows) journalEstimate(await writeRecord(tx, { collectionId, ...update(row) }, undefined, local))
   }
 
   const base = (await getField(tx, spec.baseFieldId)).computed

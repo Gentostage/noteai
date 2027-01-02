@@ -222,6 +222,12 @@ export function describeRecordOrLink(after: RecordSnapshot | EdgeSnapshot, befor
           value: transition(display(field, from), display(field, to)),
         })
       }
+      const from = previous.fileIds ?? []
+      const to = after.fileIds ?? []
+      if (!isDeepStrictEqual(from, to)) {
+        const value = from.length === to.length ? 'Список изменён' : transition(String(from.length), String(to.length))
+        differences.push({ label: `${caption}, файлы`, value })
+      }
       return differences
     }
     const rest = fields.filter(f => f !== title && (title || f.type !== 'link'))

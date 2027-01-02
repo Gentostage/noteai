@@ -111,6 +111,7 @@ export async function prepareQuery(
   if (prepared.unitGuard) selected.push(sql`${prepared.unitGuard} AS incompatible`)
   if (!grouped) {
     selected.push(sql`result.record_id`, sql`result.record_version`)
+    if (prepared.fileMode) selected.push(sql`result.record_files`)
     if (prepared.timing) selected.push(sql`result.record_planned`)
   }
   selected.push(...projections.map(formatValue))
@@ -160,12 +161,13 @@ export async function runQuery(
   input: unknown,
   { pool, timeZone = 'UTC', now = new Date(), scope }: { pool: Pool, timeZone?: string, now?: Date, scope?: ToolScope },
 ): Promise<QueryResult> {
-  const { tableFilter, includeParts, ...query } = scope
-    ? { ...parse(querySchema, input), tableFilter: undefined, includeParts: undefined }
+  const { tableFilter, includeParts, includeFiles, ...query } = scope
+    ? { ...parse(querySchema, input), tableFilter: undefined, includeParts: undefined, includeFiles: undefined }
     : parse(tableQuerySchema, input)
   const calendar = queryCalendar(timeZone, now)
   return withTransaction(pool, async (tx) => {
-    const result = await executeQuery(tx, query, calendar, await chatAccess(tx, scope), { tableFilter })
+    const fileMode = scope ? 'names' : includeFiles ? 'full' : undefined
+    const result = await executeQuery(tx, query, calendar, await chatAccess(tx, scope), { tableFilter, fileMode })
     if (includeParts) {
       if (query.groupBy.length || query.aggregates.length || query.ratios.length) {
         throw new EngineError('VALIDATION', 'Строки внутри записи доступны в запросе записей.')

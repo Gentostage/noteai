@@ -38,6 +38,10 @@ const withTime = ref(false)
 const target = ref('')
 const required = ref(field?.required ?? false)
 const confirming = ref(false)
+const api = useNoteApi()
+const archiveCheck = shallowRef<{ reason?: string }>()
+const checkFailed = ref(false)
+const controller = new AbortController()
 const width = ref(initialWidth === undefined ? '' : String(initialWidth))
 const busy = props.columns.busy
 const targets = computed(() => props.columns.catalog.value.collections
@@ -118,6 +122,22 @@ function submit() {
   return field ? update(field) : create()
 }
 
+async function checkArchive() {
+  if (!field || !editable) return
+  checkFailed.value = false
+  try {
+    archiveCheck.value = await api<{ reason?: string }>('/fields/archive-check', {
+      method: 'POST', body: { fieldId: field.id }, signal: controller.signal,
+    })
+  }
+  catch {
+    if (!controller.signal.aborted) checkFailed.value = true
+  }
+}
+
+onMounted(checkArchive)
+onScopeDispose(() => controller.abort())
+
 function askArchive() {
   confirming.value = true
   props.columns.clearError()
@@ -131,7 +151,7 @@ function cancelArchive() {
 }
 
 async function archive() {
-  if (!field || !editable) return
+  if (!field || !editable || !archiveCheck.value || archiveCheck.value.reason) return
   const index = initial.columns.findIndex(column => column.fieldId === field.id)
   const neighbor = initial.columns[index + 1] ?? initial.columns[index - 1]
   const saved = await props.columns.submit(
@@ -152,6 +172,7 @@ defineExpose({ focus })
 <template>
   <div v-if="confirming" @keydown.esc.stop.prevent="!busy && cancelArchive()">
     <p class="wrap-anywhere">Убрать «{{ field?.name }}» в архив? Данные сохранятся.</p>
+    <p v-if="initial.titleId === field?.id" class="mt-2">Записи будут называться по другому столбцу.</p>
     <div class="mt-4 flex flex-wrap justify-end gap-2">
       <button
         ref="cancelArchive" type="button" class="min-h-11 rounded-md px-3 outline-primary hover:bg-elevated"
@@ -255,9 +276,14 @@ defineExpose({ focus })
         />
       </div>
     </template>
+    <p v-if="archiveCheck?.reason" role="status" class="text-sm text-muted wrap-anywhere">{{ archiveCheck.reason }}</p>
+    <div v-if="checkFailed" role="alert" class="text-sm text-muted">
+      Не удалось проверить, можно ли убрать столбец.
+      <UButton label="Повторить" type="button" variant="link" class="min-h-11" @click="checkArchive" />
+    </div>
     <div class="flex min-h-11 flex-wrap items-center justify-end gap-2">
       <button
-        v-if="field && editable && field.id !== columns.collection.value.titleFieldId" ref="archive" type="button" :disabled="busy"
+        v-if="archiveCheck && !archiveCheck.reason" ref="archive" type="button" :disabled="busy"
         class="me-auto min-h-11 rounded-md text-error outline-primary hover:underline" @click="askArchive"
       >Убрать в архив</button>
       <UButton type="submit" :label="field ? 'Сохранить' : 'Создать'" class="min-h-11" :loading="busy" :disabled="!canSubmit" />

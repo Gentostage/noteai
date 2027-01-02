@@ -1,9 +1,14 @@
 import type { EventSpec } from '../../shared/events'
-import type { FieldMeta } from '../../shared/model'
+import type { FieldMeta, RecordRow } from '../../shared/model'
 import type { TableColumn } from '../../shared/table-columns'
 
 type Column = { field: FieldMeta, width: number }
 export const tableDesktopMedia = '(min-width: 768px)'
+
+export function editableTableCell(row: RecordRow, field: FieldMeta, collectionId: string, titleId?: string) {
+  return field.id !== titleId && !field.computed && !field.archived && field.collectionId === collectionId
+    && !(field.type === 'text' && /[\r\n]/.test(String(row[field.id] ?? '')))
+}
 
 export function isDateField(field: FieldMeta) {
   return field.type === 'date' || field.type === 'datetime'

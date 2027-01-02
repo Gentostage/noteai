@@ -2,7 +2,7 @@ import type { Command } from '#shared/commands'
 import { formatCell } from '#shared/format'
 import type { Catalog, CellValue, FieldMeta, RecordRow } from '#shared/model'
 import { calculationFields } from '#shared/record-labels'
-import { parseValue, recordChanged, recordChanges, recordEdit, type RecordEdit } from './recordForm'
+import { parseValue, recordChanged, recordChanges, recordCopyEdit, recordEdit, type RecordEdit } from './recordForm'
 import { formatRecordReference } from './recordLabels'
 import { hasRecordValue } from './recordPreview'
 
@@ -48,16 +48,19 @@ function reference(catalog: Catalog, field: FieldMeta, value: CellValue | undefi
   return { id: value.id, label: formatRecordReference(value, catalog.fields.find(item => item.id === titleId), timeZone) }
 }
 
-export function partLine(table: PartTable, row: RecordRow, catalog: Catalog, timeZone: string, currency: string): PartLine {
+export function partLine(table: PartTable, row: RecordRow, catalog: Catalog, timeZone: string, currency: string, copyTime?: Date): PartLine {
   const { group, orderId, fields } = table
   const selected = group && reference(catalog, group, row[group.id], timeZone)
   const order = orderId && row[orderId]
-  const edit = recordEdit(fields, row, timeZone, currency)
+  const collection = catalog.collections.find(item => item.id === table.link.collectionId)
+  const edit = copyTime ? recordCopyEdit(fields, row, timeZone, currency, copyTime, collection?.event?.dateFieldId)
+    : recordEdit(fields, row, timeZone, currency)
   for (const field of fields) {
     if (field.type === 'link') edit.draft[field.id]!.label = reference(catalog, field, row[field.id], timeZone)?.label
   }
   return {
-    key: row.id, row, table, edit, groupId: selected?.id ?? '', groupName: selected?.label ?? 'Без группы',
+    key: copyTime ? newUuid() : row.id, row: copyTime ? undefined : row,
+    table, edit, groupId: selected?.id ?? '', groupName: selected?.label ?? 'Без группы',
     order: typeof order === 'number' ? order : null,
   }
 }
@@ -73,7 +76,8 @@ export function partValues(line: PartLine, catalog: Catalog, timeZone: string) {
       else if (field.type === 'link') value = input.label
       else {
         try {
-          value = parseValue(field, input, timeZone)
+          const copiedTime = line.edit.copiedTimes[field.id]
+          value = copiedTime?.input === input.value ? copiedTime.value : parseValue(field, input, timeZone)
         }
         catch {
           value = input.value

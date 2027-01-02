@@ -499,6 +499,8 @@ export type CatalogObject = typeof sections.$inferSelect | CollectionSnapshot
   | (Field & { formulaChange?: FormulaChange }) | OptionSnapshot | Relation
 type Allocation = { sourceId: string, allocated: FieldValue, remaining: FieldValue }
 export type RecordSnapshot = {
+  fileIds?: string[]
+  recordBatch?: true
   allocation?: Allocation
   estimateRefresh?: true
   id: string

@@ -8,7 +8,7 @@ import { isDateField, tableDesktopMedia } from '~/utils/collectionColumns'
 import { tableFilterField } from '~/utils/tableFilters'
 
 type Sort = Query['orderBy'][number]
-type Action = 'columns' | 'rename' | 'archive'
+type Action = 'columns' | 'select' | 'rename' | 'archive'
 const props = defineProps<{
   collection: CollectionMeta
   schemaVersion: number
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   sort: [key: string, direction: Sort['direction']]
   group: [fieldId: string | undefined]
   columns: [anchor?: HTMLElement]
+  select: []
 }>()
 const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const save = useTablePlan(props.refresh)
@@ -47,6 +48,7 @@ function afterMenuClose(event: Event) {
   if (!action) return
   event.preventDefault()
   if (action === 'columns') emit('columns', trigger.value ?? undefined)
+  else if (action === 'select') emit('select')
   else {
     name.value = props.collection.name
     error.value = ''
@@ -89,6 +91,7 @@ const items = computed<DropdownMenuItem[][]>(() => [
       ]),
     ] }] : []),
     { label: 'Столбцы', onSelect: () => choose('columns') },
+    { label: 'Выбрать записи', onSelect: () => choose('select') },
   ], [
     { label: 'Переименовать таблицу', onSelect: () => choose('rename') },
     { label: 'Убрать таблицу в архив', onSelect: () => choose('archive') },

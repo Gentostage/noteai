@@ -23,6 +23,21 @@ type Tables = Awaited<ReturnType<typeof partTables>>['parts']
 type Member = { fieldId: string, collectionId: string, id: string, version: number }
 type State = { version: number | null, revision: string, total: number, members: Member[] }
 
+export async function selectedRecordParts(tx: Tx, collectionId: string, ids: string[]) {
+  const { parts, catalog } = await partTables(tx, collectionId)
+  const living = (await tx.execute<{ id: string, version: number }>(sql`
+    SELECT id, version FROM ${table(collectionId)} WHERE NOT deleted AND id = ANY(${sql.param(ids)}::uuid[]) ORDER BY id
+  `)).rows
+  const owners = living.map(row => row.id)
+  const sources = parts.map(({ meta, link }) => sql`
+    SELECT ${link.id}::uuid AS "fieldId", ${meta.id}::uuid AS "collectionId", id, version, ${column(link.id)} AS "recordId"
+    FROM ${table(meta.id)} WHERE NOT deleted AND ${column(link.id)} = ANY(${sql.param(owners)}::uuid[])`)
+  const members = owners.length && sources.length ? (await tx.execute<Member & { recordId: string }>(sql`
+    ${sql.join(sources, sql` UNION ALL `)} ORDER BY "collectionId", "fieldId", "recordId", id
+  `)).rows : []
+  return { living, members, catalog }
+}
+
 // Состав проверяем целиком, даже когда окно видело только начало. Сами значения
 // читаем движком запросов по ID страницы, при удалении нужны только ID и версии.
 async function partState(tx: Tx, parts: Tables, { collectionId, recordId }: z.infer<typeof target>, page: number | 'all' | 'none') {

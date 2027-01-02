@@ -26,7 +26,8 @@ const endpoints = [
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
-  'POST /widgets', 'POST /widgets/preview', 'POST /goals/detail', 'POST /query', 'POST /record-parts', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
+  'POST /widgets', 'POST /widgets/preview', 'POST /goals/detail', 'POST /query', 'POST /record-parts',
+  'POST /fields/archive-check', 'POST /records/selection', 'POST /records/batch', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
   'POST /planner/entries', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
 ]
 
@@ -53,11 +54,12 @@ const clientId = randomUUID
 const apiFile = (name: string) => ({ 'X-NoteAI-Client-Id': clientId(), 'X-NoteAI-File-Name': encodeURIComponent(name) })
 
 async function examples(b: Client, pool: Pool) {
+  const file = await ok(b, 'POST /files', png(), apiFile('проба.png'))
   const plan = await ok(b, 'POST /plan', { clientId: clientId(), commands: [
     { op: 'createSection', name: scope, ref: 's' },
     { op: 'createCollection', name: 'Пункты', sectionId: '$s', ref: 'c' },
     { op: 'addField', name: 'Метка', collectionId: '$c', type: 'text', ref: 'f' },
-    { op: 'createRecord', collectionId: '$c', values: { $f: scope }, ref: 'r' },
+    { op: 'createRecord', collectionId: '$c', values: { $f: scope }, ref: 'r', fileIds: [file.id] },
     { op: 'createGoal', name: 'Ориентир', period: 'all', direction: 'atLeast', target: '2', ref: 'goal',
       query: { collectionId: '$c', aggregate: 'count' } },
   ] })
@@ -66,7 +68,6 @@ async function examples(b: Client, pool: Pool) {
   const spec = { sectionId: s, query, title: 'Отображение', type: 'table' }
   const { refs: { chart } } = await ok(b, 'POST /charts', { clientId: clientId(), ...spec })
   const memory = await ok(b, 'POST /notes', { clientId: clientId(), note: { sectionId: null, title: scope, text: scope, enabled: true } })
-  const file = await ok(b, 'POST /files', png(), apiFile('проба.png'))
   const { entries: [entry, due], refs: { board, card } } = await changeEntries([
     { op: 'create', title: scope, area: 'notes', ref: 'note', body: '![[' + file.name + ']]' },
     { op: 'create', title: scope, startAt: '2021-08-01T10:00Z' },
@@ -159,7 +160,14 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         }).then(response => response.json())
         expect((await mcp(local.token, 'readEntry', { id: entry.id })).result.isError).toBe(true)
         expect((await mcp(local.token, 'runQuery', query)).result.isError).toBe(true)
-        expect((await mcp(remote.token, 'runQuery', query)).result.content[0].text.includes(scope)).toBe(true)
+        const names = (await mcp(remote.token, 'runQuery', query)).result.content[0].text
+        expect(names).toContain(scope)
+        expect(names).toContain(file.name)
+        expect(names).not.toContain(file.id)
+        expect((await mcp(remote.token, 'runQuery', { ...query, includeFiles: true })).result.isError).toBe(true)
+        expect((await mcp(remote.token, 'applyPlan', { clientId: clientId(), commands: [
+          { op: 'updateRecord', collectionId: c, recordId: r, expectedVersion: 1, values: {}, fileIds: [] },
+        ] })).result.isError).toBe(true)
         const remoteCalls = await ok(b, 'GET /agents/calls')
         expect((await a('GET /agents/call?id=' + remoteCalls.items[0].id)).status).toBe(404)
         expect((await mcp(remote.token, 'reportGap', { wanted: scope, workaround: 'По одному' })).result.isError).toBeFalsy()
@@ -195,6 +203,12 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           expect(JSON.stringify(payload)).not.toContain(scope)
         }
         await reject('GET /files/' + file.id)
+        await reject('POST /plan', { clientId: clientId(), commands: [
+          { op: 'createSection', name: 'Пробный', ref: 'section' },
+          { op: 'createCollection', name: 'Листы', sectionId: '$section', ref: 'table' },
+          { op: 'createRecord', collectionId: '$table', values: {}, fileIds: [file.id] },
+        ] })
+        expect(await ok(b, 'POST /query', { ...query, includeFiles: true })).toMatchObject({ files: { [r]: [file] } })
         await reject('GET /export/' + download.id)
         expect(await ok(a, 'POST /files/resolve', { names: [file.name] })).toEqual([])
         expect((await b('GET /files/' + file.id)).status).toBe(200)
@@ -217,6 +231,12 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           { op: 'updateRecord', collectionId: c, recordId: r, expectedVersion: 1, values: { [f]: 'Подмена' } },
         ] })
         await reject('POST /query', query)
+        await reject('POST /query', { ...query, includeFiles: true })
+        await reject('POST /fields/archive-check', { fieldId: f })
+        await reject('POST /records/selection', { collectionId: c, recordIds: [r] })
+        await reject('POST /records/batch', { clientId: clientId(), batch: {
+          op: 'update', collectionId: c, records: [{ id: r, expectedVersion: 1 }], fieldId: f, value: 'Подмена',
+        } })
         await reject('POST /record-parts', { collectionId: c, recordId: r })
         expect(await ok(b, 'POST /record-parts', { collectionId: c, recordId: r })).toMatchObject({ rows: [], total: 0 })
         await reject('POST /goals/detail', { goalId: goal })

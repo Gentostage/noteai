@@ -1,3 +1,4 @@
+import type { FileInfo } from '#shared/files'
 import type { Catalog, CollectionMeta, FieldMeta, QueryResult, RecordRow, TableGroup } from '#shared/model'
 import type { Query, TableCondition, TableFilter } from '#shared/query'
 import { conditionField } from '~/utils/tableFilters'
@@ -37,6 +38,7 @@ export function useCollectionRows(props: {
   const editing = ref(false)
   const searchText = computed(() => search.value.trim())
   const rows = shallowRef<RecordRow[]>([])
+  const files = shallowRef(new Map<string, FileInfo[]>())
   const totals = shallowRef<QueryResult['totals']>()
   const plannedIds = shallowRef(new Set<string>())
   const hasLoaded = ref(false)
@@ -114,6 +116,7 @@ export function useCollectionRows(props: {
     clearTimeout(filterTimer)
     filterTimer = undefined
     rows.value = []
+    files.value = new Map()
     groups.value = []
     totals.value = undefined
     plannedIds.value = new Set()
@@ -160,6 +163,7 @@ export function useCollectionRows(props: {
     try {
       const fetched: RecordRow[] = []
       const fetchedPlans = new Set<string>()
+      const fetchedFiles = new Map(append ? files.value : [])
       let fetchedTotals: QueryResult['totals']
       let fetchedGroups: QueryResult['groups']
       let deadline = append ? refreshAt : Infinity
@@ -169,7 +173,7 @@ export function useCollectionRows(props: {
           method: 'POST', signal: controller.signal,
           body: {
             ...source, ...(filter && { tableFilter: filter }), ...(parts.length && { includeParts: true }),
-            collectionId, select, orderBy, offset: offset + fetched.length, limit,
+            collectionId, select, orderBy, offset: offset + fetched.length, limit, includeFiles: true,
           },
         })
         if (controller.signal.aborted) return
@@ -184,6 +188,11 @@ export function useCollectionRows(props: {
               ? value.map(label => label === 'Без группы' ? label : formatRecordReference({ label }, title, props.timeZone)).join(', ')
               : String(value)
           }
+        }
+        for (const row of response.rows) {
+          const attached = response.files?.[row.id]
+          if (attached) fetchedFiles.set(row.id, attached)
+          else fetchedFiles.delete(row.id)
         }
         fetched.push(...response.rows)
         fetchedTotals = response.totals
@@ -209,6 +218,7 @@ export function useCollectionRows(props: {
       visibleCollapsed.value = new Set(filter?.collapsed)
       totals.value = fetchedTotals
       plannedIds.value = visiblePlans
+      files.value = fetchedFiles
       nextOffset = offset + page.length
       hasMore.value = fetched.length > wanted
       hasLoaded.value = true
@@ -251,12 +261,34 @@ export function useCollectionRows(props: {
   async function loadRecord(id: string, signal: AbortSignal) {
     const result = await api<QueryResult>('/query', {
       method: 'POST', signal,
-      body: { collectionId: props.collection.id, recordIds: [id], select: selection.value, limit: 1 },
+      body: { collectionId: props.collection.id, recordIds: [id], select: selection.value, limit: 1, includeFiles: true },
     })
     if (signal.aborted) return
     const record = result.rows.find(row => row.id === id)
     if (!record || !isRecord(record)) throw new Error('Запись удалена или недоступна.')
+    const attached = new Map(files.value)
+    if (result.files?.[id]) attached.set(id, result.files[id])
+    else attached.delete(id)
+    files.value = attached
     return record
+  }
+
+  // Выбранные записи могут остаться за границей страницы или в свёрнутой группе.
+  // Сверяем их с тем же отбором, но без сворачивания, одним запросом.
+  async function matchingIds(ids: string[], signal: AbortSignal) {
+    const source = props.widgetSource?.query
+    const allowed = source?.recordIds && new Set(source.recordIds)
+    const recordIds = allowed ? ids.filter(id => allowed.has(id)) : ids
+    if (!recordIds.length) return new Set<string>()
+    const filter = tableFilter.value
+    const result = await api<QueryResult>('/query', {
+      method: 'POST', signal,
+      body: {
+        ...source, collectionId: props.collection.id, recordIds, limit: 1000,
+        tableFilter: filter && { ...filter, groupBy: undefined, collapsed: undefined },
+      },
+    })
+    return new Set(result.rows.filter(isRecord).map(row => row.id))
   }
 
   onScopeDispose(() => {
@@ -297,7 +329,7 @@ export function useCollectionRows(props: {
   }, { immediate: true })
 
   return {
-    rows, totals, plannedIds, hasLoaded, hasMore, loading, loadError, loadRows, loadRecord, refresh,
+    rows, files, matchingIds, totals, plannedIds, hasLoaded, hasMore, loading, loadError, loadRows, loadRecord, refresh,
     search, conditions, groupBy, groups, visibleCollapsed, toggleGroup, beginEdit, endEdit, filterActive, filterError, storedFields, partFields, eventDateFieldId, defaultDateFieldId, sort, changeSort,
   }
 }

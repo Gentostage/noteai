@@ -4,7 +4,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import type { PgTable } from 'drizzle-orm/pg-core'
 import { expect, it } from 'vitest'
 import * as app from '../server/db/schema'
-import { readNotebookPage } from '../server/engine'
+import { applyPlan, readNotebookPage } from '../server/engine'
 import { rows, type Kind } from '../server/restore/format'
 import { currentGeneration } from '../server/restore/backups'
 import { temporaryDatabase, withTemporaryDatabase } from './temp-db'
@@ -63,6 +63,24 @@ it('для каждой таблицы и каждого столбца живо
       select table_name as name, array_agg(column_name::text) as names
       from information_schema.columns where table_schema = 'app' group by table_name`)
     expect(Object.fromEntries(columns.map(row => [row.name, row.names.sort()]))).toEqual(expected)
+
+    await applyPlan([
+      { op: 'createSection', name: 'Пробный', ref: 'section' },
+      { op: 'createCollection', sectionId: '$section', name: 'Детали', ref: 'parts' },
+      { op: 'createRelation', sourceCollectionId: '$parts', targetCollectionId: '$parts', name: 'Соседняя деталь' },
+    ], { pool, clientId: randomUUID(), source: 'Тест восстановления' })
+    const { rows: dataColumns } = await pool.query<{ name: string, names: string[] }>(`
+      select left(table_name, 2) as name, array_agg(column_name::text order by column_name) as names
+      from information_schema.columns where table_schema = 'data' group by table_name`)
+    // Удалённые строки не входят в архив. Остальные служебные поля, в том числе
+    // необязательный fileIds с формата 5, лежат отдельно от значений столбцов.
+    const storedColumns = (kind: 'records' | 'edges', extra: string[]) => Object.keys(rows[kind].shape)
+      .filter(key => !extra.includes(key)).map(key => key.replace(/[A-Z]/g, letter => '_' + letter.toLowerCase()))
+      .concat('deleted').sort()
+    expect(Object.fromEntries(dataColumns.map(row => [row.name, row.names]))).toEqual({
+      t_: storedColumns('records', ['collectionId', 'values']),
+      r_: storedColumns('edges', ['relationId']),
+    })
   }))
 
 it('обновление с 0024 сохраняет версии столбцов и оставляет новые настройки выключенными', async () => {

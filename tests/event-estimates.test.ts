@@ -1,12 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
-import type { Pool } from 'pg'
-import { expect, it } from 'vitest'
+import { Client, type Pool } from 'pg'
+import { expect, it, vi } from 'vitest'
 import { dayAt, decimal, evalTimeZone } from '../scripts/eval/dialogues'
 import { eventEvalNow, eventFixtureRefs, eventScenarios } from '../scripts/eval/events'
 import { db } from '../server/db'
 import { changeGroups } from '../server/db/schema'
-import { applyPlan, runQuery, undoGroup } from '../server/engine'
-import { table } from '../server/engine/names'
+import { applyPlan, changeRecords, readRecordSelection, runQuery, undoGroup } from '../server/engine'
+import { column, table } from '../server/engine/names'
 import type { Command } from '../shared/commands'
 import type { FieldValue } from '../shared/fields'
 import { withTemporaryDatabase } from './temp-db'
@@ -199,5 +200,70 @@ it('откатывает весь план, если для оценки отс�
     expect(await read('loans', loanFields)).toEqual(loansBefore)
     const groups = await db(pool).select({ id: changeGroups.id }).from(changeGroups).where(eq(changeGroups.clientId, clientId))
     expect(groups).toEqual([])
+  })
+})
+
+it('пакетно сохраняет и отменяет независимые оценки для 500 объектов', async () => {
+  await withTemporaryDatabase(async (pool) => {
+    const now = new Date('2031-02-13T10:00:00Z')
+    const context = () => ({ pool, now, timeZone: 'UTC', clientId: randomUUID(), source: 'Независимые оценки' })
+    const { refs } = await applyPlan([
+      { op: 'createSection', name: 'Пробный раздел оценки', ref: 'section' },
+      { op: 'createCollection', sectionId: '$section', name: 'Объекты', ref: 'owners' },
+      { op: 'createCollection', sectionId: '$section', name: 'События', ref: 'events' },
+      { op: 'addField', collectionId: '$owners', type: 'decimal', name: 'База', ref: 'base' },
+      { op: 'addField', collectionId: '$owners', type: 'integer', name: 'Коэффициент', ref: 'rate' },
+      { op: 'addField', collectionId: '$events', type: 'date', name: 'Дата события', ref: 'date' },
+      { op: 'addField', collectionId: '$events', type: 'link', targetCollectionId: '$owners', name: 'Объект', ref: 'link' },
+      { op: 'addField', collectionId: '$events', type: 'decimal', name: 'Величина', ref: 'total' },
+      { op: 'addField', collectionId: '$events', type: 'decimal', name: 'Часть', ref: 'part' },
+      { op: 'addField', collectionId: '$events', type: 'decimal', name: 'Остаток', ref: 'rest' },
+      { op: 'addField', collectionId: '$events', type: 'boolean', name: 'Оценка', ref: 'estimated' },
+      { op: 'setEvent', collectionId: '$events', event: { dateFieldId: '$date', valueFieldId: '$total', parts: {
+        fieldIds: ['$part', '$rest'], estimate: {
+          flagFieldId: '$estimated', linkFieldId: '$link', baseFieldId: '$base', rateFieldId: '$rate', divisor: '100', scale: 2,
+        },
+      } } },
+    ], context())
+    const owners = table(refs.owners!)
+    const events = table(refs.events!)
+    const { rows } = await db(pool).execute<{ id: string, owner: string }>(sql`
+      WITH owners AS (
+        INSERT INTO ${owners} (${column(refs.base!)}, ${column(refs.rate!)})
+        SELECT 100, 10 FROM generate_series(1, 502) RETURNING id
+      ) INSERT INTO ${events} (${column(refs.link!)}, ${column(refs.date!)}, ${column(refs.total!)},
+        ${column(refs.part!)}, ${column(refs.rest!)}, ${column(refs.estimated!)})
+        SELECT id, DATE '2031-02-22', 100, 10, 90, TRUE FROM owners RETURNING id, ${column(refs.link!)} AS owner
+    `)
+
+    async function applyAndUndo(selected: typeof rows) {
+      const { records } = await readRecordSelection({ collectionId: refs.owners, recordIds: selected.map(item => item.owner) }, { pool })
+      const check = async (part: number) => {
+        const { rows } = await runQuery({ collectionId: refs.events, recordIds: selected.map(item => item.id),
+          timeline: 'all', limit: selected.length, select: [{ key: 'part', field: { fieldId: refs.part } }, { key: 'rest', field: { fieldId: refs.rest } }],
+        }, context())
+        expect(rows).toHaveLength(selected.length)
+        expect(new Set(rows.map(row => `${Number(row.part)}/${Number(row.rest)}`))).toEqual(new Set([`${part}/${100 - part}`]))
+      }
+      const driver = vi.spyOn(Client.prototype, 'query')
+      try {
+        const change = await changeRecords({ op: 'update', collectionId: refs.owners, fieldId: refs.rate, value: 20,
+          records: records.map(({ id, version }) => ({ id, expectedVersion: version })),
+        }, context())
+        const forward = driver.mock.calls.length
+        await check(20)
+        driver.mockClear()
+        await undoGroup(change.groupId, context())
+        const undo = driver.mock.calls.length
+        await check(10)
+        return { forward, undo }
+      }
+      finally { driver.mockRestore() }
+    }
+
+    const small = await applyAndUndo(rows.slice(0, 2))
+    const large = await applyAndUndo(rows.slice(2))
+    expect(large.forward).toBeLessThanOrEqual(small.forward + 2)
+    expect(large.undo).toBeLessThanOrEqual(small.undo + 2)
   })
 })

@@ -461,6 +461,7 @@
   <section class="architecture-section">
     <h2>Как хранятся таблицы</h2>
     <p>Название живёт в каталоге, физическое имя строится из ID. Переименование меняет только метаданные.</p>
+    <p>У записи таблицы до 20 вложений. В <code>file_ids</code> хранится их порядок, в <code>app.files</code> — сведения о файлах. Сам файл остаётся на диске после снятия привязки, чтобы правку можно было отменить.</p>
     <p>У встроенных разделов общая таблица <code>app.entries</code>. Карточка доски хранит срок без времени, дату отправки в архив и упорядоченные ID тегов из <code>app.tags</code>. Название и цвет тега меняются сразу на всех досках аккаунта.</p>
     <div class="storage-pair">
       <figure class="code-card">
@@ -470,7 +471,8 @@
   version integer <span class="code-key">not null default</span> 1,
   deleted boolean <span class="code-key">not null default</span> false,
   created_at timestamptz <span class="code-key">not null default</span> clock_timestamp(),
-  updated_at timestamptz <span class="code-key">not null default</span> clock_timestamp()
+  updated_at timestamptz <span class="code-key">not null default</span> clock_timestamp(),
+  file_ids uuid[] <span class="code-key">not null default</span> '{}'::uuid[]
 );
 
 <span class="code-comment">-- «Сумма», тип money. Проверки опущены.</span>

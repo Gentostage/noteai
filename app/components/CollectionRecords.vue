@@ -33,7 +33,7 @@ const tableWidth = ref(Infinity)
 const measureCell = shallowRef<(value: string) => number>()
 const desktopQuery = import.meta.client ? window.matchMedia(tableDesktopMedia) : undefined
 const desktop = ref(desktopQuery?.matches ?? false)
-const tableLayout = computed(() => desktop.value ? { width: tableWidth.value, measure: measureCell.value } : undefined)
+const tableLayout = computed(() => desktop.value ? { width: tableWidth.value - 36, measure: measureCell.value } : undefined)
 const dialog = shallowRef<RecordDialogState>()
 const openError = ref('')
 let openRequest: AbortController | undefined
@@ -53,6 +53,8 @@ const {
 const preview = useRecordPreview(props, page, tableLayout)
 const { recordTitle } = preview
 const save = useTablePlan(props.refreshCatalog)
+const selection = useRecordSelection(props, page, finishEdit)
+const { selecting, selected, toggle: selectRecords } = selection
 const allFields = computed(() => [...props.fields, ...partFields.value])
 const columns = useTableColumns(props, allFields, preview.automatic, save)
 const formatTotals = computed(() => formattedTotals(props.catalog.fields, props.widgetSource?.tableFilter?.metric))
@@ -96,15 +98,21 @@ function toggleFilter(event: Event) {
   filters.value?.focusSearch()
 }
 
-defineExpose({ finishEdit, groupBy, changeGroup, openColumns, sort, changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
+defineExpose({ finishEdit, selecting, selectRecords, groupBy, changeGroup, openColumns, sort, changeSort, openAdd, filterId, filterOpen, filterActive, toggleFilter })
 
 function dialogState(opener: HTMLElement | null, row?: RecordRow): RecordDialogState {
   return {
-    row, catalog: props.catalog, collectionId: props.collection.id,
+    row, files: row && page.files.value.get(row.id), catalog: props.catalog, collectionId: props.collection.id,
     fields: columns.ordered.value.filter(field => field.collectionId === props.collection.id && !field.computed),
     calculations: columns.ordered.value.filter(field => field.computed),
     title: row ? recordTitle(row) : 'Запись', opener,
   }
+}
+
+function copyRecord(row: RecordRow) {
+  const opener = recordsRoot.value?.querySelector<HTMLElement>(`[data-record-id="${row.id}"] [data-testid="record-actions"], [data-testid="record"][data-record-id="${row.id}"]`)
+  selection.clear()
+  dialog.value = { ...dialogState(opener ?? null), copy: row, title: 'Копия записи' }
 }
 
 function openDialog(event?: Event, row?: RecordRow) {
@@ -115,7 +123,7 @@ function openDialog(event?: Event, row?: RecordRow) {
 
 watch([() => props.revision, () => props.catalog.schemaVersion], async (_, __, onCleanup) => {
   const opened = dialog.value
-  if (!opened) return
+  if (!opened || opened.copy) return
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   try {
@@ -225,6 +233,7 @@ watch(dialog, (open) => {
       v-else-if="rows.length || groups.length" ref="list"
       :collection="collection" :page="page" :preview="preview" :desktop="desktop" :columns="columns" :format-totals="formatTotals"
       :catalog="catalog" :currency="currency" :time-zone="timeZone" :refresh-catalog="refreshCatalog"
+      :selecting="selecting" :selected="selected" @select="selectRecords"
       @open="openDialog" @changed="changed" @filter="filters?.openCondition($event)"
     />
 
@@ -251,6 +260,13 @@ watch(dialog, (open) => {
       </div>
     </div>
 
+    <Teleport v-if="selecting" to="#record-selection">
+      <RecordBatchActions
+        :selection="selection" :collection="collection" :catalog="catalog" :fields="columns.ordered.value"
+        :title-id="columns.titleId.value" :time-zone="timeZone" :currency="currency" :load-record="loadRecord"
+        :refresh-catalog="refreshCatalog" :blocked="!!loadError" @done="changed" @copy="copyRecord"
+      />
+    </Teleport>
     <TableColumns :columns="columns" :desktop="desktop" />
     <CollectionRecordDialog
       ref="recordDialog" v-model="dialog" :collection-id="collection.id" :add-button="addButton" :time-zone="timeZone" :currency="currency"

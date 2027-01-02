@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm'
 import type { CellValue, QueryResult, QueryTotals, TableGroup } from '../../../shared/model'
 import type { Tx } from '../../db'
+import { files } from '../../db/schema'
 import { EngineError } from '../errors'
 import { incompatibleUnits } from './aggregates'
 import { calculateColumns } from './arithmetic'
@@ -13,6 +15,7 @@ export type ResultRow = {
   present: boolean | null
   record_id?: string
   record_version?: number
+  record_files?: string[]
   totals?: QueryTotals
   groups?: TableGroup[]
 } & Record<string, CellValue>
@@ -50,6 +53,22 @@ function resultRows(page: ResultRow[], values: CellValue[][], { visible, grouped
   })
 }
 
+// Порядок задаёт запись. Без вложений не требуется ни запрос, ни поле в контексте чата.
+async function pageFiles(tx: Tx, page: ResultRow[], mode: PreparedRows['fileMode']) {
+  if (!mode) return
+  const attached = page.filter(row => row.record_files?.length)
+  if (!attached.length) return
+  const ids = [...new Set(attached.flatMap(row => row.record_files!))]
+  const metadata = await tx.select({
+    id: files.id, name: files.name, type: files.type, size: files.size, width: files.width, height: files.height,
+  }).from(files).where(sql`${files.id} = ANY(${sql.param(ids)}::uuid[])`)
+  const byId = new Map(metadata.map(file => [file.id, file]))
+  const records = attached.map(row => [row.record_id!, row.record_files!.map(id => byId.get(id)!)] as const)
+  return mode === 'full'
+    ? { files: Object.fromEntries(records) }
+    : { fileNames: Object.fromEntries(records.map(([id, list]) => [id, list.map(file => file.name)])) }
+}
+
 export async function finishQuery(tx: Tx, calendar: QueryCalendar, prepared: PreparedRows, rows: ResultRow[]): Promise<QueryResult> {
   const { grouped, projections, visible } = prepared
   if (rows.some(row => row.incompatible)) incompatibleUnits()
@@ -70,6 +89,7 @@ export async function finishQuery(tx: Tx, calendar: QueryCalendar, prepared: Pre
     limitAggregateHistory(values, visible, calendar.series.days, page.at(-1))
   }
   return {
+    ...await pageFiles(tx, page, prepared.fileMode),
     ...(!grouped && prepared.timing ? { plannedIds: page.filter(row => row.record_planned).map(row => row.record_id!) } : {}),
     ...(rows[0]?.totals ? { totals: rows[0].totals } : {}),
     ...(rows[0]?.groups ? { groups: rows[0].groups } : {}),

@@ -68,6 +68,7 @@ const example = computed(() => isHome.value ? undefined : isPlanner.value ? 'Д�
   : isNotebook.value ? 'Запиши заметку «Идеи»' : isBoards.value ? undefined : 'Добавь запись за сегодня')
 const hasPanel = computed(() => wide.value && !layout.hidden)
 const tableScreen = computed(() => !isHome.value && !isPlanner.value && !isNotebook.value && !isBoards.value)
+const selectingRecords = computed((): boolean => !help.value && !memory.value && !!sectionView.value?.records?.selecting)
 const notesPage = computed(() => isNotebook.value && !help.value && !memory.value && !plannerPage.value)
 const versions = computed(() => plannerPage.value?.versions)
 const chatGroup = computed(() => memory.value ? 'other' : isNotebook.value ? 'notes'
@@ -707,6 +708,7 @@ const sidebarEvents = {
           @select="pages.showVersions" @back="pages.back" @restored="treeChanged(); pages.closeVersions()"
         />
       </div>
+      <div v-show="selectingRecords" id="record-selection" class="shrink-0" />
     </div>
 
     <BoardCardDialog
@@ -716,7 +718,7 @@ const sidebarEvents = {
       @close="pages.back" @open="openEntry" @entries-changed="treeChanged" @deleted="boardsChanged" @moved="boardWorkspace.moved"
     />
     <ChatPane
-      v-if="!accountPageOpen" v-show="!wide || chatOpen || !chatIcon" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
+      v-if="!accountPageOpen" v-show="chatOpen || (wide ? !chatIcon : !selectingRecords)" ref="chat" v-model:draft="draft" class="chat-workspace z-10 flex"
       :class="{ 'chat-icon': chatIcon, 'chat-leaving': chatLeaving }" :inert="!wide && chatIcon && !chatOpen"
       :mobile="!wide" :animate-slide="!wide && !reducedMotion.matches"
       :state="area.selected" :connected="connected" :collapsed="!chatOpen" :can-collapse="!wide && tableScreen && !memory && !help"

@@ -42,14 +42,20 @@ export async function restoreTables(tx: Tx, signal: AbortSignal) {
   const columns = Map.groupBy((await tx.select().from(fields)).filter(f => !f.computed), f => f.collectionId)
   for (const { id } of tables) if (!columns.has(id)) columns.set(id, [])
   await validateCells(tx, columns, signal)
+  const missingFiles = await tx.execute(sql`select from restore_rows s
+    cross join lateral jsonb_array_elements_text(s.item->'fileIds') as f(id)
+    where s.kind = 'records' and not exists (select from app.files where id = f.id::uuid) limit 1`)
+  if (missingFiles.rows.length) invalid('В записи указано вложение, которого нет в архиве.')
   for (const { id } of tables) await createTable(tx, id)
   for (const [id, list] of columns) {
     signal.throwIfAborted()
     for (const field of list) await addColumn(tx, field)
     const plain = list.filter(f => f.type !== 'link').flatMap(storedColumns)
-    const names = [sql`id, version, created_at, updated_at`, ...plain.map(f => f.column)]
+    const names = [sql`id, version, created_at, updated_at, file_ids`, ...plain.map(f => f.column)]
+    const fileIds = sql`array(select f.id::uuid from jsonb_array_elements_text(item->'fileIds') with ordinality as f(id, position)
+      order by f.position)`
     const values = [sql`(item->>'id')::uuid, (item->>'version')::int,
-      (item->>'createdAt')::timestamptz, (item->>'updatedAt')::timestamptz`, ...plain.map(f => f.value)]
+      (item->>'createdAt')::timestamptz, (item->>'updatedAt')::timestamptz`, fileIds, ...plain.map(f => f.value)]
     await tx.execute(sql`insert into ${table(id)} (${separate(names)})
       select ${separate(values)} from restore_rows s where kind = 'records' and item->>'collectionId' = ${id}`)
     for (const field of list.filter(f => f.type === 'choice')) {

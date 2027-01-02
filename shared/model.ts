@@ -1,4 +1,5 @@
 import type { Aggregate, FieldType, FieldValue, Money } from './fields'
+import type { FileInfo } from './files'
 import type { ComputedField, InsideField } from './commands'
 import type { Query, TableCondition } from './query'
 import type { TableColumn } from './table-columns'
@@ -67,6 +68,8 @@ export type QueryResult = TimeBoundary & {
   totals?: QueryTotals
   groups?: TableGroup[]
   parts?: PartPreview[]
+  files?: Record<string, FileInfo[]>
+  fileNames?: Record<string, string[]>
 }
 export type Session = {
   expiresAt: string | null

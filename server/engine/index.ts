@@ -2,8 +2,9 @@ import { eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
-import { messageSchema, planSchema, type Message } from '../../shared/commands'
+import { manualPlanSchema, messageSchema, planSchema, type Message } from '../../shared/commands'
 import type { DataChange } from '../../shared/live'
+import { recordBatchSchema } from '../../shared/record-batch'
 import type { ExpectedParts } from '../../shared/record-parts'
 import { noteWriteSchema } from '../../shared/notes'
 import { manualEntryCommandsSchema, type EntryResult } from '../../shared/planner'
@@ -36,6 +37,7 @@ export { listCharts } from './charts'
 export { describeCatalog } from './catalog'
 export { EngineError } from './errors'
 export { runQuery } from './query'
+export { readRecordSelection } from './record-batch'
 export { readRecordParts } from './record-parts'
 export { listWidgets, listWidgetTemplates, previewWidget, readOverview } from './widget-views'
 
@@ -104,8 +106,8 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
     const executed = await executeOperation(tx, operation, {
       timeZone, now, scope, access, messageId, retryGroupIds: context.retryGroupIds,
     })
-    const rememberEmpty = !scope && !messageId && 'commands' in operation
-      && operation.commands.some(({ op }) => ['setColumns', 'setOptionColor', 'saveTableFilter', 'archiveTableFilter'].includes(op))
+    const rememberEmpty = 'recordBatch' in operation || (!scope && !messageId && 'commands' in operation
+      && operation.commands.some(({ op }) => ['setColumns', 'setOptionColor', 'saveTableFilter', 'archiveTableFilter'].includes(op)))
     const receipt = await recordOperation(tx, executed, { ...request, currentVersion, rememberEmpty })
     const changes = executed.batches.flatMap(b => b.changes)
     if (changes.length) notice = describeChange(changes, {
@@ -123,7 +125,13 @@ export async function applyPlan(commands: unknown, context: ChangeContext & {
 }, verify?: VerifyPlan) {
   const { buildOverview, expectedParts } = context
   if (expectedParts && context.scope) scopeViolation()
-  return apply(context, { commands: parse(planSchema, commands), buildOverview, expectedParts, verify })
+  const schema = context.scope || context.messageId ? planSchema : manualPlanSchema
+  return apply(context, { commands: parse(schema, commands), buildOverview, expectedParts, verify })
+}
+
+export async function changeRecords(input: unknown, context: ChangeContext) {
+  if (context.scope || context.messageId) scopeViolation()
+  return apply(context, { recordBatch: parse(recordBatchSchema, input) })
 }
 
 export async function changeWidgets(commands: unknown, context: ChangeContext) {

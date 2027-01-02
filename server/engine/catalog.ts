@@ -21,6 +21,7 @@ import { visibleTableFilters } from './table-filters'
 
 const entities = { section: sections, collection: collections, field: fields, option: options, relation: relations }
 export type CatalogKind = keyof typeof entities
+type Collection = typeof collections.$inferSelect
 export type CatalogLookup = {
   collection: (id: string) => typeof collections.$inferSelect
   fields: (collectionId: string) => Map<string, Field>
@@ -100,12 +101,16 @@ export function dependency(reason: string, id: string): never {
   throw new EngineError('DEPENDENCY', reason, { id })
 }
 
-export async function checkInsideDependency(tx: Tx, field: Field) {
-  const [link] = await tx.select({ id: fields.id, name: fields.name }).from(fields)
+export async function checkInsideDependency(tx: Tx, field: Field, access?: ChatAccess) {
+  const [link] = await tx.select().from(fields)
     .where(and(eq(fields.collectionId, field.collectionId), eq(fields.archived, false),
       or(sql`${fields.inside}->>'groupFieldId' = ${field.id}`, sql`${fields.inside}->>'orderFieldId' = ${field.id}`)))
     .limit(1)
-  if (link) dependency(`«${field.name}» используется для строк внутри записи. Сначала снимите его назначение в столбце «${link.name}».`, link.id)
+  if (link) {
+    await access?.inside(link, link.inside)
+    const role = link.inside?.groupFieldId === field.id ? 'группировку' : 'порядок'
+    dependency(`Столбец «${field.name}» задаёт ${role} строк внутри записи. Попросите в чате раздела выбрать для этого другой столбец у ссылки «${link.name}».`, link.id)
+  }
 }
 
 export async function inUse(tx: Tx, target: SQL, condition: SQL = sql`true`) {
@@ -132,24 +137,62 @@ async function checkCollectionArchive(tx: Tx, id: string, undoCreation: boolean,
   }
 }
 
-async function checkFieldArchive(tx: Tx, field: Field, undoCreation: boolean) {
-  await checkEventField(tx, field.id)
-  const collection = await getCollection(tx, field.collectionId)
-  if (collection.titleFieldId === field.id) {
-    dependency(`«${field.name}» служит названием записи. Сначала смените поле-название.`, field.id)
+async function checkFieldArchive(tx: Tx, field: Field, collection: Collection, mode: 'archive' | 'undo' | 'undoCreation', access?: ChatAccess) {
+  const detachLabelOf = mode === 'archive' ? collection.id : undefined
+  await checkQueryDependencies(tx, 'field', field.id, undefined, access)
+  if (field.inside) await access?.inside(field, field.inside)
+  if (collection.event?.labelFieldId === field.id && field.targetCollectionId) {
+    await access?.collection(field.targetCollectionId, 'labelFieldId')
+  }
+  await checkEventField(tx, field.id, false, { detachLabelOf, access })
+  if (mode !== 'archive' && collection.titleFieldId === field.id) {
+    dependency(`«${field.name}» служит названием записи. Попросите в чате раздела назначить другой столбец для названий.`, field.id)
   }
   if (collection.excludeFromTotalsFieldId === field.id) {
-    dependency(`«${field.name}» исключает записи из итогов. Сначала снимите это назначение.`, field.id)
+    dependency(`«${field.name}» исключает записи из итогов. Попросите в чате раздела снять это назначение.`, field.id)
   }
+  await checkInsideDependency(tx, field, access)
+  const undoCreation = mode === 'undoCreation'
   if (!field.computed && (undoCreation || field.type === 'link')
     && await inUse(tx, table(field.collectionId), sql`${column(field.id)} is not null`)) {
-    dependency(`Поле «${field.name}» используется в записях.`, field.id)
+    const required = field.required ? ' Сначала снимите галочку «Обязательный» и сохраните столбец.' : ''
+    dependency(field.type === 'link'
+      ? `В столбце «${field.name}» есть ссылки на записи.${required} Очистите их в этом столбце, затем уберите его в архив.`
+      : `В столбце «${field.name}» есть значения.${required} Очистите их перед отменой создания столбца.`, field.id)
   }
   if (undoCreation && field.type === 'choice') {
     const [option] = await tx.select().from(options).where(and(eq(options.fieldId, field.id), eq(options.archived, false)))
     if (option) dependency('После создания поля добавлен вариант выбора.', option.id)
   }
-  await checkInsideDependency(tx, field)
+}
+
+async function prepareFieldArchive(tx: Tx, field: Field, access?: ChatAccess) {
+  const collection = await getCollection(tx, field.collectionId)
+  await checkFieldArchive(tx, field, collection, 'archive', access)
+  const patch: CatalogPatch = {}
+  if (collection.titleFieldId === field.id) patch.titleFieldId = null
+  if (collection.event?.labelFieldId === field.id) {
+    const event = { ...collection.event }
+    delete event.labelFieldId
+    await validateEventSpec(tx, collection.id, event, access)
+    patch.event = event
+  }
+  return { collection, patch }
+}
+
+export async function readFieldArchive(fieldId: string, { pool }: { pool: Pool }): Promise<{ reason?: string }> {
+  const id = parse(z.uuid().toLowerCase(), fieldId)
+  return withTransaction(pool, async (tx) => {
+    const field = await getField(tx, id)
+    try {
+      await prepareFieldArchive(tx, field)
+      return {}
+    }
+    catch (error) {
+      if (error instanceof EngineError && error.code === 'DEPENDENCY') return { reason: error.message }
+      throw error
+    }
+  }, 'read')
 }
 
 async function checkFieldRestore(tx: Tx, field: Field) {
@@ -167,7 +210,7 @@ async function checkFieldRestore(tx: Tx, field: Field) {
 
 async function checkArchive(tx: Tx, kind: CatalogKind, object: CatalogObject, undoCreation: boolean, access?: ChatAccess) {
   const id = object.id
-  if (kind !== 'collection') await checkQueryDependencies(tx, kind, id, undefined, access)
+  if (kind !== 'collection' && kind !== 'field') await checkQueryDependencies(tx, kind, id, undefined, access)
   switch (kind) {
     case 'section': {
       const children = await tx.select().from(collections).where(and(eq(collections.sectionId, id), eq(collections.archived, false)))
@@ -179,10 +222,11 @@ async function checkArchive(tx: Tx, kind: CatalogKind, object: CatalogObject, un
     case 'collection':
       await checkCollectionArchive(tx, id, undoCreation, undefined, access)
       break
-    case 'field':
-      await checkFieldArchive(tx, object as Field, undoCreation)
-      if ('inside' in object && object.inside) await access?.inside(object, object.inside)
+    case 'field': {
+      const field = object as Field
+      await checkFieldArchive(tx, field, await getCollection(tx, field.collectionId), undoCreation ? 'undoCreation' : 'undo', access)
       break
+    }
     case 'relation':
       if (await inUse(tx, relationTable(id))) dependency('Сначала разорвите связи между записями.', id)
       break
@@ -212,6 +256,24 @@ type CatalogPatch = {
   color?: BoardColor
   name?: string, archived?: boolean, titleFieldId?: string | null, excludeFromTotalsFieldId?: string | null
   event?: EventSpec | null, computed?: ComputedField, hiddenOnHome?: boolean, position?: number
+}
+
+async function updateCatalog(tx: Tx, kind: CatalogKind, before: CatalogObject, patch: CatalogPatch): Promise<Change> {
+  const entity = entities[kind]
+  const update = { ...patch, version: before.version + 1 }
+  await tx.update(entity).set(update).where(eq(entity.id, before.id))
+  return { kind, parentId: null, before, after: { ...before, ...update } }
+}
+
+export async function archiveField(tx: Tx, id: string, expectedVersion?: number, access?: ChatAccess): Promise<Change[]> {
+  const field = await getField(tx, id)
+  checkVersion(field, expectedVersion)
+  const { collection, patch } = await prepareFieldArchive(tx, field, access)
+  const changes = []
+  // При отмене сначала возвращается столбец, затем его назначения в таблице.
+  if (patch.titleFieldId === null || patch.event) changes.push(await updateCatalog(tx, 'collection', collection, patch))
+  changes.push(await updateCatalog(tx, 'field', field, { archived: true, ...(field.inside && { inside: null }) }))
+  return changes
 }
 
 export function validateCollectionField(collectionId: string, field: Field, role: 'title' | 'exclusion') {
@@ -261,13 +323,11 @@ export async function changeCatalog(
     }
     if (patch.archived && field.inside) patch = { ...patch, inside: null }
   }
-  const entity = entities[kind]
-  const update = { ...patch, version: before.version + 1 }
-  await tx.update(entity).set(update).where(eq(entity.id, id))
+  const change = await updateCatalog(tx, kind, before, patch)
   // При возврате таблицы её столбцы доступны для проверки только после снятия архивного признака.
   if (restoringCollection) await checkCollectionFields(tx, id, patch)
   if (before.archived && patch.event) await validateEventSpec(tx, id, patch.event, access)
-  return { kind, parentId: null, before, after: { ...before, ...update } }
+  return change
 }
 
 export async function moveSection(tx: Tx, sectionId: string, beforeId: string | null, expectedVersion?: number): Promise<Change[]> {

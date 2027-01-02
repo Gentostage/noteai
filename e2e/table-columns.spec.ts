@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Locator, Page } from '@playwright/test'
-import { applyPlan } from '../server/engine'
+import { applyPlan, describeCatalog } from '../server/engine'
+import { headers } from './entries'
 import { expect, openApp, openSection, test, type App } from './server'
 
 async function openTable(page: Page, app: App) {
@@ -20,6 +21,7 @@ async function openTable(page: Page, app: App) {
       op: 'setColumns', collectionId: '$table', expectedVersion: 1,
       columns: [{ fieldId: '$title' }, { fieldId: '$kind' }, { fieldId: '$weight', width: 140 }, { fieldId: '$note' }],
     },
+    { op: 'setEvent', collectionId: '$table', event: { valueFieldId: '$weight', labelFieldId: '$note' } },
   ], { pool: app.pool, clientId: randomUUID(), source: 'Тест столбцов' })
   await openApp(page, app)
   await openSection(page, 'Походы')
@@ -68,7 +70,7 @@ test('скрытые и переставленные столбцы, настр�
 
   await act(row)
   await expect(record.getByLabel('Комментарий', { exact: true })).toHaveValue('В боковом кармане')
-  await expect(record.locator('[data-slot=label]')).toHaveText(['Название', 'Вес', 'Назначение', 'Комментарий'])
+  await expect(record.locator('form [data-slot=label]')).toHaveText(['Название', 'Вес', 'Назначение', 'Комментарий'])
   await act(button(record, 'Закрыть'))
 
   await openColumns()
@@ -170,4 +172,55 @@ test('перенос и ширина столбца мышью @desktop', async 
   await expect(edit.getByLabel('Название', { exact: true })).toHaveValue('Вес')
   await button(edit, 'Закрыть').click()
   await expect(button(weight, 'Действия со столбцом «Вес»')).toBeFocused()
+})
+
+test('Архив столбца снимает название и подпись, дату защищает до подтверждения', async ({ app, page, isMobile }) => {
+  const { refs } = await applyPlan([
+    { op: 'createSection', name: 'Пробные оттиски', ref: 's' },
+    { op: 'createCollection', sectionId: '$s', name: 'Партии', ref: 'c' },
+    { op: 'addField', collectionId: '$c', name: 'Код', type: 'text', ref: 'code' },
+    { op: 'addField', collectionId: '$c', name: 'Подпись', type: 'text', ref: 'label' },
+    { op: 'addField', collectionId: '$c', name: 'День', type: 'date', ref: 'date' },
+    { op: 'setTitleField', collectionId: '$c', fieldId: '$label' },
+    { op: 'setEvent', collectionId: '$c', event: { dateFieldId: '$date', labelFieldId: '$label' } },
+    { op: 'createRecord', collectionId: '$c', values: { $code: 'БО-13', $label: 'Проба на льне', $date: '2026-03-28' } },
+  ], { pool: app.pool, clientId: randomUUID(), source: 'Тест столбцов' })
+  const table = async () => (await describeCatalog({ pool: app.pool })).collections.find(c => c.id === refs.c)
+  await openApp(page, app)
+  await openSection(page, 'Пробные оттиски')
+  await page.getByRole('tab', { name: 'Партии', exact: true }).click()
+  const { act, list, edit, button, openColumns } = controls(page, isMobile)
+  const archive = button(edit, 'Убрать в архив')
+  await openColumns()
+  await act(button(list, 'День'))
+  await expect(edit.getByRole('status')).toContainText('чате раздела')
+  await expect(edit.getByRole('status')).toContainText(/дат/iu)
+  await expect(archive).toHaveCount(0)
+  await act(button(edit, 'К столбцам'))
+  await act(button(list, 'Подпись'))
+  await act(archive)
+  await expect(edit.getByText('Записи будут называться по другому столбцу.')).toBeVisible()
+  await act(archive)
+  await expect(list).toBeVisible()
+  await expect(button(list, 'Подпись')).toHaveCount(0)
+  expect(await table()).toMatchObject({ titleFieldId: null, event: { dateFieldId: refs.date } })
+  expect((await table())?.event?.labelFieldId).toBeUndefined()
+  await act(button(list, 'Закрыть'))
+  await act(page.getByRole('button', { name: 'Вернуть', exact: true }))
+  await expect(page.getByTestId('records')).toContainText('Проба на льне')
+  expect(await table()).toMatchObject({
+    titleFieldId: refs.label, event: { dateFieldId: refs.date, labelFieldId: refs.label },
+  })
+
+  await openColumns()
+  await act(button(list, 'Подпись'))
+  await act(archive)
+  await expect(edit.getByText('Записи будут называться по другому столбцу.')).toBeVisible()
+  await expect(await page.request.post(app.origin + '/api/plan', { headers, data: {
+    clientId: randomUUID(), commands: [{ op: 'setTitleField', collectionId: refs.c, fieldId: refs.code }],
+  } })).toBeOK()
+  app.allowApiFailure('/api/plan', 409)
+  await act(archive)
+  await expect(edit.getByRole('alert')).toContainText('Таблицу уже изменили')
+  expect(await table()).toMatchObject({ titleFieldId: refs.code, event: { labelFieldId: refs.label } })
 })

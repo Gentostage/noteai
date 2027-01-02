@@ -131,6 +131,10 @@ export async function planGoalFeedback(tx: Tx, commands: Plan, timeZone: string,
   const sourceIds = commands.flatMap(c => 'collectionId' in c && c.collectionId && !c.collectionId.startsWith('$')
     && ['createRecord', 'updateRecord', 'deleteRecord', 'asTransfer', 'fulfill', 'allocate'].includes(c.op) ? [c.collectionId] : [])
   const settings = commands.some(c => c.op === 'createGoal' || c.op === 'setGoalTarget')
+  return goalFeedback(tx, sourceIds, timeZone, now, scope, settings)
+}
+
+export async function goalFeedback(tx: Tx, sourceIds: string[], timeZone: string, now: Date, scope?: ToolScope, settings = false) {
   if (!sourceIds.length && !settings) return
   const sections = !sourceIds.length ? [] : scope?.sectionId ? [scope.sectionId] :
     (await tx.selectDistinct({ id: collections.sectionId }).from(collections)

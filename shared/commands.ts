@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { aggregateSchema, decimalSchema, fieldTypeSchema, moneySchema, valueSchema } from './fields'
+import { recordFileIdsSchema } from './record-files'
 import { formulaSchema, type FormulaNode } from './formula'
 import { queryFilter, sinceLastSchema, tableConditionsSchema } from './query'
 import { eventSchema, timelineSchema } from './events'
@@ -44,7 +45,7 @@ export const insideSchema = (id: z.ZodType<string>) => z.strictObject({
 })
 export type InsideField = z.infer<ReturnType<typeof insideSchema>>
 
-export const commandSchema = z.discriminatedUnion('op', [
+const otherCommands = [
   z.strictObject({ op: z.literal('createGoal'), ...create, query: goalQuery(id), period: goalPeriodSchema, direction: goalDirection, target: goalTarget }),
   z.strictObject({ op: z.literal('setGoalTarget'), goalId: id, target: goalTarget, expectedVersion }),
   z.strictObject({ op: z.literal('removeGoal'), goalId: id, expectedVersion }),
@@ -128,13 +129,23 @@ export const commandSchema = z.discriminatedUnion('op', [
     fromFieldId: id, dateFieldId: id.optional(), valueFieldId: id.optional(), totalFieldId: id.optional(),
     targetId: id.optional(), newTargetName: name.optional(),
   }),
-  z.strictObject({ op: z.literal('createRecord'), collectionId: id, ref: ref.optional(), values, excludeFromTotals: z.boolean().optional() }),
-  z.strictObject({ op: z.literal('updateRecord'), collectionId: id, recordId: id, values, expectedVersion, excludeFromTotals: z.boolean().optional() }),
-  z.strictObject({ op: z.literal('deleteRecord'), collectionId: id, recordId: id, expectedVersion }),
-])
+] as const
+const createRecord = z.strictObject({ op: z.literal('createRecord'), collectionId: id, ref: ref.optional(), values, excludeFromTotals: z.boolean().optional() })
+const updateRecord = z.strictObject({ op: z.literal('updateRecord'), collectionId: id, recordId: id, values, expectedVersion, excludeFromTotals: z.boolean().optional() })
+const deleteRecord = z.strictObject({ op: z.literal('deleteRecord'), collectionId: id, recordId: id, expectedVersion })
+export const commandSchema = z.discriminatedUnion('op', [...otherCommands, createRecord, updateRecord, deleteRecord])
 export const planSchema = z.array(commandSchema).min(1)
-export type Command = z.infer<typeof commandSchema>
-export type Plan = z.infer<typeof planSchema>
+
+// Вложения записи меняет только ручная форма. Чат, планы по фото и MCP используют planSchema.
+const fileIds = recordFileIdsSchema.optional()
+export const manualPlanSchema = z.array(z.discriminatedUnion('op', [
+  ...otherCommands,
+  createRecord.extend({ fileIds }),
+  updateRecord.extend({ fileIds }).refine(c => !c.fileIds || c.expectedVersion, 'Для изменения вложений укажите версию записи.'),
+  deleteRecord,
+])).min(1)
+export type Plan = z.infer<typeof manualPlanSchema>
+export type Command = Plan[number]
 
 export const messageSchema = z.strictObject({
   clientId: z.string().trim().min(1).max(200),

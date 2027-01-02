@@ -110,7 +110,7 @@ defineExpose({ records, scrollToTab, focusTab })
             :key="collection.id" :collection="collection" :schema-version="catalog.schemaVersion" :fields="fields"
             :sort="records?.sort" :group-by="records?.groupBy" :disabled="!records" :refresh="refreshAfterTableAction"
             @sort="(key, direction) => records?.changeSort(key, direction)" @group="records?.changeGroup($event)"
-            @columns="records?.openColumns($event)"
+            @columns="records?.openColumns($event)" @select="records?.selectRecords()"
           />
           <UButton
             ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"

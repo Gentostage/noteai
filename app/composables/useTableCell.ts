@@ -2,6 +2,7 @@ import type { Plan } from '#shared/commands'
 import type { Catalog, CollectionMeta, FieldMeta, RecordRow } from '#shared/model'
 import { beforeLeavingRecord } from './usePlannerPages'
 import { RequestError } from './useNoteApi'
+import { editableTableCell } from '~/utils/collectionColumns'
 import { recordChanged, recordChanges, recordEdit, type RecordEdit } from '~/utils/recordForm'
 
 type Position = { row: RecordRow, field: FieldMeta }
@@ -38,8 +39,7 @@ export function useTableCell(props: {
   let retry: { key: string, clientId: string } | undefined
 
   function editable(row: RecordRow, field: FieldMeta) {
-    return field.id !== title.value?.id && !field.computed && field.collectionId === props.collection.id
-      && !(field.type === 'text' && /[\r\n]/.test(String(row[field.id] ?? '')))
+    return editableTableCell(row, field, props.collection.id, title.value?.id)
   }
 
   function neighbor({ row, field }: Position, step: Step) {

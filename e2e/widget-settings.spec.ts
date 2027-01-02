@@ -318,6 +318,68 @@ test('Ошибка просмотра и потеря ответа сохран�
   await expect(cards(page).getByRole('heading')).toHaveText([second, first, third, list])
 })
 
+test('Сохранение отменяет таймер и начатый просмотр, после отказа просмотр догоняет правки', async ({ app, page, isMobile }) => {
+  await seed(app)
+  await overview(page, app)
+  const settings = await openWidgetSettings(page, card(page, first), isMobile)
+  const input = settings.getByRole('textbox', { name: 'Название' })
+  const preview = settings.getByTestId('widget-preview')
+  const { previews } = watchRequests(page)
+  const release = Promise.withResolvers<undefined>()
+  app.allowApiFailure('/api/widgets', 503)
+  await page.route('**/api/widgets', async (route) => {
+    await release.promise
+    await route.fulfill({ status: 503, json: {} })
+  }, { times: 1 })
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 2000))
+  try {
+    await input.fill('Первая правка')
+    const saving = page.waitForRequest('**/api/widgets')
+    await button(settings, 'Сохранить').click()
+    await saving
+    await page.clock.runFor(250)
+    await expect(preview).toHaveAttribute('aria-busy', 'false')
+    expect(previews).toHaveLength(0)
+  }
+  finally {
+    release.resolve(undefined)
+    await page.clock.resume()
+  }
+  await expect(preview).toContainText('Первая правка')
+  await expect(input).toHaveValue('Первая правка')
+  const held = Promise.withResolvers<undefined>()
+  const started = Promise.withResolvers<undefined>()
+  await page.route('**/api/widgets/preview', async (route) => {
+    const response = await route.fetch()
+    started.resolve(undefined)
+    await held.promise
+    if (!route.request().failure()) await route.fulfill({ response })
+  }, { times: 1 })
+  const committed = Promise.withResolvers<undefined>()
+  await page.route('**/api/widgets', async (route) => {
+    const response = await route.fetch()
+    await committed.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
+  try {
+    const pending = page.waitForRequest('**/api/widgets/preview')
+    await input.fill('Вторая правка')
+    const request = await pending
+    await started.promise
+    await button(settings, 'Сохранить').click()
+    await expect.poll(() => request.failure()?.errorText).toContain('ERR_ABORTED')
+    await expect(settings).toBeVisible()
+  }
+  finally {
+    held.resolve(undefined)
+    committed.resolve(undefined)
+  }
+  await expect(settings).toBeHidden()
+  await expect(card(page, 'Вторая правка')).toBeVisible()
+  expect(previews).toHaveLength(2)
+})
+
 test('Правка из другого окна не вытесняет набранное название и не перезаписывается', async ({ app, page, isMobile }) => {
   await seed(app)
   const other = await app.otherPage()

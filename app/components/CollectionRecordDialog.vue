@@ -1,16 +1,20 @@
 <script lang="ts">
 import type { Command } from '#shared/commands'
+import type { FileInfo } from '#shared/files'
 import type { Catalog, FieldMeta, RecordRow } from '#shared/model'
+import type RecordFiles from './RecordFiles.vue'
 import type RecordParts from './RecordParts.vue'
 import { beforeLeavingRecord } from '~/composables/usePlannerPages'
 import { workspaceViewport } from '~/composables/useWorkspaceViewport'
-import { recordChanged, recordChanges, recordEdit, type RecordEdit } from '~/utils/recordForm'
+import { recordChanged, recordChanges, recordCopyEdit, recordEdit, type RecordEdit } from '~/utils/recordForm'
 import type { PartLine } from '~/utils/recordParts'
 import { recordErrorText } from '~/composables/useCollectionRows'
 import { RequestError } from '~/composables/useNoteApi'
 
 export type RecordDialogState = {
   row?: RecordRow
+  copy?: RecordRow
+  files?: FileInfo[]
   catalog: Catalog
   fields: FieldMeta[]
   calculations: FieldMeta[]
@@ -34,26 +38,36 @@ const api = useNoteApi()
 const { wide, size } = inject(workspaceViewport)!
 const guard = inject(beforeLeavingRecord)!
 const dialog = defineModel<RecordDialogState>()
-const confirming = ref<'delete' | 'discard'>()
+const confirming = ref<'delete' | 'discard' | 'copy'>()
 const submitting = ref(false)
 const submitError = ref('')
 const edit = ref<RecordEdit>()
+const copyTime = shallowRef<Date>()
+const copy = computed(() => dialog.value?.copy && copyTime.value ? { row: dialog.value.copy, now: copyTime.value } : undefined)
 const recordForm = useTemplateRef('recordForm')
 const parts = useTemplateRef<InstanceType<typeof RecordParts>>('parts')
+const recordFiles = useTemplateRef<InstanceType<typeof RecordFiles>>('recordFiles')
 const menuTrigger = useTemplateRef('menuTrigger')
 const decision = useTemplateRef('decision')
+const copyTitle = useTemplateRef('copyTitle')
 const fieldsDirty = computed(() => !!edit.value && recordChanged(edit.value))
-const dirty = computed(() => fieldsDirty.value || !!parts.value?.dirty)
-const showSave = computed(() => !!dialog.value && (!dialog.value.row || fieldsDirty.value))
+const recordDirty = computed(() => fieldsDirty.value || !!recordFiles.value?.dirty || !!dialog.value?.copy)
+const dirty = computed(() => recordDirty.value || !!parts.value?.dirty)
+const showSave = computed(() => !!dialog.value && (!dialog.value.row || recordDirty.value))
 const busy = computed(() => submitting.value || !!parts.value?.adding)
 const hasParts = computed(() => dialog.value?.catalog.fields.some(f => f.inside && f.targetCollectionId === props.collectionId))
-const formKey = computed(() => [dialog.value?.catalog.schemaVersion, dialog.value?.row?.id, dialog.value?.row?.version].join('-'))
+const saveBlocked = computed(() => busy.value || recordFiles.value?.pending || (dialog.value?.copy && hasParts.value && !parts.value?.ready))
+const collection = computed(() => dialog.value?.catalog.collections.find(item => item.id === props.collectionId))
+const formKey = computed(() => {
+  const opened = dialog.value
+  return [opened?.catalog.schemaVersion, opened?.row?.id, opened?.row?.version, opened?.copy?.id, opened?.copy?.version].join('-')
+})
 const rowCount = computed(() => {
   const total = parts.value?.total ?? 0
   const form = new Intl.PluralRules('ru').select(total)
   return total + (form === 'one' ? ' строка' : form === 'few' ? ' строки' : ' строк')
 })
-let retry: { fingerprint: string, clientId: string } | undefined
+const retries = new Map<string, string>()
 const lifetime = new AbortController()
 let previousFocus: HTMLElement | null = null
 let opener: HTMLElement | null = null
@@ -63,8 +77,12 @@ watch(formKey, () => {
   const opened = dialog.value
   if (!opened) return
   opener = opened.opener
-  edit.value = recordEdit(opened.fields, opened.row, props.timeZone, props.currency)
-  retry = undefined
+  const now = opened.copy ? new Date() : undefined
+  copyTime.value = now
+  edit.value = opened.copy && now
+    ? recordCopyEdit(opened.fields, opened.copy, props.timeZone, props.currency, now, collection.value?.event?.dateFieldId)
+    : recordEdit(opened.fields, opened.row, props.timeZone, props.currency)
+  retries.clear()
   confirming.value = undefined
   submitError.value = ''
 }, { immediate: true, flush: 'sync' })
@@ -80,7 +98,7 @@ watch([size, showSave], () => {
   if (size.value && field?.closest('.record-dialog')) field.scrollIntoView({ block: 'nearest' })
 }, { flush: 'post' })
 
-async function ask(action: 'delete' | 'discard') {
+async function ask(action: 'delete' | 'discard' | 'copy') {
   previousFocus = action === 'discard' && document.activeElement instanceof HTMLElement ? document.activeElement : null
   confirming.value = action
   submitError.value = ''
@@ -136,7 +154,7 @@ function conflict() {
 
 function refresh(latest: RecordDialogState) {
   const opened = dialog.value
-  if (!opened || busy.value) return
+  if (!opened || opened.copy || busy.value) return
   const changed = latest.row?.version !== opened.row?.version || latest.catalog.schemaVersion !== opened.catalog.schemaVersion
   if (dirty.value || confirming.value) {
     if (changed) return conflict()
@@ -148,7 +166,21 @@ function refresh(latest: RecordDialogState) {
 }
 
 function refreshError(message: string) {
-  submitError.value = message
+  if (dialog.value && !dialog.value.copy) submitError.value = message
+}
+
+function requestCopy() {
+  if (!dialog.value?.row || busy.value || confirming.value) return
+  if (dirty.value) return ask('copy')
+  return openCopy()
+}
+
+async function openCopy() {
+  const opened = dialog.value
+  if (!opened?.row || busy.value) return
+  dialog.value = { ...opened, copy: opened.row, row: undefined, files: undefined }
+  await nextTick()
+  copyTitle.value?.focus({ preventScroll: true })
 }
 
 type Step = { command: Command, line?: PartLine }
@@ -161,12 +193,14 @@ async function mutate(steps: Step[], action: 'record' | 'line' | 'delete' = 'rec
   const commands = steps.map(({ command }) => opened.row && steps.length === 1 && command.op === 'createRecord'
     ? { ...command, ref: 'line' }
     : command)
-  const fingerprint = JSON.stringify(commands)
-  if (retry?.fingerprint !== fingerprint) retry = { fingerprint, clientId: newClientId() }
+  const expectedParts = parts.value?.expected
+  const fingerprint = JSON.stringify({ commands, expectedParts })
+  const clientId = retries.get(fingerprint) ?? newClientId()
+  retries.set(fingerprint, clientId)
   try {
     const result = await api<{ refs: Record<string, string> }>('/plan', {
       method: 'POST',
-      body: { clientId: retry.clientId, commands, expectedSchemaVersion: opened.catalog.schemaVersion, expectedParts: parts.value?.expected },
+      body: { clientId, commands, expectedSchemaVersion: opened.catalog.schemaVersion, expectedParts },
     })
     if (lifetime.signal.aborted) return false
     if (action === 'line' && opened.row) {
@@ -186,7 +220,7 @@ async function mutate(steps: Step[], action: 'record' | 'line' | 'delete' = 'rec
       if (deleting) opener = null
       dialog.value = undefined
     }
-    retry = undefined
+    retries.delete(fingerprint)
     emit('changed')
     return true
   }
@@ -221,7 +255,7 @@ function saveLine(step: Step) {
 
 async function save() {
   const opened = dialog.value
-  if (!opened || !edit.value || busy.value || confirming.value === 'delete') return
+  if (!opened || !edit.value || saveBlocked.value || (confirming.value && confirming.value !== 'discard')) return
   if (confirming.value === 'discard') {
     confirming.value = undefined
     await nextTick()
@@ -232,10 +266,18 @@ async function save() {
   if (error) return void recordForm.value?.showFieldError(error.name, error.message)
   const lines = parts.value?.changes(row?.id ?? '$parent')
   if (parts.value && !lines) return
+  const fileIds = recordFiles.value?.fileIds
   const steps: Step[] = []
-  if (!row) steps.push({ command: { op: 'createRecord', collectionId, values, ...(lines?.length && { ref: 'parent' }) } })
-  else if (Object.keys(values).length) {
-    steps.push({ command: { op: 'updateRecord', collectionId, recordId: row.id, values, expectedVersion: row.version } })
+  if (!row) {
+    const flag = collection.value?.excludeFromTotalsFieldId
+    const excluded = flag && !opened.fields.some(field => field.id === flag) ? opened.copy?.[flag] : undefined
+    steps.push({ command: {
+      op: 'createRecord', collectionId, values, fileIds, ...(lines?.length && { ref: 'parent' }),
+      ...(typeof excluded === 'boolean' && { excludeFromTotals: excluded }),
+    } })
+  }
+  else if (Object.keys(values).length || fileIds !== undefined) {
+    steps.push({ command: { op: 'updateRecord', collectionId, recordId: row.id, values, fileIds, expectedVersion: row.version } })
   }
   void mutate([...steps, ...lines ?? []])
 }
@@ -285,6 +327,7 @@ defineExpose({ refresh, refreshError })
         <span class="sr-only">Изменить запись</span>
         <span aria-hidden="true">{{ dialog.title }}</span>
       </template>
+      <span v-else-if="dialog?.copy" ref="copyTitle" tabindex="-1">Копия записи</span>
       <template v-else>Добавить запись</template>
     </template>
     <template v-if="confirming === 'delete'" #description>
@@ -293,8 +336,11 @@ defineExpose({ refresh, refreshError })
     </template>
     <template v-if="dialog?.row && confirming !== 'delete'" #actions>
       <UDropdownMenu
-        :items="[{ label: 'Удалить запись', color: 'error', disabled: hasParts && !parts?.ready, onSelect: () => ask('delete') }]"
-        :content="{ align: 'end', onCloseAutoFocus: event => { if (confirming) event.preventDefault() } }"
+        :items="[
+          { label: 'Сделать копию', onSelect: requestCopy },
+          { label: 'Удалить запись', color: 'error', disabled: hasParts && !parts?.ready, onSelect: () => ask('delete') },
+        ]"
+        :content="{ align: 'end', onCloseAutoFocus: event => { if (confirming || dialog?.copy) event.preventDefault() } }"
         :ui="{ item: 'min-h-11' }"
       >
         <UButton
@@ -308,17 +354,18 @@ defineExpose({ refresh, refreshError })
       <div v-if="dialog && edit" v-show="confirming !== 'delete'" :key="formKey" :inert="!!confirming" class="text-[15px] leading-6">
         <RecordParts
           v-if="hasParts" ref="parts" :collection-id="dialog.collectionId" :catalog="dialog.catalog"
-          :row="dialog.row" :time-zone="timeZone" :currency="currency" :disabled="submitting"
+          :row="dialog.row" :copy="copy" :time-zone="timeZone" :currency="currency" :disabled="submitting"
           :locked="dirty || !!confirming || submitting" :save-line="saveLine" @conflict="conflict"
         />
         <RecordForm
-          ref="recordForm" :edit="edit" :catalog="dialog.catalog" :fields="dialog.fields" :row="dialog.row"
+          ref="recordForm" :edit="edit" :catalog="dialog.catalog" :fields="dialog.fields" :row="dialog.row ?? dialog.copy"
           :time-zone="timeZone" :currency="currency" :disabled="submitting" @submit="save"
         />
         <RecordCalculations
           v-if="dialog.row && dialog.calculations.length"
           :catalog="dialog.catalog" :fields="dialog.calculations" :row="dialog.row" :time-zone="timeZone"
         />
+        <RecordFiles ref="recordFiles" :files="dialog.files" :mobile="!wide" :disabled="submitting" />
       </div>
     </template>
     <template v-if="confirming || showSave" #footer>
@@ -326,13 +373,18 @@ defineExpose({ refresh, refreshError })
         <UButton ref="decision" label="Отмена" variant="ghost" color="neutral" :disabled="busy" class="min-h-11" @click="cancelConfirmation" />
         <UButton label="Удалить" color="error" :loading="submitting" class="min-h-11" @click="deleteRecord" />
       </template>
+      <div v-else-if="confirming === 'copy'" class="flex w-full flex-wrap items-center justify-end gap-1.5 text-[15px]">
+        <span role="alert" class="basis-full">Изменения не сохранены</span>
+        <UButton ref="decision" label="Отмена" color="neutral" variant="ghost" class="min-h-11" @click="cancelConfirmation" />
+        <UButton label="Не сохранять и сделать копию" color="error" variant="ghost" class="min-h-11" @click="openCopy" />
+      </div>
       <div v-else-if="confirming === 'discard'" class="flex w-full flex-wrap items-center justify-end gap-1.5 text-[15px]">
-        <span role="alert" class="basis-full">{{ fieldsDirty || !dialog?.row ? 'Изменения не сохранены' : 'Строка не сохранена' }}</span>
+        <span role="alert" class="basis-full">{{ recordDirty || !dialog?.row ? 'Изменения не сохранены' : 'Строка не сохранена' }}</span>
         <UButton label="Не сохранять" color="error" variant="ghost" class="min-h-11 px-3 text-[15px]" @click="dialog = undefined" />
-        <UButton ref="decision" label="Сохранить" class="min-h-11 px-4.5 text-[15px]" @click="save" />
+        <UButton ref="decision" label="Сохранить" :disabled="saveBlocked" class="min-h-11 px-4.5 text-[15px]" @click="save" />
       </div>
       <UButton
-        v-else label="Сохранить" color="primary" :loading="submitting" :disabled="parts?.adding" :block="!wide"
+        v-else label="Сохранить" color="primary" :loading="submitting" :disabled="saveBlocked" :block="!wide"
         class="min-h-11 px-4.5 text-[15px]" @click="save"
       />
     </template>

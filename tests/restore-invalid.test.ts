@@ -99,6 +99,13 @@ it('не меняет базу и убирает файлы при неверн�
       ['Ссылка на папку', doc => doc.entryLinks[0].targetId = doc.entries[0].id],
       ['Чужой столбец', doc => doc.records[0].values[randomUUID()] = 'текст'],
       ['Неверный тип', doc => doc.records[0].values[r.n!] = '7'],
+      ['Повтор вложения в записи', doc => doc.records[0].fileIds = [file.id, file.id.toUpperCase()]],
+      ['Слишком много вложений', doc => doc.records[0].fileIds = Array.from({ length: 21 }, () => randomUUID())],
+      ['Потерянная ссылка на вложение', doc => doc.records[0].fileIds = [randomUUID()]],
+      ['Вложения записей в формате 4', (doc) => {
+        doc.formatVersion = 4
+        doc.records[0].fileIds = [file.id]
+      }],
       ['Подмена UUID', doc => doc.fields[0].id = 'x" --'],
       ['Цикл формулы', doc => doc.fields.find((f: { id: string }) => f.id === r.calc).computed.fieldId = r.calc],
       ['Неверная формула', doc => doc.fields.find((f: { id: string }) => f.id === r.calc).computed.op = 'unknown'],
@@ -110,6 +117,10 @@ it('не меняет базу и убирает файлы при неверн�
       mutate(bad)
       await rejected(label, await pack(bad, parts))
     }
+    const localOnly = { ...data, files: [], records: [{ ...data.records[0], fileIds: [file.id] }, ...data.records.slice(1)] }
+    const remaining = new Map(parts)
+    remaining.delete(data.files[0].path)
+    await rejected('Вложение есть только в прежней базе', await pack(localOnly, remaining))
     await undoGroup(guard.groupId, context(pool))
     expect((await capture(pool)).data.sections).toContainEqual(expect.objectContaining({ name: 'Проект' }))
   }), 30000)

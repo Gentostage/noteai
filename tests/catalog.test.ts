@@ -55,11 +55,10 @@ it('сравнивает все активные имена без учёта р
   ], context())
 })
 
-it('защищает поле-название, разрешает смену и отмену, отклоняет поле чужой коллекции', async () => {
+it('позволяет сменить и вернуть столбец названия, отклоняет столбец чужой таблицы', async () => {
   const { refs } = await fixture('Заголовок')
   const set = (fieldId: string | null) => ({ op: 'setTitleField', collectionId: refs.one, fieldId })
   await applyPlan([set(refs.first!)], context())
-  await expect(applyPlan([{ op: 'archiveField', fieldId: refs.first }], context())).rejects.toMatchObject({ code: 'DEPENDENCY' })
   await expect(applyPlan([{ ...set(refs.first!), collectionId: refs.two }], context())).rejects.toMatchObject({ code: 'VALIDATION' })
   const replacement = await applyPlan([set(refs.second!)], context())
   await undoGroup(replacement.groupId, context())

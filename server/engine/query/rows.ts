@@ -25,6 +25,7 @@ import { preparePlainTableTotals, tableMeasures, type TableMeasure } from './tab
 export type QueryOptions = {
   splitCurrencies?: boolean
   tableFilter?: TableFilter
+  fileMode?: 'names' | 'full'
   requireInput?: { fieldId: string, inputId: string }
 }
 type RowOptions = QueryOptions & { computed?: ComputedSources, labelOnly?: Set<string>, catalog?: CatalogLookup, knownMarker?: boolean }
@@ -67,7 +68,7 @@ async function prepareSource({ tx, query, calendar, options }: RowRequest) {
   const timing = await timeSelection(query, collection.event, source, calendar, grouped || !!activeTableFilter?.metric, !!computed)
   // Для детализации движения отбор идёт по сторонам, но редактируется одна исходная строка.
   const raw = query.movements && !grouped ? new QuerySource(tx, collection, metadata ?? sectionTables, false, catalog) : source
-  return { source, raw, collection, grouped, movement, timing, sectionTables, activeTableFilter, ordinary }
+  return { source, raw, collection, grouped, movement, timing, sectionTables, activeTableFilter, ordinary, fileMode: grouped ? undefined : options.fileMode }
 }
 
 type SourcePlan = Awaited<ReturnType<typeof prepareSource>>
@@ -214,6 +215,7 @@ function sourceProjection(input: SourcePlan, columns: ColumnPlan, { totals, peri
   const { dimensions, aggregates, ratios } = columns
   const recordColumns = grouped ? [] : [
     sql`${baseAlias}.version AS record_version`,
+    ...(input.fileMode ? [sql`${baseAlias}.file_ids AS record_files`] : []),
     sql`${baseAlias}.created_at AS record_created_at`,
     sql`${baseAlias}.updated_at AS record_updated_at`,
     ...(timing ? [sql`${timing.planned} AS record_planned`] : []),
@@ -328,7 +330,7 @@ export async function prepareRows(tx: Tx, query: RowQuery, calendar: QueryCalend
   const { source, grouped, timing } = input
   const { dimensions, aggregates, projections, visible, steps, zeroInputs } = columns
   return { ...ctes, source, grouped, timing, dimensions, aggregates, projections, visible, steps, zeroInputs,
-    totals: filter.totals, tableGrouped: filter.tableGrouped }
+    totals: filter.totals, tableGrouped: filter.tableGrouped, fileMode: input.fileMode }
 }
 
 export type PreparedRows = Awaited<ReturnType<typeof prepareRows>>

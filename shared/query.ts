@@ -177,6 +177,7 @@ export const tableFilterSchema = z.strictObject({
 export const tableQuerySchema = querySchema.extend({
   tableFilter: tableFilterSchema.optional(),
   includeParts: z.boolean().optional(),
+  includeFiles: z.boolean().optional(),
   excludeMarkers: z.boolean().optional(),
 })
 

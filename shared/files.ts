@@ -7,6 +7,7 @@ export type FileInfo = {
   height: number | null
 }
 
+export const maxRecordFiles = 20
 export const maxFileSize = 50 * 1024 * 1024
 export const maxFileName = 200
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'] as const

@@ -5,7 +5,7 @@ import type { ArithmeticOp } from '../../shared/fields'
 import type { Tx } from '../db'
 import { changeGroups, journal, messages, rules } from '../db/schema'
 import type { Change, RecordSnapshot } from '../db/schema'
-import { changeCatalog, checkVersion, getField } from './catalog'
+import { changeCatalog, checkVersion, getCollection, getField, listFields } from './catalog'
 import { restoreInput, setCalculation } from './convert-to-computed'
 import { EngineError } from './errors'
 import { checkEntryTree } from './entry-tree'
@@ -14,7 +14,7 @@ import { restoreEntry } from './entry-write'
 import { restoreTag } from './tags'
 import { restoreGoal } from './goals'
 import { validateComputedField } from './query'
-import { writeEdge, writeRecord } from './records'
+import { checkRestoredReferences, patchRecordSet, readRecordSnapshots, writeEdge, writeRecord } from './records'
 import { restoreRule } from './rules'
 import { isTableLayoutChange, scopeViolation, setupRuleOwners, type ChatAccess } from './scope'
 import { restoreTableFilter } from './table-filters'
@@ -29,16 +29,34 @@ function savedDefinition(value: ComputedField | { op: ArithmeticOp, leftFieldId:
 // Отмена более позднего события могла уже вернуть рассчитанные части, повысив
 // версию. Принимаем только версию такой отмены, если вернулась вся строка
 // и ни одной более поздней действующей правки не осталось.
-async function estimateVersion(tx: Tx, snapshot: RecordSnapshot, position: number) {
-  const [last] = await tx.select({ after: journal.after, undoOf: changeGroups.undoOf,
+async function estimateVersions(tx: Tx, snapshots: RecordSnapshot[], position: number) {
+  if (!snapshots.length) return new Map<string, number>()
+  const saved = new Map(snapshots.map(snapshot => [snapshot.id, snapshot]))
+  const object = sql<string>`${journal.after}->>'id'`
+  const latest = await tx.selectDistinctOn([object], { id: object, after: journal.after, undoOf: changeGroups.undoOf,
     active: sql<boolean>`bool_or(${changeGroups.undoOf} is null and not exists
-      (select 1 from app.change_groups u where u.undo_of = ${changeGroups.id})) over ()`,
+      (select 1 from app.change_groups u where u.undo_of = ${changeGroups.id})) over (partition by ${object})`,
   }).from(journal).innerJoin(changeGroups, eq(changeGroups.id, journal.groupId))
-    .where(and(eq(journal.kind, 'record'), sql`${journal.after}->>'id' = ${snapshot.id}`, gt(changeGroups.position, position)))
-    .orderBy(desc(changeGroups.position), desc(journal.position)).limit(1)
-  if (last?.undoOf && !last.active && 'values' in last.after && !last.after.deleted
-    && isDeepStrictEqual(last.after.values, snapshot.values)) return last.after.version
-  return snapshot.version
+    .where(and(eq(journal.kind, 'record'), sql`${object} = ANY(${sql.param([...saved.keys()])}::text[])`, gt(changeGroups.position, position)))
+    .orderBy(object, desc(changeGroups.position), desc(journal.position))
+  const versions = new Map<string, number>()
+  for (const { id, after, undoOf, active } of latest) {
+    const snapshot = saved.get(id)!
+    if (undoOf && !active && 'values' in after && !after.deleted && isDeepStrictEqual(after.values, snapshot.values)
+      && isDeepStrictEqual(after.fileIds ?? [], snapshot.fileIds ?? [])) versions.set(id, after.version)
+  }
+  return versions
+}
+
+function recordUndoValues(original: RecordSnapshot | null, after: RecordSnapshot) {
+  return original && !after.deleted ? Object.fromEntries(Object.entries(original.values).filter(([id, value]) =>
+    JSON.stringify(after.values[id]) !== JSON.stringify(value),
+  )) : {}
+}
+
+function recordUndoFiles(original: RecordSnapshot | null, after: RecordSnapshot) {
+  const before = original?.fileIds ?? []
+  if (original && !after.deleted && !isDeepStrictEqual(before, after.fileIds ?? [])) return before
 }
 
 async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion?: number, access?: ChatAccess, now?: Date): Promise<Change | undefined> {
@@ -50,12 +68,9 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
   if (kind === 'rule') return restoreRule(tx, change, expectedVersion, access)
   if (kind === 'record' && 'values' in after) {
     const original = before && 'values' in before ? before : null
-    const values = original && !after.deleted ? Object.fromEntries(Object.entries(original.values).filter(([id, value]) =>
-      JSON.stringify(after.values[id]) !== JSON.stringify(value),
-    )) : {}
     return writeRecord(tx, {
       collectionId: parentId!, recordId: after.id, expectedVersion, restore: after.deleted,
-      deleted: !original, values,
+      deleted: !original, values: recordUndoValues(original, after), fileIds: recordUndoFiles(original, after),
     }, undefined, access)
   }
   if (kind === 'edge' && 'sourceId' in after) {
@@ -103,6 +118,39 @@ async function reverse(tx: Tx, change: Change, timeZone: string, expectedVersion
       }
     : { archived: true }
   return changeCatalog(tx, kind, after.id, patch, { expectedVersion, creation: !before }, access)
+}
+
+type RecordUndo = Change & { parentId: string, before: RecordSnapshot, after: RecordSnapshot }
+
+function isRecordUndo<T extends Change>(change: T): change is T & RecordUndo {
+  return change.kind === 'record' && !!change.parentId && !!change.before && 'values' in change.before
+    && !change.before.deleted && 'values' in change.after
+}
+
+async function reverseRecordBatch(tx: Tx, entries: RecordUndo[], position: number) {
+  const versions = await estimateVersions(tx, entries.filter(({ after }) => after.estimateRefresh).map(({ after }) => after), position)
+  const restored = new Map<string, Change>()
+  const references = []
+  for (const [collectionId, steps] of Map.groupBy(entries, entry => entry.parentId)) {
+    await getCollection(tx, collectionId)
+    const fields = await listFields(tx, collectionId)
+    const snapshots = await readRecordSnapshots(tx, collectionId, fields, steps.map(({ after }) => after.id))
+    const current = steps.map(({ after }) => {
+      const row = snapshots.get(after.id)
+      if (!row) throw new EngineError('NOT_FOUND', 'Запись не найдена.', { id: after.id })
+      checkVersion(row, versions.get(row.id) ?? after.version)
+      if (row.deleted && !after.deleted) throw new EngineError('NOT_FOUND', 'Запись удалена.', { recordId: row.id })
+      return row
+    })
+    const changes = await patchRecordSet(tx, collectionId, fields, current, steps.map(({ before, after }) => ({
+      recordId: after.id, cells: recordUndoValues(before, after), fileList: recordUndoFiles(before, after), removed: false,
+    })))
+    for (const change of changes) restored.set(`${collectionId}/${change.after.id}`, change)
+    references.push({ fields, changes })
+  }
+  // Ссылки между записями той же группы снова доступны, когда вернулись все её таблицы.
+  for (const { fields, changes } of references) await checkRestoredReferences(tx, fields, changes)
+  return entries.map(({ parentId, after }) => restored.get(`${parentId}/${after.id}`)!)
 }
 
 export type UndoTarget = { groupId: string } | { messageId?: string }
@@ -164,12 +212,28 @@ async function groupsToUndo(tx: Tx, target: UndoTarget, access?: ChatAccess) {
 export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string, access?: ChatAccess, now?: Date) {
   const groups = await groupsToUndo(tx, target, access)
   const sectionAccess = access?.sectionId ? access : undefined
-  const batches: { changes: Change[], undoOf: string }[] = []
+  const batches: { changes: Change[], undoOf: string, recordBatch?: true }[] = []
   const versions = new Map<string, number>()
-  for (const { id, position, agentKeyId } of groups) {
+  for (const { id, position, agentKeyId, clientId } of groups) {
     const [undone] = await tx.select().from(changeGroups).where(eq(changeGroups.undoOf, id))
     if (undone) throw new EngineError('CONFLICT', 'Группа уже отменена.', { groupId: id })
     const entries = await tx.select().from(journal).where(eq(journal.groupId, id)).orderBy(desc(journal.position))
+    if (!access && clientId.startsWith('records:')
+      && entries.some(({ kind, after }) => kind === 'record' && 'recordBatch' in after && after.recordBatch)) {
+      const records = entries.filter(isRecordUndo)
+      const earliest = entries.at(-1)
+      const option = earliest?.kind === 'option' && !earliest.before ? earliest : undefined
+      if (records.length === entries.length - Number(!!option)
+        && new Set(records.map(({ parentId, after }) => `${parentId}/${after.id}`)).size === records.length) {
+        const changes = await reverseRecordBatch(tx, records, position)
+        if (option) {
+          const change = await reverse(tx, option, timeZone, option.after.version, undefined, now)
+          if (change) changes.push(change)
+        }
+        batches.push({ changes, undoOf: id, recordBatch: true })
+        continue
+      }
+    }
     const ordered = entries.toReversed()
     if (access?.sectionId === null) await access.checkSetup(ordered, true)
     const setupRules = setupRuleOwners(ordered)
@@ -193,7 +257,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
       }
       let expected = next === undefined ? entry.after.version : undefined
       if (expected !== undefined && 'estimateRefresh' in entry.after && entry.after.estimateRefresh) {
-        expected = await estimateVersion(tx, entry.after, position)
+        expected = (await estimateVersions(tx, [entry.after], position)).get(entry.after.id) ?? expected
       }
       const restored = await reverse(tx, entry, timeZone, expected, sectionAccess, now)
       if (!restored) continue
