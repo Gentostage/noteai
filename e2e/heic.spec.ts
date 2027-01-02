@@ -58,6 +58,7 @@ test('Чат преобразует HEIC без геометок и отправ
   const chat = page.getByTestId('chat-pane')
   const picker = chat.locator('input[type=file]')
   await expect(picker).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp,image/gif')
+  await expect(chat.getByRole('button', { name: 'Добавить фото', exact: true })).toBeEnabled()
   await picker.setInputFiles({ name: 'Медиатека.jpeg', mimeType: 'image/jpeg', buffer: rotated })
   await expect(chat.getByRole('img', { name: 'Медиатека.jpeg', exact: true })).toHaveJSProperty('naturalHeight', 3)
 

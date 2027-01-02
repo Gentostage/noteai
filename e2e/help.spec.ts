@@ -72,6 +72,7 @@ test('Панель, Ctrl+K и «В чат» сохраняют открытый 
   const draft = 'Черновик про освещение'
   await input.fill(draft)
   const photo = page.getByRole('button', { name: 'Открыть фото «Схема.png»' })
+  await expect(page.getByTestId('chat-pane').getByRole('button', { name: 'Добавить фото', exact: true })).toBeEnabled()
   await page.getByTestId('chat-pane').locator('input[type=file]').setInputFiles({ name: 'Схема.png', mimeType: 'image/png', buffer: png() })
   await expect(photo).toBeVisible()
   await openSection(page, 'Справка')

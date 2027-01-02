@@ -205,16 +205,21 @@ export function useNoteChat(
     connected.value = true
     refreshAccount()
     if (document.hidden) return
+    // Пока читаются чаты, может начаться другая отправка, даже с тем же retry:<id>.
+    const pending = Array.from(submissions, state => ({ state, request: state.pending }))
     // Подписка уже действует. Даже после перезапуска процесса обычные чтения
     // покрывают весь разрыв, не требуя хранить или воспроизводить события.
     onChanged()
-    const areasToRefresh = new Set([...submissions].map(state => areaFor(state.sectionId)))
+    const areasToRefresh = new Set(pending.map(({ state }) => areaFor(state.sectionId)))
     if (active) areasToRefresh.add(active)
     if (active?.selected) invalidateTargets(active.selected)
     const resume = [...chats.values()].filter(state =>
       state === active?.selected || state.pending || state.items.some(item => item.status === 'processing' || needsRefresh(item)))
     await Promise.all([...resume.map(refresh), ...[...areasToRefresh].map(refreshArea)])
-    if (isCurrent()) for (const state of submissions) void send(state)
+    if (!isCurrent()) return
+    for (const { state, request } of pending) {
+      if (request && submissions.has(state) && state.pending === request) void send(state)
+    }
   }
 
   function onStreamEvent(update: ChatStreamEvent) {

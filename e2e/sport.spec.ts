@@ -4,7 +4,8 @@ import { acceptancePhrases } from '../scripts/eval/phrases'
 import { db } from '../server/db'
 import { messages } from '../server/db/schema'
 import { reconnectPhrase, reconnectPrefix, reconnectReply } from '../tests/fixtures/sport'
-import { closeChat, expect, openApp, openChat, openSection, test } from './server'
+import { openConnectedChat } from './chat-ready'
+import { closeChat, expect, openChat, openSection, test } from './server'
 import { openWidgetSettings } from './ui-assertions'
 
 test('Тренировки через чат, восстановление связи и защита ручной правки', async ({ app, page, context, isMobile }) => {
@@ -56,11 +57,9 @@ test('Тренировки через чат, восстановление св�
   }
 
   await page.clock.install({ time: new Date('2026-03-03T11:00:00Z') })
-  await openApp(page, app)
-  await openChat(page)
+  await openConnectedChat(page, app)
 
   await test.step('Клавиатура и повтор отправки после потери POST', async () => {
-    await expect(connection).toHaveText('На связи')
     if (isMobile) {
       const viewport = page.viewportSize()!
       await input.focus()
