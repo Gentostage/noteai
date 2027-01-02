@@ -81,12 +81,19 @@ export function describeTreeEntry(after: PlannerEntry, before: PlannerEntry | nu
     if ((after.dueDate ?? null) !== (before?.dueDate ?? null)) {
       relations.push({ label: `Срок ${subject}`, value: transition(date(before?.dueDate ?? null, null), date(after.dueDate ?? null, null)) })
     }
+  }
+  if (Boolean(after.important) !== Boolean(before?.important)) {
+    relations.push({ label: after.important ? `Отметил как важное ${caption}` : `Снял отметку важности у ${subject}` })
+  }
+  if (after.tags?.length || before?.tags?.length) {
     const tags = (ids: string[] = [], except: string[] = []) => ids.filter(id => !except.includes(id))
       .map(id => history.name(id) ?? 'Тег').join(', ')
     const attached = tags(after.tags, before?.tags)
     const detached = tags(before?.tags, after.tags)
     if (attached) relations.push({ label: `Добавил теги для ${subject}`, value: attached })
     if (detached) relations.push({ label: `Убрал теги у ${subject}`, value: detached })
+  }
+  if (boardKind === 'card') {
     const previous = new Set(before?.related ?? [])
     const current = new Set(after.related ?? [])
     const relatedTitles = (ids: Iterable<string>, other: Set<string>) => [...ids].filter(id => !other.has(id)).map(id => {

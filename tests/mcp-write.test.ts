@@ -216,3 +216,58 @@ it('завершает начатую транзакцию после отзыв
     const { sections } = await request(agent.api, 'GET /catalog')
     expect(sections).toMatchObject([{ id: committed.refs.section, name: title }])
   }))
+
+it('проверяет права ключа при назначении общего тега делу и при отмене', () =>
+  withAdminHttp(async admin => {
+    const owner = await connectAgent(admin, 'write')
+    const other = await connectAgent(admin, 'write')
+    const reader = await connectAgent(admin)
+    const input = {
+      clientId: randomUUID(),
+      commands: [{ op: 'create', area: 'planner', title: 'Получить образец', done: false, addTags: ['Печать'], important: true }],
+    }
+    const saved = value(await owner.call('changeEntries', input))
+    await reject(reader, 'changeEntries', input, 'READ_ONLY')
+    const search = { area: 'planner', tag: 'печать' }
+    expect(value(await reader.call('findEntries', search)).items).toMatchObject([{
+      id: saved.entries[0].id, tags: ['Печать'], important: true,
+    }])
+    const undo = { groupId: saved.groupId }
+    await reject(other, 'undo', undo, 'SCOPE_VIOLATION')
+    value(await owner.call('undo', undo))
+    expect(value(await reader.call('findEntries', search)).items).toEqual([])
+    expect(await request(owner.api, 'GET /planner/tags')).toEqual([])
+  }))
+
+it('даёт агенту состав просроченных, оставляет отказ без изменений и защищает повтор и отмену пакета', () =>
+  withAdminHttp(async admin => {
+    const owner = await connectAgent(admin, 'write')
+    const reader = await connectAgent(admin)
+    const other = await connectAgent(admin, 'write')
+    const startDate = '2021-08-02'
+    const { refs } = value(await owner.call('changeEntries', { commands: [
+      { op: 'create', title: 'Выставка', ref: 'parent', startDate },
+      { op: 'create', title: 'Проверить стенд', ref: 'blocked', parentId: '$parent', done: false, startDate, addTags: ['План'] },
+      { op: 'create', title: 'Уточнить адрес', ref: 'free', done: false, startDate, addTags: ['План'] },
+    ] }))
+    const search = { list: 'overdue', tag: 'план' }
+    const before = value(await reader.call('findEntries', search))
+    expect(before).toMatchObject({ count: 2, moveAll: { op: 'batch', action: 'move', overdue: { tag: 'план' } } })
+    const blocked = await owner.call('changeEntries', { commands: [before.moveAll] })
+    expect(blocked).toMatchObject({ isError: true, data: { code: 'VALIDATION', details: {
+      blocked: [{ id: refs.blocked, title: 'Проверить стенд', reason: expect.stringContaining('Выставка') }], canMoveOthers: true,
+    } } })
+    expect(value(await reader.call('findEntries', search))).toEqual(before)
+    const retry = { commands: [{ ...before.moveAll, except: [refs.blocked] }], clientId: randomUUID() }
+    await reject(reader, 'changeEntries', retry, 'READ_ONLY')
+    const moved = value(await owner.call('changeEntries', retry))
+    expect(moved.entries).toEqual([{ id: refs.free, version: 2 }])
+    expect(value(await owner.call('changeEntries', retry))).toEqual(moved)
+    await reject(reader, 'changeEntries', retry, 'READ_ONLY')
+    // У другого ключа собственное пространство clientId. Старая ревизия не должна выдать чужую квитанцию.
+    await reject(other, 'changeEntries', retry, 'CONFLICT')
+    await reject(other, 'undo', { groupId: moved.groupId }, 'SCOPE_VIOLATION')
+    expect(value(await reader.call('findEntries', search)).count).toBe(1)
+    value(await owner.call('undo', { groupId: moved.groupId }))
+    expect(value(await reader.call('findEntries', search)).count).toBe(2)
+  }))

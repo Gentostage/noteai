@@ -1,12 +1,15 @@
 import type { Session } from '#shared/model'
 import type { EntryExtension } from '#shared/planner'
+import type { BlockedTask } from '#shared/planner-tasks'
 
 export function useSession() {
   return useState<Session | null>('session', () => null)
 }
 
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number, readonly details?: { extension?: EntryExtension, fieldId?: string, field?: string, index?: number }, readonly code?: string) {
+  constructor(message: string, readonly status: number, readonly details?: {
+    extension?: EntryExtension, fieldId?: string, field?: string, index?: number, blocked?: BlockedTask[], canMoveOthers?: boolean
+  }, readonly code?: string) {
     super(message)
   }
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { entryBatchSchema } from './planner-tasks'
 import { boardColors, maxCardTags } from './boards'
 import type { FileInfo } from './files'
 import { reminderSchema, type Reminder } from './reminders'
@@ -20,6 +21,7 @@ export type EntryPreview = EntryPeriod & Partial<CardDetails> & {
   id: string
   area: EntryArea
   folder: boolean
+  important?: boolean
   pinned?: boolean
   updatedAt: string
   title: string
@@ -93,6 +95,7 @@ const time = z.union([
   z.iso.datetime({ local: true, offset: true, precision: -1 }),
 ])
 const content = {
+  important: z.boolean().optional(),
   color: z.enum(boardColors).nullable().optional(),
   addTags: tagList.optional(),
   removeTags: tagList.optional(),
@@ -114,6 +117,7 @@ const content = {
 }
 
 const entryCommandSchema = z.discriminatedUnion('op', [
+  entryBatchSchema,
   z.strictObject({
     op: z.literal('create'), area, ref: ref.optional(), parentId: entryId.nullable().optional(),
     quick: z.boolean().optional(), folder: z.boolean().optional(), ...content,
@@ -136,7 +140,10 @@ const entryCommandSchema = z.discriminatedUnion('op', [
     op: z.literal('updateTag'), id: uuid, expectedVersion: z.int().positive(),
     name: tagName.optional(), color: z.enum(boardColors).optional(),
   }),
-  z.strictObject({ op: z.literal('deleteTag'), id: uuid, expectedVersion: z.int().positive(), expectedCardCount: z.int().nonnegative() }),
+  z.strictObject({
+    op: z.literal('deleteTag'), id: uuid, expectedVersion: z.int().positive(),
+    expectedCardCount: z.int().nonnegative(), expectedTaskCount: z.int().nonnegative(),
+  }),
   z.strictObject({ op: z.literal('shelve'), ...target, shelved: z.boolean() }),
   z.strictObject({ op: z.literal('copy'), ...target, ref: ref.optional() }),
   z.strictObject({ op: z.literal('moveToBoard'), ...target, boardId: entryId }),

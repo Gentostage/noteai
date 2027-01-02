@@ -233,7 +233,8 @@ it('проверяет цели доски и карточки при ответ
     expect(JSON.stringify(hidden.inputs[0]!.tools)).not.toContain('"boards"')
     expect(JSON.parse(hidden.inputs[0]!.data).catalog?.boards).toBeUndefined()
     const denied = { error: { code: 'SCOPE_VIOLATION' } }
-    expect(hidden.outputs).toMatchObject([{ items: [], more: false }, denied, denied])
+    const empty = { items: [], more: false }
+    expect(hidden.outputs).toMatchObject([empty, denied, sectionId === notes!.id ? denied : empty])
     expect(JSON.stringify(hidden.outputs)).not.toMatch(/Калька|2031-01-02|Контур/)
     expect(hidden.reply.targets).toBeUndefined()
     expect(hidden.done).not.toHaveProperty('target')

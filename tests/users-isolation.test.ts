@@ -16,7 +16,7 @@ const publicRoutes = ['GET /health', 'POST /auth/login', 'POST /auth/invite', 'P
 const readers = [
   'GET /agents/calls', 'GET /agents/issues',
   'GET /auth/session', 'GET /account', 'GET /agents/keys', 'GET /push', 'GET /catalog', 'GET /sidebar', 'GET /charts', 'GET /home', 'GET /journal',
-  'GET /overview', 'GET /boards', 'GET /planner/calendar', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
+  'GET /overview', 'GET /boards', 'GET /planner/calendar', 'GET /planner/tags', 'GET /planner/entries', 'GET /planner/tree', 'GET /planner/reminders',
   'GET /planner/notes', 'GET /planner/links', 'GET /chats', 'GET /messages', 'GET /notes', 'GET /restore',
 ]
 const admins = ['GET /users', 'POST /users', 'POST /users/invite', 'PATCH /users']
@@ -29,7 +29,7 @@ const endpoints = [
   'POST /formulas/records', 'POST /formulas/preview',
   'POST /widgets', 'POST /widgets/preview', 'POST /goals/detail', 'POST /query', 'POST /record-parts',
   'POST /fields/archive-check', 'POST /columns/preview', 'POST /records/selection', 'POST /records/batch', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
-  'POST /planner/entries', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
+  'POST /planner/entries', 'POST /planner/tasks', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
 ]
 
 test('у каждого маршрута есть проверка области, в том числе у скачиваний и потока', () => {
@@ -71,7 +71,7 @@ async function examples(b: Client, pool: Pool) {
   const memory = await ok(b, 'POST /notes', { clientId: clientId(), note: { sectionId: null, title: scope, text: scope, enabled: true } })
   const { entries: [entry, due], refs: { board, card } } = await changeEntries([
     { op: 'create', title: scope, area: 'notes', ref: 'note', body: '![[' + file.name + ']]' },
-    { op: 'create', title: scope, startAt: '2021-08-01T10:00Z' },
+    { op: 'create', title: scope, startAt: '2021-08-01T10:00Z', important: true, addTags: [scope] },
     { op: 'create', area: 'boards', folder: true, title: scope, ref: 'board' },
     { op: 'create', parentId: '$board', folder: true, title: 'Проба', ref: 'column' },
     { op: 'create', parentId: '$column', title: scope, ref: 'card', relate: ['$note'] },
@@ -186,6 +186,10 @@ test('чужие ID не дают доступа к данным в HTTP, ком
           const suffix = path.endsWith('calendar') ? '?from=2021-08-01&to=2021-08-05' : ''
           clean(await ok(a, path + suffix))
         }
+        clean(await ok(a, 'POST /planner/tasks', { query: scope.slice(0, 5) }))
+        clean(await ok(a, 'POST /planner/tasks', { expanded: { [entry.id]: {} } }))
+        expect((await a('POST /planner/tasks', { accountId: userB.id })).status).toBe(400)
+        expect(await ok(b, 'GET /planner/tags')).toMatchObject([{ name: scope, taskCount: 1, cardCount: 0 }])
         const search = { query: scope }
         const empty = { items: [], more: false }
         expect(await ok(a, 'POST /search', search)).toEqual({ notes: empty, planner: empty, cards: empty, records: empty, help: empty })

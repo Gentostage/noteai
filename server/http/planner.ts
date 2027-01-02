@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { messageSchema } from '../../shared/commands'
 import { findEntriesSchema, manualEntryCommandsSchema } from '../../shared/planner'
 import {
-  changeEntries, findEntries, findEntryLinks, plannerCalendar, readBoard, readBoards, readEntry, readNotebookPage, readNotebookTree, readReminders,
+  changeEntries, findEntries, findEntryLinks, plannerCalendar, plannerTasks, readBoard, readBoards, readTags, readEntry, readNotebookPage, readNotebookTree, readReminders,
   readNotebookVersion, readNotebookVersions, respondToReminders, savedEntryLinks,
 } from '../engine'
 import { parse } from '../engine/errors'
@@ -78,6 +78,8 @@ export function plannerRoutes({ pool, timeZone, checkQuota }: ApiContext) {
       const { id } = parse(boardsQuery, getQuery(event))
       return id ? readBoard(id, { pool }) : readBoards({ pool })
     },
+    tasks: async (event: H3Event) => plannerTasks(await readJson(event), { pool, timeZone }),
+    tags: () => readTags(pool),
     calendar: (event: H3Event) => plannerCalendar(getQuery(event), { pool, timeZone }),
     reminders: () => readReminders({ pool, timeZone }),
     tree: () => readNotebookTree({ pool }),

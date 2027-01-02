@@ -369,7 +369,7 @@ export class ChatAccess {
     }
   }
 
-  async changeOwner({ kind, parentId, before, after }: Change, setupRules?: ReadonlyMap<string, string>) {
+  async changeOwner({ kind, parentId, before, after }: Change, setupRules?: ReadonlyMap<string, string>, group?: readonly Change[]): Promise<void> {
     if (kind === 'table_filter') scopeViolation()
     const change = { kind, parentId, before, after }
     if (isOptionColorChange(change) && !this.sectionId) scopeViolation()
@@ -387,7 +387,14 @@ export class ChatAccess {
         if (!isDeepStrictEqual(previous, current)) await this.field(id, 'columns[].fieldId')
       }
     }
-    if (kind === 'tag') return this.requireArea('boards')
+    if (kind === 'tag') {
+      // Чат может отменить создание тега только вместе со своей записью.
+      // При повторе отмены исходное назначение находится в снимке «до».
+      const owner = group?.find(item => item.kind === 'entry' && item.parentId === parentId
+        && [item.before, item.after].some(row => row && 'body' in row && row.tags?.includes(after.id)))
+      if (!owner) scopeViolation()
+      return this.changeOwner(owner)
+    }
     if (kind === 'entry') {
       if (!('labelSectionId' in after) || (before && !('labelSectionId' in before))) scopeViolation()
       if (after.area) this.requireArea(after.area)

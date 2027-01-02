@@ -113,6 +113,7 @@ test('Календарь, дерево дел и поиск сохраняют �
   await page.goBack()
   await expect(show).toBeFocused()
   await expect(show).toContainText('2 из 3')
+  await page.getByTestId('planner-calendar-overdue').getByRole('button', { name: /Просрочено/ }).click()
   await page.getByTestId('planner-calendar-overdue').getByRole('checkbox').click()
   await expect(page.getByTestId('planner-calendar-overdue')).toBeHidden()
 
@@ -176,7 +177,7 @@ test('Быстрая заметка становится списком, пер�
   await expect(open).toBeHidden()
   const kept = page.getByTestId('planner-row').filter({ hasText: 'Кисти' })
   await expect(kept).toBeVisible()
-  await kept.getByRole('button', { name: /Кисти/ }).click()
+  await kept.getByRole('button', { name: /^Кисти/ }).click()
   await expect(editor(page).getByRole('checkbox', { name: 'Кисти', exact: true })).toBeChecked()
   await button(editor(page), 'Дела').click()
   await page.getByTestId('section-menu').click()

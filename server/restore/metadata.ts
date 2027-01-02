@@ -79,6 +79,7 @@ const overrides: Partial<Record<keyof typeof destinations, Record<string, SQL | 
     editedAt: sql`coalesce(item->'editedAt', item->'updatedAt')`,
     related: sql`coalesce(item->'related', '[]'::jsonb)`,
     tags: sql`coalesce(item->'tags', '[]'::jsonb)`,
+    important: sql`coalesce(item->'important', 'false'::jsonb)`,
   },
   reminders: { reminderVersion: sql`(select reminder_version from app.entries where id = (item->>'entryId')::uuid)` },
   messages: {

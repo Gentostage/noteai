@@ -22,11 +22,13 @@ import { authorizeAgentUndo, authorizeUndoTarget } from './undo'
 
 export { listNotes, listRules, readNote } from './rules'
 export { findEntries, readEntry, readNotebookPage, readNotebookTree } from './entry-read'
+export { readTags } from './tags'
 export { readBoard, readBoards } from './boards'
 export { readNotebookVersion, readNotebookVersions } from './entry-versions'
 export { findEntryLinks, savedEntryLinks } from './entry-links'
 export { clearExpiredEntries } from './entry-life'
 export { plannerCalendar } from './planner-calendar'
+export { plannerTasks } from './planner-tasks'
 export { readReminders, respondToReminders } from './reminders'
 export { upcoming } from './upcoming'
 export { listGoals, readGoal } from './goal-query'
@@ -146,7 +148,7 @@ export async function changeEntries(input: unknown, context: ChangeContext & { e
     throw new EngineError('VALIDATION', 'Возврат версии доступен только отдельной ручной правкой.')
   }
   if (editId && (context.scope || context.messageId || entries.length !== 1
-    || 'addTags' in first || 'removeTags' in first || 'dueDate' in first || 'color' in first
+    || 'important' in first || 'addTags' in first || 'removeTags' in first || 'dueDate' in first || 'color' in first
     || (first.op !== 'create' && !(first.op === 'update' && first.expectedVersion)))) {
     throw new EngineError('VALIDATION', 'Автосохранение доступно только для одной ручной правки с версией или новой записи.')
   }

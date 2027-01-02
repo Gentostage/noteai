@@ -46,7 +46,7 @@ it('на пустой базе выдаёт читаемый архив и уч�
     'Заметки/', 'Ежедневник/', 'Доски/', 'Таблицы/', 'Файлы/', 'Ежедневник/Быстрые заметки.md', 'noteai.json',
   ].sort())
   expect(data).toMatchObject({
-    formatVersion: 6, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [], tags: [], tableFilters: [],
+    formatVersion: 7, timeZone, currency: 'CAD', entries: [], collections: [], fields: [], records: [], edges: [], tags: [], tableFilters: [],
     messages: [], goals: [], widgets: [], files: [], missingFiles: [],
   })
   expect(new Date(data.exportedAt).toISOString()).toBe(data.exportedAt)

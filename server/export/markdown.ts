@@ -52,7 +52,7 @@ function localTime(value: string | null, timeZone: string) {
   return value === null ? null : fromDate(new Date(value), timeZone).toString().split('[', 1)[0]!
 }
 
-export function plannerMarkdown(entry: Entry, timeZone: string): string {
+export function plannerMarkdown(entry: Entry, timeZone: string, tagNames: string[] = []): string {
   const fields = Object.entries({
     startDate: entry.startDate,
     endDate: entry.endDate,
@@ -61,6 +61,8 @@ export function plannerMarkdown(entry: Entry, timeZone: string): string {
     done: entry.done,
     doneAt: localTime(entry.doneAt, timeZone),
     reminder: entry.reminder,
+    important: entry.important || null,
+    tags: tagNames.length ? tagNames : null,
   }).filter(([, value]) => value !== null)
   if (!fields.length) return entry.body
 

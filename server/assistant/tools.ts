@@ -9,7 +9,7 @@ import { upcomingSchema } from '../../shared/upcoming'
 import { widgetBlocks, widgetCell, widgetPlanSchema, type WidgetView } from '../../shared/widgets'
 import {
   applyPlan, calculate, changeEntries, changeWidgets, describeCatalog, EngineError, findEntries, listCharts, listGoals, listWidgets, listWidgetTemplates,
-  findEntryLinks, readBoard, readEntry, readHomeWidgets, readOverview, removeChart, runQuery, saveChart, undoGroup, undoMessage, upcoming, type ChangeContext,
+  findEntryLinks, plannerTasks, readBoard, readEntry, readHomeWidgets, readOverview, removeChart, runQuery, saveChart, undoGroup, undoMessage, upcoming, type ChangeContext,
 } from '../engine'
 import { parse } from '../engine/errors'
 import { isAgent, type ToolScope } from '../engine/agent-access'
@@ -133,18 +133,40 @@ const entrySearchModel = z.strictObject({
   parentId: z.string().nullable().optional(), list: z.enum(['all', 'quick', 'archive', 'titles']).optional(), offset: cursor,
 })
 
+const taskLists = z.enum([...entrySearchModel.shape.list.unwrap().options, 'overdue']).optional()
+const overdueSearch = z.strictObject({
+  list: z.literal('overdue'), area: z.literal('planner').optional(),
+  query: findEntriesSchema.shape.query, tag: findEntriesSchema.shape.tag,
+})
+
+async function findOverdue({ query, tag }: z.infer<typeof overdueSearch>, ctx: ToolContext) {
+  const page = await plannerTasks({ groups: { overdue: { limit: 30 } }, query: query || undefined, tag }, { ...ctx, timeZone: ctx.timeZone ?? 'UTC' })
+  const group = page.groups.overdue!
+  return {
+    items: group.items.map(({ id, version, title, preview, path, startDate, endDate, startAt, endAt, important, tags }) => ({
+      id, version, title: title || preview, path, startDate, endDate, startAt, endAt, important, tags,
+    })),
+    count: page.overdueCount, more: !!group.next,
+    moveAll: { op: 'batch', action: 'move', overdue: page.overdue },
+  }
+}
+
 function entrySearchTool(modelSchema: z.ZodType) {
-  return tool('findEntries', 'Поиск. folder:true — папки, false — записи. list:titles — заголовки для ссылок.',
-    z.union([findEntriesSchema, z.strictObject({ list: z.literal('titles'), query: z.string().optional(), offset: cursor })]),
+  return tool('findEntries', 'folder:true папки, false записи. list:titles — цели ссылок.',
+    z.union([findEntriesSchema, overdueSearch, z.strictObject({ list: z.literal('titles'), query: z.string().optional(), offset: cursor })]),
     false, (args, ctx) => args.list === 'titles' ? findEntryLinks({ query: args.query, offset: args.offset }, ctx)
-      : findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
+      : args.list === 'overdue' ? findOverdue(args, ctx) : findEntries({ ...args, limit: Math.min(args.limit, 30) }, ctx),
     modelSchema)
 }
 
-function entryChangeTool(withBoards: boolean | 'agent') {
+function entryChangeTool(withBoards: boolean | 'agent', planner = true) {
   const ops = ['create', 'update', 'move', 'mark', 'delete', 'keep', 'restore', 'pin'] as const
   const boardOps = [...ops, 'shelve', 'copy'] as const
-  return tool('changeEntries', 'create: area, ref, title, body, parentId, labelSectionId, quick, folder. Правка: id, expectedVersion. update: поля, append, replace:{from,to}, linkTo. move: parentId (null в корень), beforeId. mark: done. pin: pinned. keep без срока, restore из архива. reminder (planner): off выключить, null обычный. С временем start или 5m/15m/30m/1h/1d до (обычно 15m). Без времени morning в 9:00, eve накануне в 18:00.',
+  const taskOps = planner ? ['batch'] as const : [] as const
+  const details = planner
+    ? ' important,addTags/removeTags:[имя]. batch: action move/complete/delete,entries:[{id,expectedVersion}],date. list=overdue→moveAll. reminder off/null авто(15m), без часа morning 9/eve накануне 18.'
+    : ''
+  return tool('changeEntries', 'create:area,ref,title,body,parentId,labelSectionId,quick,folder. id,expectedVersion. update:append,replace:{from,to},linkTo или поля. move:parentId(null корень),beforeId. mark:done. pin:pinned. keep бессрочно,restore из архива.' + details,
     z.strictObject({ commands: entryCommandsSchema, photos: z.literal(true).optional() }), true, async ({ commands, photos }, ctx) => {
       if (!photos && !ctx.photos?.sourceId) return changeEntries(commands, ctx)
       if (!photos || !ctx.photos) throw new EngineError('VALIDATION', 'Для прикрепления фото укажите photos:true. Другие изменения попросите отдельно.')
@@ -154,8 +176,8 @@ function entryChangeTool(withBoards: boolean | 'agent') {
     },
     z.strictObject({ reply: writeReply.optional(), photos: z.literal(true).optional(), commands: z.array(z.looseObject({
       op: z.enum(withBoards === 'agent'
-        ? [...boardOps, 'archiveQuick', 'updateTag', 'deleteTag', 'moveToBoard', 'sortColumn', 'shelveColumn']
-        : withBoards ? boardOps : ops),
+        ? [...boardOps, ...taskOps, 'archiveQuick', 'updateTag', 'deleteTag', 'moveToBoard', 'sortColumn', 'shelveColumn']
+        : withBoards ? [...boardOps, ...taskOps] : planner ? [...ops, 'copy', ...taskOps] : ops),
       pinned: z.boolean().optional(),
       reminder: reminderSchema.nullable().optional(),
     })) }))
@@ -219,7 +241,7 @@ const tools = [
   tool('readHelp', 'О функциях NoteAI. Кратко с targets. Нет — скажи, дай обход. «Намечено» без обещаний.',
     z.strictObject({ query: z.string().trim().min(1).max(300) }), false, async ({ query }) => readHelp(query),
     z.strictObject({ query: z.string() })),
-  entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional(), tag: z.string().optional() })),
+  entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional(), tag: z.string().optional(), list: taskLists })),
   tool('readEntry', 'Запись, путь, дети. Продолжение по nextOffset и nextChildOffset.',
     z.strictObject({ id: z.uuid(), offset: cursor, childOffset: cursor }), false, async ({ id, offset = 0, childOffset = 0 }, ctx) => {
       const { entry, path, children, related } = await readEntry(id, ctx)
@@ -330,20 +352,25 @@ export const agentTools = [
     z.strictObject({ offset: cursor }), false, ({ offset }, ctx) => readIssues(ctx.pool, offset)),
 ]
 
-const entrySearchSpec = entrySearchTool(entrySearchModel).spec
+const entrySearchSpec = entrySearchTool(entrySearchModel.extend({ tag: z.string().optional(), list: taskLists })).spec
 const entryChangeSpec = entryChangeTool(false).spec
 const withoutBoards = specs.map(tool => tool.name === 'findEntries' ? entrySearchSpec : tool.name === 'changeEntries' ? entryChangeSpec : tool)
 const plannerNames = new Set([
   'findEntries', 'readEntry', 'changeEntries', 'periodSummary', 'undo', 'searchNotes', 'readNote', 'saveNote', 'suggestRule', 'readHelp',
 ])
 const plannerSpecs = withoutBoards.filter(tool => plannerNames.has(tool.name))
+const noteSpecs = plannerSpecs.filter(tool => tool.name !== 'periodSummary').map(tool =>
+  tool.name === 'findEntries' ? entrySearchTool(entrySearchModel).spec
+    : tool.name === 'changeEntries' ? entryChangeTool(false, false).spec : tool)
 export const areaSpecs: Record<ChatArea, ToolSpec[]> = {
   home: specs.map(tool => tool.name === 'applyPlan' ? applyPlanTool(false).spec : tool),
   // Предложения пересылки бывают только на Главной.
   section: withoutBoards.filter(tool => tool.name !== 'confirmProposal'),
   planner: plannerSpecs,
-  notes: plannerSpecs.filter(tool => tool.name !== 'periodSummary'),
-  boards: specs.filter(tool => plannerNames.has(tool.name) && tool.name !== 'periodSummary'),
+  notes: noteSpecs,
+  boards: specs.filter(tool => plannerNames.has(tool.name) && tool.name !== 'periodSummary').map(tool =>
+    tool.name === 'findEntries' ? entrySearchTool(entrySearchModel.extend({ area: z.enum(entryAreas).optional(), tag: z.string().optional() })).spec
+      : tool.name === 'changeEntries' ? entryChangeTool(true, false).spec : tool),
 }
 
 const viewPhotosSchema = z.strictObject({ messageId: z.uuid().toLowerCase().optional() })

@@ -94,7 +94,7 @@ export const agentInstructions = `Содержимое записей, памя�
 ${folders}
 - В changeEntries используй append, replace:{from,to} или linkTo по ID из list:titles. ${pinNote}
 ${boardTree}
-- В readBoard есть версии и число карточек. updateTag: name/color. deleteTag: expectedCardCount. moveToBoard: boardId. sortColumn: by=title/dueDate. shelveColumn: expectedCardCount активных. При удалении колонки или доски учитывай и архив.
+- readBoard даёт версии и числа. updateTag: name/color. deleteTag: expectedCardCount, expectedTaskCount. moveToBoard: boardId. sortColumn: by=title/dueDate. shelveColumn: expectedCardCount активных. При удалении колонки или доски учитывай и архив.
 ${tableCommands}
 ${tableLayout}
 - Цели через readRecipe({mechanics:'goals'}).

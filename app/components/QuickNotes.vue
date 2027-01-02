@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { entryLines, type EntryItem, type EntryPreview } from '#shared/planner'
 import { entryDirty, entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
-import { RequestError } from '~/composables/useNoteApi'
 import { notePreviewText } from '~/utils/noteMarkdown'
 import { quickNoteDaysLeft } from '~/utils/quickNote'
 
@@ -13,23 +12,13 @@ const props = defineProps<{
   store: ReturnType<typeof useEntryDrafts>
 }>()
 const emit = defineEmits<{ changed: [] }>()
-const inputLabel = computed(() => props.inTasks ? 'Быстрая запись' : 'Быстрая заметка')
-const api = useNoteApi()
 const { vChatRow } = useChatHighlights()
 const toast = useToast()
 const offerUndo = useEntryUndo(() => emit('changed'))
-const hintId = useId()
 const root = useTemplateRef('root')
 const list = useTemplateRef('list')
 const addInput = useTemplateRef('addInput')
 const quickTarget = useAccountState<string | undefined>('open-quick-note')
-const composer = useAccountState('planner-quick-note', () => ({
-  body: '',
-  busy: false,
-  error: '',
-  attempt: null as { body: string, clientId: string } | null,
-  revision: 0,
-}))
 
 type QuickEntry = Pick<EntryPreview, 'id' | 'title' | 'preview' | 'version' | 'expiresAt' | 'checkedLines' | 'lineCount'>
 type Editor = {
@@ -81,37 +70,6 @@ const rows = computed(() => {
     }
   })
 })
-
-watch(() => composer.value.body, () => { composer.value.error = '' })
-watch(() => composer.value.revision, () => emit('changed'))
-
-async function save() {
-  const { body, busy, attempt } = composer.value
-  if (busy || !body.trim()) return
-  const request = attempt?.body === body ? attempt : { body, clientId: newClientId() }
-  composer.value.attempt = request
-  composer.value.busy = true
-  composer.value.error = ''
-  try {
-    await api('/planner/entries', {
-      method: 'POST',
-      body: { clientId: request.clientId, commands: [{ op: 'create', quick: true, body }] },
-    })
-    if (composer.value.body === body) composer.value.body = ''
-    composer.value.attempt = null
-    composer.value.revision++
-  }
-  catch (error) {
-    composer.value.error = error instanceof RequestError ? error.message : 'Не удалось сохранить заметку. Проверьте подключение.'
-  }
-  finally { composer.value.busy = false }
-}
-
-function onEnter(event: KeyboardEvent) {
-  if (event.shiftKey || event.isComposing || event.keyCode === 229) return
-  event.preventDefault()
-  if (!event.repeat) void save()
-}
 
 function activeQuick(entry: EntryItem | null | undefined): entry is EntryItem {
   return entry?.area === 'planner' && entry.expiresAt !== null && Date.parse(entry.expiresAt) > Date.now()
@@ -322,28 +280,11 @@ async function transfer(entry: QuickEntry, target: 'planner' | 'notes' | 'archiv
 </script>
 
 <template>
-  <section ref="root" aria-label="Быстрые заметки" data-testid="quick-notes" tabindex="-1" class="min-w-0 rounded-[14px] bg-elevated p-1">
-    <form
-      v-if="!searching" class="flex min-w-0 items-start gap-1 rounded-[10px] ps-3 pe-1 focus-within:ring-2 focus-within:ring-primary"
-      :aria-busy="composer.busy" @submit.prevent="save"
-    >
-      <UTextarea
-        ref="addInput" v-model="composer.body" :rows="1" :maxrows="5" autoresize variant="none" :readonly="composer.busy"
-        :aria-label="inputLabel" :aria-describedby="hintId" :placeholder="inputLabel + '…'" enterkeyhint="send"
-        data-testid="quick-note-input" class="min-w-0 flex-1"
-        :ui="{ base: 'min-h-11 resize-none px-0 py-2.5 text-[15px] leading-6 max-[820px]:text-base' }"
-        @keydown.enter="onEnter"
-      />
-      <UButton
-        type="submit" icon="i-lucide-corner-down-left" variant="ghost" color="neutral" :loading="composer.busy"
-        :disabled="!composer.body.trim()" aria-label="Сохранить быструю заметку" title="Сохранить (Enter)"
-        data-testid="quick-note-save" class="size-10 shrink-0 justify-center self-center max-[820px]:size-11" @mousedown.prevent
-      />
-      <span :id="hintId" class="sr-only">Enter сохраняет заметку. Shift+Enter добавляет строку.</span>
-    </form>
-
-    <p v-if="!searching && composer.error" role="alert" class="px-3 py-1 text-sm text-error">{{ composer.error }}</p>
-
+  <section
+    v-show="!inTasks || rows.length" ref="root" aria-label="Быстрые заметки" data-testid="quick-notes" tabindex="-1"
+    class="min-w-0 rounded-[14px] bg-elevated p-1"
+  >
+    <EntryPhrase v-if="!inTasks" ref="addInput" :time-zone="timeZone" home @changed="emit('changed')" />
     <ul v-if="rows.length" ref="list">
       <li v-for="({ entry, draft, text, caption }, index) in rows" :key="entry.id" v-chat-row="entry" :data-quick-note-id="entry.id">
         <div

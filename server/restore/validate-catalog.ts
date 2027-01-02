@@ -31,6 +31,7 @@ import { computedQuery, queryFieldIds } from '../engine/query/computed'
 import { queryCalendar } from '../engine/query/filters'
 import { ChatAccess } from '../engine/scope'
 import { bindingColumns, validateWidget } from './validate-bindings'
+import { latestFormatVersion } from './format'
 import { check, invalid, parseStored } from './validation'
 
 const id = z.uuid().refine(value => value === value.toLowerCase(), 'Ожидается UUID в нижнем регистре.')
@@ -134,7 +135,7 @@ async function validateTableSettings(
   }
 }
 
-export async function validateCatalog(tx: Tx, timeZone: string, now: Date, formatVersion = 6) {
+export async function validateCatalog(tx: Tx, timeZone: string, now: Date, formatVersion = latestFormatVersion) {
   const calendar = queryCalendar(timeZone, now)
   const groups = byId(await tx.select().from(sections))
   const tables = await tx.select().from(collections)

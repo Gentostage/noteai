@@ -11,11 +11,13 @@ import { entryPeriod, reminderFor, rescheduled, shiftedPeriod, type EntryShift }
 import { checkEntryTree } from './entry-tree'
 import { archiveUntil } from './entry-read'
 import { journalRow, nextPosition, reposition } from './entry-order'
-import { changeColumnCards, copyBoardEntry, destinationColumn } from './board-write'
+import { changeColumnCards, destinationColumn } from './board-write'
+import { copyEntry } from './entry-copy'
+import { batchEntries } from './entry-batch'
 import { savedNotebookContent } from './entry-versions'
 import { EngineError } from './errors'
 import { scopeViolation, type ChatAccess } from './scope'
-import { cardTags, writeTag } from './tags'
+import { entryTags, writeTag } from './tags'
 
 type Clock = { now: Date, timeZone: string, photoNames?: string[], agent?: boolean }
 type Row = PlannerEntry
@@ -47,7 +49,7 @@ async function writable(tx: Tx, id: string, { now, timeZone }: Clock, access?: C
 }
 
 async function save(tx: Tx, before: Row, patch: Partial<Row>, now: Date) {
-  if (patch.area === 'notes') patch.reminder = null
+  if (patch.area === 'notes') Object.assign(patch, { reminder: null, important: false, tags: [] })
   const next = { ...before, ...patch }
   checkArea(next.area, next)
   // Отмена восстанавливает номер прежнего срока из снимка, включая его закрытие или отсрочку.
@@ -109,7 +111,7 @@ async function changeBranch(tx: Tx, section: string, ids: string[], patch: Pick<
     if (patch.area) checkArea(patch.area, row)
   }
   const originals = new Map(before.map(row => [row.id, row]))
-  const common = { ...patch, ...(patch.area === 'notes' && { reminder: null }), updatedAt: now.toISOString(), version: sql`version + 1` }
+  const common = { ...patch, ...(patch.area === 'notes' && { reminder: null, important: false, tags: [] }), updatedAt: now.toISOString(), version: sql`version + 1` }
   if (!shift) {
     const after = await tx.update(entries).set(common).where(inArray(entries.id, ids)).returning()
     return after.map(row => journalRow(section, originals.get(row.id)!, row, !patch.archived))
@@ -145,8 +147,15 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     return id
   }
   async function run(cmd: EntryCommand | NotebookRestoreCommand) {
+    if (cmd.op === 'batch') {
+      if (commands.length !== 1 || clock.photoNames?.length) invalidEntry('Передайте массовую правку отдельно.', null, 'нужна отдельная команда')
+      const planner = builtin.find(row => row.area === 'planner')
+      if (!planner) throw new EngineError('NOT_FOUND', 'Ежедневник не найден.')
+      changes.push(...await batchEntries(tx, planner.id, cmd, clock, access))
+      return
+    }
     if (cmd.op === 'updateTag' || cmd.op === 'deleteTag') {
-      // Чаты меняют теги только на карточках.
+      // Чаты назначают теги записям, но не меняют общий справочник.
       if (access) scopeViolation()
       const section = builtin.find(row => row.area === 'boards')
       if (!section) throw new EngineError('NOT_FOUND', 'Раздел «Доски» не найден.')
@@ -212,18 +221,28 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     if (parent?.expiresAt) invalidEntry('Сначала перенесите быструю заметку в дела, затем добавляйте подзаписи.', 'parentId', 'быстрая заметка')
     const label = await labelFor(tx, 'labelSectionId' in cmd ? cmd.labelSectionId : undefined, parent,
       before ? before.labelSectionId : access?.entrySection ?? null, access)
-    const metadata: Partial<Pick<Row, 'tags' | 'dueDate' | 'related' | 'color'>> = {}
+    const metadata: Partial<Pick<Row, 'tags' | 'important' | 'dueDate' | 'related' | 'color'>> = {}
     if ((cmd.op === 'create' || cmd.op === 'update') && cmd.color !== undefined) {
       if (area !== 'boards' || !folder || !parent) invalidEntry('Цвет можно выбрать только у колонки доски.', 'color', 'только для колонки')
       metadata.color = cmd.color
     }
-    if ((cmd.op === 'create' || cmd.op === 'update') && (cmd.addTags || cmd.removeTags || cmd.dueDate !== undefined)) {
-      if (area !== 'boards' || folder) {
-        invalidEntry('Теги и срок доступны только в карточке доски.',
-          cmd.dueDate !== undefined ? 'dueDate' : cmd.addTags ? 'addTags' : 'removeTags', 'только для карточки')
+    if (cmd.op === 'create' || cmd.op === 'update') {
+      const card = area === 'boards' && !folder
+      const regular = area === 'planner' && !(cmd.op === 'create' ? cmd.quick : before?.expiresAt)
+      if (cmd.dueDate !== undefined) {
+        if (!card) invalidEntry('Срок доступен только в карточке доски.', 'dueDate', 'только для карточки')
+        metadata.dueDate = cmd.dueDate
       }
-      if (cmd.dueDate !== undefined) metadata.dueDate = cmd.dueDate
-      if (cmd.addTags || cmd.removeTags) metadata.tags = await cardTags(tx, section, before?.tags ?? [], cmd, changes)
+      if (cmd.important !== undefined) {
+        if (!regular) invalidEntry('Важность можно отметить у записи ежедневника без срока хранения.', 'important', 'только для ежедневника')
+        metadata.important = cmd.important
+      }
+      if (cmd.addTags || cmd.removeTags) {
+        if (!card && !regular) invalidEntry('Теги доступны у карточек и постоянных записей ежедневника.',
+          cmd.addTags ? 'addTags' : 'removeTags', 'нужна карточка или запись ежедневника')
+        if (access?.entrySection && [...cmd.addTags ?? [], ...cmd.removeTags ?? []].some(tag => typeof tag !== 'string')) scopeViolation()
+        metadata.tags = await entryTags(tx, section, before?.tags ?? [], cmd, changes)
+      }
     }
     if ((cmd.op === 'create' || cmd.op === 'update') && (cmd.relate || cmd.unrelate)) {
       if (area !== 'boards' || folder) {
@@ -264,7 +283,7 @@ export async function writeEntries(tx: Tx, commands: EntryCommand[] | [NotebookR
     }
     if (cmd.op === 'copy') {
       if (cmd.ref && refs.has(cmd.ref)) invalidEntry('Имя локальной ссылки уже занято.', 'ref', 'имя занято')
-      const copy = await copyBoardEntry(tx, section, before, now, access)
+      const copy = await copyEntry(tx, section, before, now, access)
       if (cmd.ref) refs.set(cmd.ref, copy.id)
       changes.push(...copy.changes)
       return

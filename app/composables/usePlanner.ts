@@ -42,7 +42,7 @@ export function useEntryAction(changed: () => void) {
   const toast = useToast()
   const pending = ref(false)
   let retry: { key: string, clientId: string } | undefined
-  async function send(command: EntryCommand | EntryCommand[], onBounds?: (error: RequestError) => void) {
+  async function send(command: EntryCommand | EntryCommand[], onBounds?: (error: RequestError) => void, onNetwork?: () => void) {
     if (pending.value) return
     const commands = Array.isArray(command) ? command : [command]
     const key = JSON.stringify(commands)
@@ -57,9 +57,16 @@ export function useEntryAction(changed: () => void) {
       return result
     }
     catch (error) {
-      if (error instanceof RequestError && error.details?.extension && onBounds) {
-        onBounds(error)
+      if (!(error instanceof RequestError) && onNetwork) {
+        onNetwork()
         return
+      }
+      if (error instanceof RequestError && onBounds) {
+        const bounds = commands[0]?.op === 'batch' ? error.details?.blocked?.length : error.details?.extension
+        if (bounds) {
+          onBounds(error)
+          return
+        }
       }
       toast.add({ color: 'error', title: error instanceof RequestError ? error.message : 'Не удалось сохранить. Проверьте подключение.' })
       if (error instanceof RequestError && [404, 409].includes(error.status)) changed()

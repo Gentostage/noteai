@@ -1,14 +1,15 @@
 import { and, eq, ne, sql } from 'drizzle-orm'
-import { boardColors, maxCardTags } from '../../shared/boards'
+import type { Pool } from 'pg'
+import { boardColors, maxCardTags, type BoardTag } from '../../shared/boards'
 import type { EntryCommand } from '../../shared/planner'
-import type { Tx } from '../db'
-import { entries, tags, type Change, type Tag } from '../db/schema'
+import { db, type Tx } from '../db'
+import { tags, type Change, type Tag } from '../db/schema'
 import { checkVersion } from './catalog'
 import { invalidEntry } from './entry-content'
 import { EngineError } from './errors'
 
 type TagChange = Extract<EntryCommand, { op: 'updateTag' | 'deleteTag' }>
-type CardChange = Extract<EntryCommand, { op: 'create' | 'update' }>
+type EntryChange = Extract<EntryCommand, { op: 'create' | 'update' }>
 
 function snapshot(parentId: string, before: Tag | null, after: Tag): Change {
   return { kind: 'tag', parentId, before, after }
@@ -21,11 +22,30 @@ async function current(tx: Tx, id: string, version?: number) {
   return row
 }
 
-async function cardCount(tx: Tx, id: string) {
-  const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(entries).where(and(
-    eq(entries.archived, false), sql`${id}::uuid = any(${entries.tags})`,
-  ))
-  return row!.count
+// Теги общие. В архиве доски и после выполнения связь с тегом остаётся.
+function tagCounts(id?: string) {
+  return sql`
+    select assigned.id,
+      count(*) filter (where e.area = 'boards')::int as cards,
+      count(*) filter (where e.area = 'planner')::int as tasks
+    from app.entries e cross join lateral unnest(e.tags) as assigned(id)
+    where not e.archived and cardinality(e.tags) > 0 ${id ? sql`and assigned.id = ${id}` : sql``}
+    group by assigned.id`
+}
+
+export const tagCatalog = sql`
+  select t.id, t.name, t.color, t.version,
+    coalesce(c.cards, 0) as "cardCount", coalesce(c.tasks, 0) as "taskCount"
+  from app.tags t left join (${tagCounts()}) c on c.id = t.id
+  where not t.archived order by lower(t.name), t.id`
+
+export async function readTags(pool: Pool) {
+  return (await db(pool).execute<BoardTag>(tagCatalog)).rows
+}
+
+async function usage(tx: Tx, id: string) {
+  const { rows } = await tx.execute<{ cards: number, tasks: number }>(tagCounts(id))
+  return rows[0] ?? { cards: 0, tasks: 0 }
 }
 
 async function save(tx: Tx, section: string, before: Tag, patch: Pick<Tag, 'name' | 'color' | 'archived'>) {
@@ -45,8 +65,9 @@ export async function writeTag(tx: Tx, section: string, cmd: TagChange) {
   const before = await current(tx, cmd.id, cmd.expectedVersion)
   if (before.archived) throw new EngineError('NOT_FOUND', 'Тег удалён.')
   if (cmd.op === 'deleteTag') {
-    if (await cardCount(tx, before.id) !== cmd.expectedCardCount) {
-      throw new EngineError('CONFLICT', 'Изменилось число карточек с тегом. Проверьте их перед удалением.')
+    const { cards, tasks } = await usage(tx, before.id)
+    if (cards !== cmd.expectedCardCount || tasks !== cmd.expectedTaskCount) {
+      throw new EngineError('CONFLICT', 'Изменилось число карточек или дел с тегом. Проверьте их перед удалением.')
     }
     return save(tx, section, before, { ...before, archived: true })
   }
@@ -60,15 +81,17 @@ export async function restoreTag(tx: Tx, { parentId, after, before }: Change, ex
   }
   if (before) return save(tx, parentId, await current(tx, after.id, expectedVersion), before)
 
-  // Карточки этой группы уже отменены. Позднейшее использование тега не мешает отменить их.
+  // Записи этой группы уже отменены. Позднейшее использование тега не мешает отмене.
   const row = await current(tx, after.id)
-  if (row.archived || row.version !== after.version || await cardCount(tx, row.id) > 0) return
+  if (row.archived || row.version !== after.version) return
+  const { cards, tasks } = await usage(tx, row.id)
+  if (cards || tasks) return
   return save(tx, parentId, row, { ...row, archived: true })
 }
 
-// Имена создаём только при добавлении. Список карточки хранит и снятые с показа
-// теги, чтобы отмена их удаления вернула прежнее место без правки карточек.
-export async function cardTags(tx: Tx, section: string, before: string[], cmd: CardChange, changes: Change[]) {
+// Имена создаём только при добавлении. Список записи хранит и снятые с показа
+// теги, чтобы отмена их удаления вернула прежнее место без правки записей.
+export async function entryTags(tx: Tx, section: string, before: string[], cmd: EntryChange, changes: Change[]) {
   const active = await tx.select().from(tags).where(eq(tags.archived, false))
   const ids = new Map(active.map(tag => [tag.id, tag]))
   const names = new Map(active.map(tag => [tag.name.toLowerCase(), tag]))
@@ -77,7 +100,7 @@ export async function cardTags(tx: Tx, section: string, before: string[], cmd: C
   const next = new Set(before)
   for (const input of cmd.removeTags ?? []) {
     const tag = find(input)
-    if (!tag || !next.delete(tag.id)) invalidEntry('У карточки нет такого тега.', 'removeTags', 'тег отсутствует')
+    if (!tag || !next.delete(tag.id)) invalidEntry('У записи нет такого тега.', 'removeTags', 'тег отсутствует')
   }
   for (const input of cmd.addTags ?? []) {
     let tag = find(input)
@@ -92,6 +115,6 @@ export async function cardTags(tx: Tx, section: string, before: string[], cmd: C
     }
     next.add(tag.id)
   }
-  if (next.size > maxCardTags) invalidEntry(`У карточки может быть до ${maxCardTags} тегов, включая удалённые.`, 'addTags', 'превышен предел тегов')
+  if (next.size > maxCardTags) invalidEntry(`У записи может быть до ${maxCardTags} тегов, включая удалённые.`, 'addTags', 'превышен предел тегов')
   return [...next]
 }

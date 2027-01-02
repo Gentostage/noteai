@@ -51,6 +51,8 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     let missingBoardFields = false
     let missingTableFields = false
     let hasRecordFiles = false
+    let missingImportant = false
+    let hasPlannerFlags = false
     for await (const part of readManifest(manifest, signal)) {
       const key = part.key
       if ('value' in part) {
@@ -96,6 +98,8 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
             else if (row.area === 'notes' && !row.folder) counts.notes++
             oldFields ||= !('reminderVersion' in row && 'reminder' in row && 'reminderSetAt' in row)
             missingBoardFields ||= !('tags' in row && 'dueDate' in row && 'shelvedAt' in row && 'color' in row)
+            missingImportant ||= !('important' in row)
+            hasPlannerFlags ||= row.important === true || (row.area === 'planner' && Array.isArray(row.tags) && row.tags.length > 0)
             break
           case 'messages': oldFields ||= !('needsNewChat' in row); break
           case 'photoPlans':
@@ -122,6 +126,8 @@ export async function inspectArchive(source: AsyncIterable<Uint8Array>, signal: 
     if (missingBoardFields && info.formatVersion >= 3) invalid('Проверьте теги, сроки, архив и цвета записей в noteai.json.')
     if (missingTableFields && info.formatVersion >= 4) invalid('Проверьте настройки столбцов и цвета вариантов в noteai.json.')
     if (hasRecordFiles && info.formatVersion < 5) invalid('Вложения записей поддерживаются с версии 5 архива.')
+    if (missingImportant && info.formatVersion >= 7) invalid('Проверьте признак важности записей в noteai.json.')
+    if (hasPlannerFlags && info.formatVersion < 7) invalid('Важность и теги ежедневника поддерживаются с версии 7 архива.')
     queryCalendar(info.timeZone, new Date(info.exportedAt))
     signal.throwIfAborted()
     const preview: RestorePreview = { id: randomUUID(), exportedAt: info.exportedAt, counts }

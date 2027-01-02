@@ -143,10 +143,10 @@ it('показывает место отказа движка, не записы
     const query = await call('runQuery', { collectionId: refs.c, orderBy: [{ key, direction: 'asc' }] })
     expect(query.data.message).toContain('Для сортировки нужен ключ поля результата')
     const filter = await call('findEntries', { area: 'notes', tag: value })
-    expect(filter.data.message).toContain('По тегу можно искать только карточки досок')
+    expect(filter.data.message).toContain('По тегу можно искать записи ежедневника и карточки')
     const calls = await db(admin.pool).select().from(agentCalls)
     expect(calls.map(c => c.reason).sort()).toEqual([
-      'commands[].values, неверный тип', 'orderBy[].key, нет в результате', 'tag, только для досок',
+      'commands[].values, неверный тип', 'orderBy[].key, нет в результате', 'tag, недоступно для заметок',
     ])
     for (const secret of [refs.n!, key, value]) expect(JSON.stringify(calls)).not.toContain(secret)
   }))

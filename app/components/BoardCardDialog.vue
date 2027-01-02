@@ -346,7 +346,7 @@ async function remove() {
             <template v-if="board && card && !draft.conflict">
               <BoardTagPicker
                 :tags="board.tags" :selected="card.tags" :locked="metadataLocked"
-                :update-card="updateCard" :update-tag="updateTag"
+                :update-entry="updateCard" :update-tag="updateTag"
               />
               <BoardDuePicker
                 :date="card.dueDate" :time-zone="timeZone" :in-last-column="inLastColumn" :locked="metadataLocked"

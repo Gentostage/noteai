@@ -33,7 +33,7 @@ function instant(t: AnyPgColumn) {
 }
 
 export const entryPreviewColumns = {
-  area: entries.area, folder: entries.folder, pinned: entries.pinned, updatedAt: entries.updatedAt,
+  area: entries.area, folder: entries.folder, pinned: entries.pinned, important: entries.important, updatedAt: entries.updatedAt,
   id: entries.id, parentId: entries.parentId, position: entries.position,
   title: entries.title, preview: sql<string>`left(${entries.body}, 520)`.mapWith(entryPreview),
   labelSectionId: entries.labelSectionId, done: entries.done, reminder: entries.reminder,
@@ -64,20 +64,23 @@ function expiredEntry(now: string, timeZone: string) {
   return and(eq(entries.archived, false), lte(entries.expiresAt, now), sql`${archiveUntil(timeZone)} > ${now}::timestamptz`)
 }
 
-const cardDetails = sql<CardDetails | null>`case when ${entries.area} = 'boards' and not ${entries.folder} then
+const entryTagNames = sql<string[]>`array(select t.name from unnest(${entries.tags}) with ordinality r(id, pos)
+  join app.tags t on t.id = r.id where not t.archived order by r.pos)`
+
+const entryDetails = sql<Partial<CardDetails> | null>`case when ${entries.area} = 'boards' and not ${entries.folder} then
   json_build_object('dueDate', ${entries.dueDate}, 'shelved', ${entries.shelvedAt} is not null,
-    'tags', array(select t.name from unnest(${entries.tags}) with ordinality r(id, pos)
-      join app.tags t on t.id = r.id where not t.archived order by r.pos))
+    'tags', ${entryTagNames})
+  when ${entries.area} = 'planner' and cardinality(${entries.tags}) > 0 then json_build_object('tags', ${entryTagNames})
   end`
 
-function preview({ card, ...item }: EntryPreview & { card?: CardDetails | null }): EntryPreview {
+function preview({ card, ...item }: EntryPreview & { card?: Partial<CardDetails> | null }): EntryPreview {
   return card ? { ...item, ...card } : item
 }
 
-export function entryPreviews(tx: Tx, now: string, withCards = false) {
+export function entryPreviews(tx: Tx, now: string, withTags = false) {
   const totals = countedEntries(tx, now)
   return tx.select({
-    ...entryPreviewColumns, ...entryCounts(totals), ...(withCards && { card: cardDetails }),
+    ...entryPreviewColumns, ...entryCounts(totals), ...(withTags && { card: entryDetails }),
     checkedLines: entries.checkedLines,
     lineCount: sql<number>`case when ${entries.checkedLines} is null then 0 else
       (select count(*)::int from regexp_split_to_table(${entries.body}, E'[\\n\\r]+') line where line ~ '[^[:space:]]') end`,
@@ -123,9 +126,10 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
   const at = now.toISOString()
   return withTransaction(pool, async (tx) => {
     const access = await chatAccess(tx, scope)
-    const area = filter.area ?? (tag ? 'boards' : filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
+    const taggedArea = access?.entrySection || access?.entryArea === 'planner' ? 'planner' : 'boards'
+    const area = filter.area ?? (tag ? taggedArea : filter.folder && access?.entryArea !== 'boards' ? 'notes' : access?.entryArea ?? (scope ? undefined : 'planner'))
     if (area) access?.requireArea(area)
-    if (tag && area !== 'boards') throw new EngineError('VALIDATION', 'По тегу можно искать только карточки досок.', {}, 'tag, только для досок')
+    if (tag && area === 'notes') throw new EngineError('VALIDATION', 'По тегу можно искать записи ежедневника и карточки.', {}, 'tag, недоступно для заметок')
     if (filter.folder && area !== 'boards') access?.requireArea('notes')
     if (labelSectionId !== undefined) access?.entryLabel(labelSectionId)
     if (parentId) await access?.entry(parentId, 'parentId')
@@ -135,7 +139,7 @@ export async function findEntries(input: unknown, { pool, timeZone = 'UTC', now 
     const end = area === 'boards' ? entries.dueDate : sql`coalesce(${entries.endDate}, (${entries.endAt} AT TIME ZONE ${timeZone})::date, ${start})`
     const order = archive ? [desc(entries.shelvedAt)] : list === 'quick' || list === 'archive' ? [desc(entries.updatedAt)]
       : query && area === 'notes' ? [desc(sql`lower(${entries.title}) = lower(${query})`)] : []
-    const items = await entryPreviews(tx, at, area === 'boards' || !area).where(and(
+    const items = await entryPreviews(tx, at, area !== 'notes').where(and(
       archive ? and(activeEntry(entries, at), isNotNull(entries.shelvedAt)) : list === 'archive' ? expiredEntry(at, timeZone) : listedEntry(at),
       access?.entryFilter(), area ? eq(entries.area, area) : undefined,
       tag ? sql`exists (select 1 from app.tags t where not t.archived and t.id = any(${entries.tags}) and lower(t.name) = lower(${tag}))` : undefined,
@@ -161,7 +165,7 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
     const access = await chatAccess(tx, scope)
     const totals = countedEntries(tx, at)
     const [row] = await tx.select({
-      ...entryPreviewColumns, ...entryCounts(totals), card: cardDetails,
+      ...entryPreviewColumns, ...entryCounts(totals), card: entryDetails,
       checkedLines: entries.checkedLines, body: entries.body, createdBy: entries.createdBy, doneAt: instant(entries.doneAt), related: entries.related,
     }).from(entries).leftJoin(totals, eq(totals.parentId, entries.id)).where(and(
       eq(entries.id, entryId), access?.entryFilter(), or(activeEntry(entries, at), expiredEntry(at, timeZone)),
@@ -186,7 +190,7 @@ export async function readEntry(id: string, { pool, timeZone = 'UTC', now = new 
         path.push({ id: row.id, title: row.title })
       }
     }
-    const children = entry.childCount ? await entryPreviews(tx, at, entry.area === 'boards')
+    const children = entry.childCount ? await entryPreviews(tx, at, entry.area !== 'notes')
       .where(and(eq(entries.parentId, entryId), access?.entryFilter(), listedEntry(at)))
       .orderBy(...entry.area === 'notes' ? notebookOrder : [entries.position, entries.id]) : []
     const relations = scope || entry.folder ? { links: [], backlinks: [] } : await entryRelations(tx, entryId, at)

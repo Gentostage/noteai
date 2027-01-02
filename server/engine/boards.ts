@@ -7,6 +7,7 @@ import { fileKey, isPicture } from '../../shared/files'
 import { db } from '../db'
 import { resolveFiles } from '../files'
 import { EngineError, parse } from './errors'
+import { tagCatalog } from './tags'
 import { formatDate } from './query/labels'
 
 const fromBoards = sql`from app.entries b
@@ -38,13 +39,6 @@ export async function readBoard(id: string, { pool, now = new Date() }: { pool: 
   const boardId = parse(z.uuid(), id)
   const database = db(pool)
   const { rows } = await database.execute<BoardRow>(sql`
-    with tag_counts as (
-      select assigned.id, count(distinct card.id)::int as count
-      from app.entries card
-      cross join lateral unnest(card.tags) as assigned(id)
-      where card.area = 'boards' and not card.folder and not card.archived and cardinality(card.tags) > 0
-      group by assigned.id
-    )
     select b.id, b.title, b.version,
       c.id as "columnId", c.title as "columnTitle", c.version as "columnVersion", c.color as "columnColor",
       k.id as "cardId", k.title as "cardTitle", k.version as "cardVersion",
@@ -53,11 +47,7 @@ export async function readBoard(id: string, { pool, now = new Date() }: { pool: 
       case when k.shelved_at is not null then null
         when strpos(k.body, '![[') > 0 or k.body ~ ${'\\[[ xX]\\][ \t]'} then k.body end as "markdownBody",
       case when row_number() over (order by c.position, c.id, k.position, k.id) = 1 then (
-        select coalesce(json_agg(json_build_object(
-          'id', t.id, 'name', t.name, 'color', t.color, 'version', t.version, 'cardCount', coalesce(tc.count, 0)
-        ) order by lower(t.name), t.id), '[]')
-        from app.tags t left join tag_counts tc on tc.id = t.id
-        where not t.archived
+        select coalesce(json_agg(t order by lower(t.name), t.id), '[]') from (${tagCatalog}) t
       ) end as tags,
       coalesce((select json_agg(json_build_object(
         'id', e.id, 'title', e.title, 'area', e.area, 'done', e.done, 'version', e.version,

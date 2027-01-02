@@ -8,6 +8,7 @@ import { chats, entries } from '../server/db/schema'
 import { applyPlan, changeEntries, describeCatalog, findEntries, periodSummary, readReminders } from '../server/engine'
 import { homeReader } from '../server/engine/home'
 import { plannerCalendar } from '../server/engine/planner-calendar'
+import { plannerTasks } from '../server/engine/planner-tasks'
 import { withTemporaryDatabase } from './temp-db'
 
 const timeZone = 'Europe/Moscow'
@@ -35,14 +36,16 @@ it('показывает каждый местный день периода, м
       { title: 'Без даты', done: false },
     ])
 
-    const result = await plannerCalendar({ from: '2030-07-13', to: '2030-07-15' }, ctx)
+    const result = await plannerCalendar({ from: '2030-07-12', to: '2030-07-15' }, ctx)
     expect(result.overdue.map(itemId)).toEqual([id.late])
+    expect(result.overdueSelection).toEqual((await plannerTasks({}, ctx)).overdue)
     expect(result.days.map(({ date, items }) => [date, items.map(itemId)])).toEqual([
+      ['2030-07-12', expect.arrayContaining([id.parent, id.late])],
       ['2030-07-13', expect.arrayContaining([id.parent, id.checked])],
       ['2030-07-14', [id.parent, id.interval]],
       ['2030-07-15', [id.parent, id.interval, id.appointment]],
     ])
-    expect(result.days[2]!.items).toMatchObject([
+    expect(result.days[3]!.items).toMatchObject([
       { kind: 'entry', contextLabel: 'Походы', entry: { id: id.parent, preview: 'Сверить список стоянок', childCount: 3, taskCount: 2, doneCount: 1 } },
       { kind: 'entry', entry: { id: id.interval } },
       { kind: 'entry', contextLabel: 'Маршрут', entry: { id: id.appointment, parentId: id.parent, childCount: 0, taskCount: 0, doneCount: 0 } },
@@ -100,7 +103,7 @@ it('показывает сроки действующих карточек то
 
     const item = (cardId: string, title: string) => ({ kind: 'boardCard', boardId, boardTitle: 'Выставка керамики', cardId, title })
     expect(await plannerCalendar(range, ctx)).toEqual({
-      overdue: [], undatedTasks: [], days: [
+      overdue: [], overdueSelection: expect.objectContaining({ today: '2030-07-14' }), undatedTasks: [], days: [
         { date: range.from, items: [item(id.past, 'Обжечь чашки')] },
         { date: range.to, items: [item(id.future, 'Подобрать полку')] },
       ],
@@ -145,7 +148,7 @@ it('показывает будущее событие и обязательст
     ], ctx)
 
     const calendar = await plannerCalendar({ from: '2030-07-14', to: '2030-07-15' }, ctx)
-    expect(calendar).toEqual({ overdue: [], days: [], undatedTasks: [] })
+    expect(calendar).toEqual({ overdue: [], overdueSelection: expect.objectContaining({ today: '2030-07-14' }), days: [], undatedTasks: [] })
     const home = await homeReader(pool, timeZone)(now)
     expect(home.upcoming).toMatchObject([
       { id: refs.order, sectionId: refs.workshop, collectionId: refs.orders, status: 'open', done: '1', reserved: '2' },
@@ -236,4 +239,31 @@ it('показывает переходящий интервал в обоих �
     expect(result.days.map(day => day.items.map(itemId))).toEqual([
       [refs.day, refs.until, refs.through], [refs.through, refs.point],
     ])
+  }))
+
+it('показывает дела в неделе при переводе часов и переносит в просрочку только после местной полуночи', () =>
+  withTemporaryDatabase(async (pool) => {
+    const timeZone = 'America/New_York'
+    const spring = randomUUID()
+    const autumn = randomUUID()
+    await db(pool).insert(entries).values([
+      { id: spring, title: 'Весенняя прогулка', done: false, startAt: '2026-03-08T06:45:00Z', endAt: '2026-03-08T07:15:00Z' },
+      { id: autumn, title: 'Ночная выставка', done: false, startAt: '2026-11-01T05:30:00Z', endAt: '2026-11-01T06:30:00Z' },
+    ])
+
+    const range = { from: '2026-03-02', to: '2026-03-08' }
+    const afterHour = await plannerCalendar(range, { pool, timeZone, now: new Date('2026-03-09T03:59:59Z') })
+    expect(afterHour.overdue).toEqual([])
+    expect(afterHour.days.map(day => [day.date, day.items.map(itemId)])).toEqual([['2026-03-08', [spring]]])
+    const nextDay = { pool, timeZone, now: new Date('2026-03-09T04:00:00Z') }
+    const afterDay = await plannerCalendar(range, nextDay)
+    expect(afterDay.days).toEqual(afterHour.days)
+    expect(afterDay.overdue.map(itemId)).toEqual([spring])
+    expect(afterDay.overdueSelection).toEqual((await plannerTasks({}, nextDay)).overdue)
+
+    const repeated = { pool, timeZone, now: new Date('2026-11-02T04:59:59Z') }
+    const longer = await plannerCalendar({ from: '2026-10-26', to: '2026-11-01' }, repeated)
+    expect(longer.overdue.map(itemId)).toEqual([spring])
+    expect(longer.days.map(day => [day.date, day.items.map(itemId)])).toEqual([['2026-11-01', [autumn]]])
+    expect((await plannerTasks({}, repeated)).groups.today?.items.map(item => item.id)).toEqual([autumn])
   }))

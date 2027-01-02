@@ -1,45 +1,45 @@
 <script setup lang="ts">
 import type { SectionMeta } from '#shared/model'
+import type { usePlannerSelection } from '~/composables/usePlannerSelection'
+import type { TaskLocation, usePlannerTasks } from '~/composables/usePlannerTasks'
 
 const props = defineProps<{
   sections: SectionMeta[]
   timeZone: string
-  revision: number
-  parentId?: string
-  query?: string
-  hideEmpty?: boolean
+  tasks: ReturnType<typeof usePlannerTasks>
+  location: TaskLocation
+  headingDay?: string
+  filtering: boolean
+  selection?: ReturnType<typeof usePlannerSelection>
+  selectionLocked: boolean
 }>()
-const emit = defineEmits<{ open: [id: string], changed: [] }>()
-const { items, failed, loading, more, fetchPage } = useEntryList(() => {
-  const filter: Record<string, string> = { list: 'tree' }
-  if (props.query) filter.query = props.query
-  else filter.parentId = props.parentId ?? 'root'
-  return filter
-}, () => props.revision)
-const expanded = reactive(new Set<string>())
-function toggle(id: string) {
-  if (expanded.has(id)) expanded.delete(id)
-  else expanded.add(id)
-}
-
+const emit = defineEmits<{ open: [id: string], changed: [], tag: [name: string] }>()
+const page = computed(() => props.tasks.page(props.location))
+const nested = computed(() => 'branch' in props.location)
 </script>
 
 <template>
-  <ul v-if="items.length" :class="parentId ? 'ps-4 sm:ps-7' : ''">
-    <li v-for="entry in items" :key="entry.id">
+  <ul v-if="page.items.length" :class="nested ? 'ps-4 sm:ps-7' : ''">
+    <li v-for="entry in page.items" :key="entry.id">
       <PlannerRow
-        :entry="entry" :sections="sections" :time-zone="timeZone" :tree="!query" :expanded="expanded.has(entry.id)"
-        @toggle="toggle(entry.id)" @open="emit('open', $event)" @changed="emit('changed')"
+        :entry="entry" :sections="sections" :time-zone="timeZone"
+        :task="{ path: nested ? [] : entry.path, headingDay, colors: entry.tagColors }"
+        :selection="selection?.selected.has(entry.id)" :selection-locked="selectionLocked"
+        :tree="!filtering && entry.undatedCount > 0" :expanded="tasks.expanded.has(entry.id)"
+        @toggle="tasks.toggleBranch(entry.id)" @open="emit('open', $event)" @changed="emit('changed')"
+        @tag="emit('tag', $event)" @select="selection?.toggle(entry)"
+        @marking="tasks.startMark(location, entry, $event)" @marked="(checked, result) => tasks.finishMark(entry.id, checked, result)"
       />
       <PlannerBranch
-        v-if="!query && entry.childCount && expanded.has(entry.id)" :parent-id="entry.id"
-        :sections="sections" :time-zone="timeZone" :revision="revision"
-        @open="emit('open', $event)" @changed="emit('changed')"
+        v-if="!filtering && entry.undatedCount && tasks.expanded.has(entry.id)" :location="{ branch: entry.id }"
+        :sections="sections" :time-zone="timeZone" :tasks="tasks" :filtering="filtering"
+        :selection="selection" :selection-locked="selectionLocked"
+        @open="emit('open', $event)" @changed="emit('changed')" @tag="emit('tag', $event)"
       />
     </li>
   </ul>
-  <p v-else-if="query && !hideEmpty && !loading && !failed" role="status" class="py-4 text-sm text-muted">Ничего не найдено</p>
-  <UButton v-if="failed || more" variant="link" class="px-0" :loading="loading" @click="fetchPage(!failed)">
-    {{ failed ? 'Не удалось загрузить. Повторить' : 'Показать ещё' }}
-  </UButton>
+  <UButton
+    v-if="page.next" type="button" variant="link" class="min-h-11 px-0"
+    :disabled="tasks.loading.value" @click="tasks.more(location)"
+  >Показать ещё</UButton>
 </template>

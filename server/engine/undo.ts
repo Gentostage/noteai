@@ -245,7 +245,7 @@ export async function reverseGroups(tx: Tx, target: UndoTarget, timeZone: string
     const changes: Change[] = []
     const legacy: Change[] = []
     for (const entry of entries) {
-      await access?.changeOwner(entry, setupRules)
+      await access?.changeOwner(entry, setupRules, entries)
       // Между шагами одного сообщения могла пройти чужая правка. Внутри цепочки
       // сверяем исходные версии из журнала, поскольку отмена уже повысила текущую.
       const owner = entry.kind === 'rule' || entry.kind === 'entry' ? null : entry.parentId

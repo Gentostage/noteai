@@ -26,7 +26,7 @@ function bounds(row: EntryPeriod, timeZone: string) {
   return { start: Date.parse(row.startAt!), end: Date.parse(row.endAt ?? row.startAt!) }
 }
 
-function outside(parent: Node, child: Node, timeZone: string) {
+export function outside(parent: EntryPeriod, child: EntryPeriod, timeZone: string) {
   if (parent.startDate && child.startDate) {
     return child.startDate < parent.startDate || (child.endDate ?? child.startDate) > (parent.endDate ?? parent.startDate)
   }
@@ -58,7 +58,7 @@ function rejectBounds(parent: Node, children: Node[], timeZone: string, shorteni
     : 'идёт с ' + point(whole.start) + ' до ' + point(whole.end)
   const names = children.slice(0, 5).map(row => '«' + row.title + '»').join(', ')
   const extra = children.length > 5 ? ' и ещё ' + (children.length - 5) : ''
-  const message = name + ' ' + interval + '. ' + names + extra + (children.length === 1 ? ' не помещается.' : ' не помещаются.')
+  const message = name + ' ' + interval.replace(/\.$/, '') + '. ' + names + extra + (children.length === 1 ? ' не помещается.' : ' не помещаются.')
   const details = {
     parent: { id: parent.id, title: parent.title, version: parent.version, startDate: parent.startDate, endDate: parent.endDate,
       startAt: parent.startAt && new Date(parent.startAt).toISOString(), endAt: parent.endAt && new Date(parent.endAt).toISOString() },
@@ -132,8 +132,12 @@ export async function checkEntryTree(tx: Tx, changes: Change[] | 'archive', time
   const byId = new Map(rows.map(row => [row.id, row]))
   const invalid = new Map<Node, Node[]>()
   for (const row of rows) {
-    if (!row.knownTags || ((row.dueDate || row.shelvedAt || row.tags.length) && (row.area !== 'boards' || row.folder))) {
-      throw new EngineError('DEPENDENCY', 'Проверьте теги, срок и архив карточки доски.')
+    const card = row.area === 'boards' && !row.folder
+    if (!row.knownTags || (row.tags.length && !card && (row.area !== 'planner' || row.expiresAt))) {
+      throw new EngineError('DEPENDENCY', 'Проверьте теги записи.')
+    }
+    if ((row.dueDate || row.shelvedAt) && !card) {
+      throw new EngineError('DEPENDENCY', 'Проверьте срок и архив карточки доски.')
     }
     if (row.color && (row.area !== 'boards' || !row.folder || !row.parentId)) {
       throw new EngineError('DEPENDENCY', 'Цвет можно выбрать только у колонки доски.')

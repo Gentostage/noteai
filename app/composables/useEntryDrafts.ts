@@ -27,9 +27,10 @@ function context({ area, parentId, labelSectionId, expiresAt, board }: EntryCont
 // У двух одинаковых [[названий]] могут быть разные цели. Для безопасного
 // переноса правки на новую версию карточки сохраняем и исходные привязки.
 export function draftEntry({ entry, path, links }: EntryDetail): DraftEntry {
-  if (entry.area !== 'boards' || !path[0]) return entry
+  const board = entry.area === 'boards' && path[0]
+  if (!board && (entry.area !== 'planner' || entry.expiresAt)) return entry
   return {
-    ...entry, board: { id: path[0].id, cardId: entry.id },
+    ...entry, ...(board && { board: { id: board.id, cardId: entry.id } }),
     links: links.flatMap(({ at, targetId }) => targetId ? [{ at, targetId }] : []),
   }
 }
@@ -44,13 +45,16 @@ function sameChecks(left: number[] | null, right: number[] | null) {
   return left.length === right.length && left.every((index, i) => index === right[i])
 }
 
+function sameFields(values: EntryFields, base: EntryFields) {
+  return values.title.trim() === base.title && values.body === base.body
+    && values.startDate === base.startDate && values.endDate === base.endDate
+    && values.startAt === base.startAt && values.endAt === base.endAt && values.done === base.done
+    && (values.reminder ?? null) === (base.reminder ?? null)
+    && sameChecks(values.checkedLines, base.checkedLines) && sameLinks(values.links, base.links)
+}
+
 export function entryDirty({ values, base, pending, conflict }: EntryDraft) {
-  return !!pending || !!conflict || values.title.trim() !== base.title || values.body !== base.body
-    || values.startDate !== base.startDate || values.endDate !== base.endDate
-    || values.startAt !== base.startAt || values.endAt !== base.endAt || values.done !== base.done
-    || (values.reminder ?? null) !== (base.reminder ?? null)
-    || !sameChecks(values.checkedLines, base.checkedLines)
-    || !sameLinks(values.links, base.links)
+  return !!pending || !!conflict || !sameFields(values, base)
 }
 
 export function entryValidation({ title, body, startDate, endDate, startAt, endAt }: EntryFields) {
@@ -83,9 +87,14 @@ export function useEntryDrafts() {
     context,
     dirty: entryDirty,
     validate: (values, draft) => draft.area === 'boards' && !values.title.trim() ? 'Укажите название карточки.' : entryValidation(values),
-    // Перенос или новая связь увеличивают версию, но не меняют редактируемые поля.
-    canRebase: (draft, remote) => draft.area === 'boards' && remote.area === 'boards'
-      && draft.base.title === remote.title && draft.base.body === remote.body && sameLinks(draft.base.links, remote.links),
+    canRebase(draft, remote) {
+      if (draft.area !== remote.area) return false
+      if (draft.area === 'boards') {
+        return draft.base.title === remote.title && draft.base.body === remote.body && sameLinks(draft.base.links, remote.links)
+      }
+      // Теги и важность могут измениться в другом окне во время правки текста.
+      return draft.area === 'planner' && !draft.expiresAt && !remote.expiresAt && sameFields(remote, draft.base)
+    },
     read: async id => draftEntry(await api<EntryDetail>('/planner/entries?' + new URLSearchParams({ id }))),
     prepare,
     async write(pending, editId) {

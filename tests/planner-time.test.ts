@@ -42,6 +42,16 @@ it('считает длительность, допускает касание �
   expect(await read(refs.b!)).toMatchObject({ version: 1 })
 })
 
+it('отделяет имя подзаписи от даты одной точкой в отказе с предложением продлить родителя', async () => {
+  const { refs } = await changeEntries([
+    { op: 'create', title: 'Ремонт', ref: 'parent' },
+    { op: 'create', title: 'Краска', parentId: '$parent', startDate: '2032-05-03' },
+  ], context())
+  const error = await rejected([{ op: 'update', id: refs.parent!, expectedVersion: 1, startDate: '2032-05-05' }])
+  expect(error.message).toMatch(/5 мая 2032\sг\. «Краска»/)
+  expect(error.details.extension).toBeDefined()
+})
+
 it('проверяет всю ветку при переносе через предка без даты и продлении, в том числе при отмене', async () => {
   const { refs } = await changeEntries([
     { op: 'create', title: 'Лаборатория', startAt: at('10:00'), endAt: at('17:00'), ref: 'root' },

@@ -20,8 +20,19 @@ export function describeChange(changes: Change[], { affectsChat = false, byMessa
     switch (kind) {
       case 'tag':
         targets.add('boards')
+        targets.add('planner')
+        allEntries = true
         break
       case 'entry':
+        // Счётчики удаления тега общие для обеих областей.
+        if ('body' in after) {
+          const old = before && 'body' in before && !before.archived ? before.tags : undefined
+          const next = after.archived ? undefined : after.tags
+          if ((old?.join() ?? '') !== (next?.join() ?? '')) {
+            targets.add('planner')
+            targets.add('boards')
+          }
+        }
         // Переименование доски и перенос колонки меняют подпись всех обратных ссылок её карточек.
         if (before && 'body' in before && 'body' in after && after.area === 'boards' && after.folder
           && (before.parentId !== after.parentId || (!after.parentId && before.title !== after.title))) allEntries = true

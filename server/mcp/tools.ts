@@ -26,6 +26,7 @@ export const mcpTools = agentTools.map(({ spec, write }) => {
   if (name === 'findEntries') {
     description = 'folder=true — папки, folder=false — записи. list=titles ищет цели ссылок среди заметок и дел. '
       + 'С list=titles допустимы только query и offset, параметр area запрещён. Карточки ищи через area=boards и query. '
+      + 'list=overdue с query и tag вернёт просроченные дела и команду moveAll для переноса на сегодня. '
       + 'В parentId передай UUID доски для поиска колонок или UUID колонки для поиска её карточек.'
     for (const id of ['parentId', 'labelSectionId']) properties[id] = { type: ['string', 'null'], format: 'uuid' }
   }
@@ -138,7 +139,11 @@ export async function executeAgentTool(
 export function agentFailure(log: AgentCallInput, error: unknown, signal: AbortSignal) {
   if (signal.aborted) return failureResult(log, signal.reason.name === 'TimeoutError' ? 'TIMEOUT' : 'ABORTED')
   if (error instanceof HttpError || (error instanceof EngineError && error.code !== 'DATABASE')) {
-    return failureResult(log, error.code, error.message, error instanceof EngineError ? error.validationReason : undefined)
+    const failure = failureResult(log, error.code, error.message, error instanceof EngineError ? error.validationReason : undefined)
+    if (error instanceof EngineError && error.code === 'VALIDATION' && error.details.blocked) {
+      failure.value = { code: error.code, message: error.message, details: error.details }
+    }
+    return failure
   }
   logFailure('команда агента', error)
   return failureResult(log, 'INTERNAL')

@@ -1,4 +1,4 @@
-import type { Ref } from 'vue'
+import { watch, type Ref } from 'vue'
 
 export type ArrangePoint = { x: number, y: number }
 export type ArrangeScroll = { element: Element, axis: 'x' | 'y', edge: number, speed: number }
@@ -97,7 +97,7 @@ function scrollNearEdge({ element, axis, edge: maximumEdge, speed }: ArrangeScro
 
 export function useArrangeGesture(
   root: Readonly<Ref<HTMLElement | null>>,
-  prepare: (target: EventTarget | null, input: Gesture['input']) => ArrangeGestureAction | undefined,
+  prepare: (target: EventTarget | null, input: Gesture['input'], point: ArrangePoint) => ArrangeGestureAction | undefined,
 ) {
   let gesture: Gesture | undefined
   let suppressClick = false
@@ -205,7 +205,7 @@ export function useArrangeGesture(
   }
 
   function start(node: HTMLElement, target: EventTarget | null, point: ArrangePoint, id: number, input: Gesture['input']) {
-    const action = prepare(target, input)
+    const action = prepare(target, input, point)
     if (!action) return
     const current: Gesture = {
       id, input, node, action, origin: point, point,

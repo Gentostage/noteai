@@ -6,8 +6,8 @@ import {
   entryLines, type EntryArea, type EntryCommand, type EntryDetail, type EntryExtension,
   type EntryPeriod,
 } from '#shared/planner'
-import { effectiveReminder, reminderLabels, reminderOptions } from '#shared/reminders'
-import { entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
+import { effectiveReminder, reminderLabels } from '#shared/reminders'
+import { draftEntry, entryValidation, type EntryDraft, type EntryFields } from '~/composables/useEntryDrafts'
 import type { EntryTarget } from '~/composables/usePlannerPages'
 import { calendarPeriod, calendarTime } from '~/utils/plannerCalendar'
 
@@ -52,8 +52,7 @@ watch([draft, notebook], ([item, isNote]) => {
 })
 const editor = useTemplateRef('editor')
 const backButton = useTemplateRef('backButton')
-const dateButton = useTemplateRef('dateButton')
-const timeButton = useTemplateRef('timeButton')
+const entryActions = useTemplateRef('entryActions')
 const chooseTime = ref(false)
 const titleBox = useTemplateRef('titleBox')
 const textBox = useTemplateRef('textBox')
@@ -69,6 +68,7 @@ let proposedDate: EntryPeriod | undefined
 let proposedMove: EntryCommand | undefined
 const action = useEntryAction(() => emit('changed'))
 const { send, pending } = action
+const metadataBusy = computed(() => entryActions.value?.busy === true)
 const uploading = ref(false)
 const { links, choices, opening, follow, bindTarget, prepareNavigation, manageable, dirty, values } =
   useEntryLinks(props.store, draft, detail, uploading, failed, action, openRelated)
@@ -79,23 +79,8 @@ const showStatus = computed(() => dirty.value || validation.value || draft.value
 const label = computed(() => props.sections.find(section => section.id === draft.value?.labelSectionId)?.name)
 const clock = computed(() => calendarTime(props.timeZone))
 const period = computed(() => values.value && calendarPeriod(values.value, clock.value))
-const reminder = computed(() => values.value && (values.value.startAt || values.value.startDate)
-  ? effectiveReminder(values.value.reminder, !!values.value.startAt)
-  : undefined)
-const reminderMenu = computed<DropdownMenuItem[]>(() => {
-  const timed = !!values.value?.startAt
-  const usual = effectiveReminder(null, timed)
-  return reminderOptions(timed).map(option => ({
-    type: 'checkbox',
-    label: reminderLabels[option],
-    checked: option === reminder.value,
-    onSelect: () => {
-      if (option !== reminder.value) edit({ reminder: option === usual ? null : option })
-    },
-  }))
-})
 const name = computed(() => values.value?.title || values.value?.body.split(/\r?\n/)[0]?.slice(0, 60) || 'Запись')
-defineExpose({ name, find, toggleNoteMode, editing: computed(() => dirty.value || !!draft.value?.busy || pending.value || uploading.value || !!modal.value) })
+defineExpose({ name, find, toggleNoteMode, editing: computed(() => dirty.value || !!draft.value?.busy || pending.value || metadataBusy.value || uploading.value || !!modal.value) })
 watch(() => values.value?.title, async (title) => {
   const field = titleBox.value?.textareaRef
   if (!field || field !== document.activeElement || title === undefined || field.value === title) return
@@ -215,6 +200,7 @@ async function addLine() {
 async function load(initial = false) {
   const id = draft.value?.id ?? props.target.id
   if (!id || pending.value || draft.value?.busy) return
+  invalidated.value = false
   request?.abort()
   const controller = new AbortController()
   request = controller
@@ -224,8 +210,9 @@ async function load(initial = false) {
     if (controller.signal.aborted || (draft.value?.version ?? 0) > data.entry.version) return
     if (data.entry.folder) return emit('back')
     if (data.entry.expiresAt && !dirty.value) return emit('quick', id)
-    if (!draft.value) draft.value = props.store.begin(data.entry.parentId, data.entry)
-    else props.store.reconcile(draft.value, data.entry)
+    const entry = draftEntry(data)
+    if (!draft.value) draft.value = props.store.begin(entry.parentId, entry)
+    else props.store.reconcile(draft.value, entry)
     if (draft.value.values.body === data.entry.body && !dirty.value) links.value = data.links
     detail.value = data
     if (initial) {
@@ -294,9 +281,8 @@ watch(() => props.updates, (updates) => {
 })
 // Не теряем уведомление, если другой клиент успел сохранить правку между
 // фиксацией нашего запроса и его ответом. При выборе периода проверится исходная версия.
-watch([invalidated, () => draft.value?.busy, () => draft.value?.pending, pending, modal], () => {
-  if (!invalidated.value || draft.value?.busy || draft.value?.pending || pending.value || modal.value === 'date') return
-  invalidated.value = false
+watch([invalidated, () => draft.value?.busy, () => draft.value?.pending, pending, metadataBusy, modal], () => {
+  if (!invalidated.value || draft.value?.busy || draft.value?.pending || pending.value || metadataBusy.value || modal.value === 'date') return
   void load()
 })
 
@@ -342,8 +328,7 @@ function openDates(time = false) {
 watch(modal, (value, previous) => {
   clearProblem()
   if (!value && previous === 'date') void nextTick(() => {
-    const target = chooseTime.value && timeButton.value ? timeButton.value : dateButton.value
-    target?.$el.focus({ preventScroll: true })
+    entryActions.value?.focusDate(chooseTime.value)
     void load()
   })
 })
@@ -425,6 +410,9 @@ const menu = computed<DropdownMenuItem[][]>(() => {
   ]
   if (current.values.checkedLines) actions.push({ label: 'Изменить список', onSelect: () => { void textBox.value?.startEditing() } })
   if (!current.id) return [actions]
+  if (current.area === 'planner' && !current.expiresAt) {
+    actions.push({ label: 'Сделать копию', disabled: entryActions.value?.metadataLocked, onSelect: () => { void entryActions.value?.copy() } })
+  }
   if (notebook.value) {
     actions.push({ label: 'Прошлые версии', onSelect: () => { void openVersions() } })
     // У только что созданной заметки есть квитанция, но ещё нет снимка чтения.
@@ -536,24 +524,11 @@ const menu = computed<DropdownMenuItem[][]>(() => {
                 />
               </div>
             </div>
-            <div v-if="!notebook" class="flex min-w-0 flex-wrap items-center gap-x-3 text-sm text-muted">
-              <UButton
-                ref="dateButton" variant="link" class="min-h-11 min-w-0 px-0 text-start wrap-anywhere" data-testid="planner-set-date"
-                @click="openDates()"
-              >{{ period || 'Дата и время' }}</UButton>
-              <UDropdownMenu v-if="reminder && !draft.conflict" :items="reminderMenu" :content="{ align: 'start' }">
-                <UButton
-                  type="button" title="Напоминание" :aria-label="`Напоминание — ${reminderLabels[reminder]}`"
-                  icon="i-lucide-bell" variant="ghost" :color="reminder === 'off' ? 'neutral' : 'primary'"
-                  class="min-h-11 shrink-0 gap-1.5 px-2" :class="{ 'text-muted': reminder === 'off' }"
-                >{{ reminderLabels[reminder] }}</UButton>
-              </UDropdownMenu>
-              <UButton
-                v-if="values.startDate" ref="timeButton" variant="link" class="min-h-11 shrink-0 px-0"
-                @click="openDates(true)"
-              >Задать время</UButton>
-              <span v-if="label" class="min-w-0 truncate">{{ label }}</span>
-            </div>
+            <PlannerEntryActions
+              v-if="!notebook" ref="entryActions" :draft="draft" :entry="detail?.entry" :period="period" :label="label"
+              :locked="pending || uploading" :updates="updates" :prepare="prepareNavigation" :send="send" :reload="load"
+              @date="openDates" @reminder="edit({ reminder: $event })" @copied="id => openRelated(id, 'planner')"
+            />
             <LazyNotebookEditor
               v-if="richText" :key="draft.area" ref="markdown" :text="values.body" :autofocus="!!target.title"
               :note-title="notebook ? values.title : undefined" :desktop="desktop" :read-only="viewingNote"

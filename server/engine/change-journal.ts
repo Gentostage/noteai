@@ -64,7 +64,7 @@ async function authorizePreviousChanges(tx: Tx, operation: Operation, { refs, un
   }
   for (const entry of entries) {
     if (entry.kind === 'entry' || entry.kind === 'tag' || entry.kind === 'goal' || entry.kind === 'table_filter'
-      || isTableLayoutChange(entry) || isOptionColorChange(entry)) await access.changeOwner(entry)
+      || isTableLayoutChange(entry) || isOptionColorChange(entry)) await access.changeOwner(entry, undefined, entries)
     else if (entry.kind === 'rule') {
       if (!('ruleSuggestionId' in operation)) await access.changeOwner(entry, setupRules)
     }

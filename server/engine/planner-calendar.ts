@@ -9,36 +9,17 @@ import {
 import type { PlannerUpcomingItem } from '../../shared/upcoming'
 import { withTransaction, type Tx } from '../db'
 import { entries, sections } from '../db/schema'
-import { activeEntry, countedEntries, entryCounts, entryPreviewColumns, entryPreviews } from './entry-read'
+import { activeEntry, countedEntries, entryCounts, entryPreviewColumns, entryPreviews, listedEntry } from './entry-read'
 import { parse } from './errors'
-import { throughNow, type QueryCalendar } from './query/events'
+import { entryDates, isPlannerOverdue, plannerToday } from './planner-dates'
+import { overdueSelection } from './planner-tasks'
+import type { QueryCalendar } from './query/events'
 import { queryCalendar } from './query/filters'
 import { formatDate } from './query/labels'
 
-function entryDates(calendar: QueryCalendar) {
-  const startDate = sql`coalesce(${entries.startDate}, ${entries.endDate})`
-  const endDate = sql`coalesce(${entries.endDate}, ${entries.startDate})`
-  const startAt = sql`coalesce(${entries.startAt}, ${entries.endAt})`
-  const endAt = sql`coalesce(${entries.endAt}, ${entries.startAt})`
-  const localDay = (instant: SQL) => sql`(${instant} AT TIME ZONE ${calendar.timeZone})::date`
-  // У интервала в 00:00 нет длительности на следующем дне. Для момента оставляем саму дату.
-  const lastInstant = sql`case when ${endAt} > ${startAt} then ${endAt} - interval '1 microsecond' else ${endAt} end`
-  const today = throughNow('date', calendar)
-  const now = throughNow('datetime', calendar)
-  return {
-    startDay: sql`coalesce(${startDate}, ${localDay(startAt)})`,
-    endDay: sql`coalesce(${endDate}, ${localDay(lastInstant)})`,
-    passed: sql`CASE WHEN ${endDate} IS NOT NULL THEN ${endDate} < ${today} ELSE ${endAt} < ${now} END`,
-    future: sql`CASE WHEN ${startDate} IS NOT NULL THEN ${startDate} > ${today} ELSE ${startAt} > ${now} END`,
-    startAt,
-    endAt,
-    now,
-  }
-}
-
 const parent = alias(entries, 'entry_parent')
 
-function readDatedEntries(tx: Tx, calendar: QueryCalendar, dates: ReturnType<typeof entryDates>, filter: SQL) {
+function readDatedEntries(tx: Tx, calendar: QueryCalendar, dates: ReturnType<typeof entryDates>, filter: SQL, isOverdue = sql`false`) {
   const totals = countedEntries(tx, calendar.now)
   return tx.select({
     ...entryPreviewColumns,
@@ -48,11 +29,12 @@ function readDatedEntries(tx: Tx, calendar: QueryCalendar, dates: ReturnType<typ
     endDay: sql<string>`${formatDate(dates.endDay, 'date')}`,
     passed: sql<boolean>`${dates.passed}`,
     future: sql<boolean>`${dates.future}`,
+    overdue: sql<boolean>`${isOverdue}`,
   }).from(entries)
     .leftJoin(totals, eq(totals.parentId, entries.id))
     .leftJoin(parent, and(eq(parent.id, entries.parentId), activeEntry(parent, calendar.now)))
     .leftJoin(sections, and(eq(sections.id, entries.labelSectionId), eq(sections.archived, false)))
-    .where(and(eq(entries.area, 'planner'), activeEntry(entries, calendar.now), filter))
+    .where(and(eq(entries.area, 'planner'), listedEntry(calendar.now), filter))
 }
 
 export async function readPlannerUpcoming(
@@ -72,7 +54,7 @@ export async function readPlannerUpcoming(
       WHERE ${activeEntry(entries, calendar.now)} AND ${visible} AND boundary.instant > ${dates.now}
     `)
   }
-  return rows.map(({ contextLabel, startDay, endDay, passed, future, ...entry }) => {
+  return rows.map(({ contextLabel, startDay, endDay, passed, future, overdue: _overdue, ...entry }) => {
     const instant = passed ? entry.endAt ?? entry.startAt : entry.startAt ?? entry.endAt
     return {
       id: entry.id, version: entry.version, collectionId: null, sectionId, label: entryTitle(entry), contextLabel, entry,
@@ -112,15 +94,16 @@ export async function plannerCalendar(input: unknown, {
   const range = parse(plannerCalendarSchema, input)
   const calendar = queryCalendar(timeZone, now)
   const dates = entryDates(calendar)
+  const today = plannerToday(calendar)
+  const isOverdue = isPlannerOverdue(dates.endDay, today)
   return withTransaction(pool, async (tx) => {
     const rows = await readDatedEntries(tx, calendar, dates, sql`
-      ((${dates.endDay} >= ${range.from}::date AND ${dates.startDay} <= ${range.to}::date)
-      OR (${entries.done} IS FALSE AND ${dates.passed}))
-    `)
+      ((${dates.endDay} >= ${range.from}::date AND ${dates.startDay} <= ${range.to}::date) OR (${isOverdue}))
+    `, isOverdue)
     // Подзадачи без срока идут под родителем. Для периода не дублируем их в каждом дне.
     const parents = rows.filter(row => row.taskCount).map(row => row.id)
     const undatedTasks = parents.length ? await entryPreviews(tx, calendar.now).where(and(
-      activeEntry(entries, calendar.now), sql`${entries.parentId} = ANY(${sql.param(parents)}::uuid[])`,
+      eq(entries.area, 'planner'), listedEntry(calendar.now), sql`${entries.parentId} = ANY(${sql.param(parents)}::uuid[])`,
       isNotNull(entries.done), isNull(entries.startDate), isNull(entries.startAt),
     )).orderBy(entries.position, entries.id) : []
 
@@ -130,12 +113,11 @@ export async function plannerCalendar(input: unknown, {
       if (items) items.push(item)
       else days.set(date, [item])
     }
-    const overdue = rows.filter(row => row.done === false && row.passed)
+    const overdue = rows.filter(row => row.overdue)
       .sort((a, b) => a.endDay.localeCompare(b.endDay)
         || (a.endAt ?? a.startAt ?? '').localeCompare(b.endAt ?? b.startAt ?? '') || a.id.localeCompare(b.id))
     rows.sort((a, b) => entryTime(a).localeCompare(entryTime(b)) || a.id.localeCompare(b.id))
-    for (const { startDay, endDay, passed, future: _future, contextLabel, ...entry } of rows) {
-      if (entry.done === false && passed) continue
+    for (const { startDay, endDay, passed: _passed, future: _future, overdue: _overdue, contextLabel, ...entry } of rows) {
       let day = startDay < range.from ? range.from : startDay
       const last = endDay > range.to ? range.to : endDay
       const item: PlannerCalendarEntry = { kind: 'entry', contextLabel, entry }
@@ -149,7 +131,8 @@ export async function plannerCalendar(input: unknown, {
     for (const { date, ...card } of cards) addToDay(date, { kind: 'boardCard', ...card })
     return {
       undatedTasks,
-      overdue: overdue.map(({ startDay: _startDay, endDay: _endDay, passed: _passed, future: _future, contextLabel, ...entry }) =>
+      overdueSelection: overdueSelection(today, {}, overdue),
+      overdue: overdue.map(({ startDay: _startDay, endDay: _endDay, passed: _passed, future: _future, overdue: _overdue, contextLabel, ...entry }) =>
         ({ kind: 'entry', contextLabel, entry })),
       days: [...days].sort(([a], [b]) => a.localeCompare(b)).map(([date, items]) => ({ date, items })),
     }

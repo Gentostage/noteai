@@ -19,6 +19,7 @@ function entry(patch: Partial<Entry> = {}): Entry {
     body: '',
     related: [],
     tags: [],
+    important: false,
     dueDate: null,
     shelvedAt: null,
     color: null,
@@ -125,6 +126,14 @@ describe('Markdown экспорта', () => {
     expect(plannerMarkdown(item, 'Europe/Moscow')).toBe('\uFEFF---\r\nstartDate: "2026-03-29"\r\n' + original)
     expect(plannerMarkdown(entry({ body: '---\ntags: [планы, тест]\n---', done: true }), 'UTC'))
       .toBe('---\ndone: true\ntags: [планы, тест]\n---')
+  })
+
+  it('добавляет важность и названия тегов с безопасным представлением в YAML', () => {
+    const item = entry({ body: 'Текст события', important: true })
+    expect(plannerMarkdown(item, 'UTC', ['Рисунок: "контур"', 'Лист #1']))
+      .toBe('---\nimportant: true\ntags: ["Рисунок: \\"контур\\"","Лист #1"]\n---\n\nТекст события')
+    const header = '---\ntags: [планы]\nimportant: false\n---\n'
+    expect(plannerMarkdown({ ...item, body: header + item.body }, 'UTC', ['Разметка'])).toBe(header + item.body)
   })
 
   it.each([

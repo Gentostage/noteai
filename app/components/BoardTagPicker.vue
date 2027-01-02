@@ -2,12 +2,12 @@
 import { boardColorNames, boardColors, boardPalette, maxCardTags, type BoardColor, type BoardTag } from '#shared/boards'
 import { tagName, type EntryCommand } from '#shared/planner'
 
-type CardUpdate = Extract<EntryCommand, { op: 'update' }>
+type EntryUpdate = Extract<EntryCommand, { op: 'update' }>
 const props = defineProps<{
   tags: BoardTag[]
   selected: string[]
   locked: boolean
-  updateCard: (patch: Pick<CardUpdate, 'addTags' | 'removeTags'>) => Promise<boolean>
+  updateEntry: (patch: Pick<EntryUpdate, 'addTags' | 'removeTags'>) => Promise<boolean>
   updateTag: (command: Extract<EntryCommand, { op: 'updateTag' | 'deleteTag' }>) => Promise<boolean>
 }>()
 
@@ -29,9 +29,9 @@ const editing = shallowRef<BoardTag>()
 const nextName = ref('')
 const validRename = computed(() => tagName.safeParse(nextName.value))
 const deletion = shallowRef<BoardTag>()
-const deletionDescription = computed(() => deletion.value?.cardCount
-  ? `Тег исчезнет со всех карточек с этой меткой. Сейчас их ${deletion.value.cardCount}.`
-  : 'Сейчас карточек с этим тегом нет.')
+const deletionDescription = computed(() => deletion.value
+  ? `Карточек ${deletion.value.cardCount} · Дел ${deletion.value.taskCount}`
+  : '')
 
 watch(tagsById, (tags) => {
   if (deletion.value && !tags.has(deletion.value.id)) deletion.value = undefined
@@ -69,7 +69,7 @@ async function submit() {
     return
   }
   if (full.value) return
-  const saved = await props.updateCard({ addTags: [id ? { id } : validName.value.data] })
+  const saved = await props.updateEntry({ addTags: [id ? { id } : validName.value.data] })
   if (saved && query.value === currentQuery) query.value = ''
 }
 
@@ -78,7 +78,7 @@ async function toggle(tag: BoardTag) {
   const selected = selectedIds.value.has(tag.id)
   if (!selected && full.value) return
   const currentQuery = query.value
-  const saved = await props.updateCard(selected ? { removeTags: [{ id: tag.id }] } : { addTags: [{ id: tag.id }] })
+  const saved = await props.updateEntry(selected ? { removeTags: [{ id: tag.id }] } : { addTags: [{ id: tag.id }] })
   if (saved && query.value === currentQuery) query.value = ''
 }
 
@@ -123,9 +123,11 @@ async function rename() {
 async function remove() {
   const tag = deletion.value
   if (!tag || props.locked) return
-  if (await props.updateTag({ op: 'deleteTag', id: tag.id, expectedVersion: tag.version, expectedCardCount: tag.cardCount })) {
-    deletion.value = undefined
-  }
+  const saved = await props.updateTag({
+    op: 'deleteTag', id: tag.id, expectedVersion: tag.version,
+    expectedCardCount: tag.cardCount, expectedTaskCount: tag.taskCount,
+  })
+  if (deletion.value === tag) deletion.value = saved ? undefined : tagsById.value.get(tag.id)
 }
 </script>
 
@@ -153,7 +155,7 @@ async function remove() {
             class="h-11 w-full rounded-lg bg-elevated px-2.5 text-base outline-primary"
           >
           <p v-if="normalized && !validName.success" class="px-2.5 py-1 text-sm text-error">{{ validName.error.issues[0]?.message }}</p>
-          <p v-if="full" class="px-2.5 py-1 text-sm text-muted">В карточке может быть до {{ maxCardTags }} тегов.</p>
+          <p v-if="full" class="px-2.5 py-1 text-sm text-muted">Можно добавить до {{ maxCardTags }} тегов.</p>
           <button
             v-if="validName.success && !exact && !full" type="submit" :aria-disabled="locked"
             class="min-h-11 w-full rounded-lg px-2.5 text-start text-sm wrap-anywhere hover:bg-elevated"

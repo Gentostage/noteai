@@ -78,7 +78,7 @@ it('даёт агенту версии для правок тегов, пере�
     expect(column).toMatchObject({ id: refs.two, cardCount: 2, shelvedCount: 0 })
     expect(updated).toMatchObject({ name: 'Размер', version: 2 })
     await change(
-      { op: 'deleteTag', id: updated.id, expectedVersion: updated.version, expectedCardCount: updated.cardCount },
+      { op: 'deleteTag', id: updated.id, expectedVersion: updated.version, expectedCardCount: updated.cardCount, expectedTaskCount: updated.taskCount },
       { op: 'sortColumn', by: 'title', id: column.id, expectedVersion: column.version },
     )
     const { columns: [active] } = await board()

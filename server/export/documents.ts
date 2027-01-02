@@ -50,7 +50,7 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
     'id', 'area', 'folder', 'parentId', 'position', 'title', 'body', 'labelSectionId', 'done', 'doneAt',
     'startDate', 'endDate', 'startAt', 'endAt', 'reminder', 'reminderSetAt', 'reminderVersion',
     'expiresAt', 'checkedLines', 'version', 'createdBy', 'createdAt', 'updatedAt', 'pinned', 'editedAt', 'related',
-    'tags', 'dueDate', 'shelvedAt', 'color',
+    'tags', 'important', 'dueDate', 'shelvedAt', 'color',
   ])
   async function* documents() {
     const query = sql`${columns} where ${keep} order by ${entries.position}, ${entries.id}`
@@ -67,11 +67,12 @@ export async function* exportDocuments(tx: Tx, stage: Staging, now: Date, timeZo
         const quick = entry.expiresAt !== null
         const path = quick ? (new Date(entry.expiresAt!) > now ? quickPath : null) : paths.get(entry.id)!
         if (path && !quick && !entry.folder) {
+          const names = entry.tags.map(id => tagNames.get(id)).filter(name => name !== undefined)
           const contents = entry.area === 'boards' ? boardCardMarkdown(entry, {
-            tagNames: entry.tags.map(id => tagNames.get(id)).filter(name => name !== undefined),
+            tagNames: names,
             relatedTitles: entry.related.map(id => titles.get(id)).filter(title => title !== undefined),
           })
-            : entry.area === 'planner' ? plannerMarkdown(entry, timeZone) : entry.body
+            : entry.area === 'planner' ? plannerMarkdown(entry, timeZone, names) : entry.body
           await stage.write(path, contents)
         }
         rows.push({ ...entry, editedAt: entry.editedAt ?? entry.updatedAt, path })

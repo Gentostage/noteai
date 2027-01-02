@@ -105,6 +105,7 @@ export const entries = app.table('entries', {
   body: text().notNull().default(''),
   related: uuid().array().notNull().default(sql`'{}'::uuid[]`),
   tags: uuid().array().notNull().default(sql`'{}'::uuid[]`),
+  important: boolean().notNull().default(false),
   dueDate: date('due_date'),
   shelvedAt: instant('shelved_at'),
   color: text({ enum: boardColors }),
@@ -153,7 +154,9 @@ export const entries = app.table('entries', {
       then cardinality(${t.related}) <= ${sql.raw(String(maxEntryRelations))} and array_position(${t.related}, null) is null
     else false end`),
   check('entry_card', sql`(${t.area} = 'boards' and not ${t.folder}) or
-    (${t.dueDate} is null and ${t.shelvedAt} is null and cardinality(${t.tags}) = 0)`),
+    (${t.dueDate} is null and ${t.shelvedAt} is null
+      and (cardinality(${t.tags}) = 0 or (${t.area} = 'planner' and ${t.expiresAt} is null)))`),
+  check('entry_important', sql`not ${t.important} or (${t.area} = 'planner' and ${t.expiresAt} is null)`),
   check('entry_tags', sql`case
     when cardinality(${t.tags}) = 0 then true
     when array_ndims(${t.tags}) = 1 and array_lower(${t.tags}, 1) = 1
@@ -527,7 +530,7 @@ type RuleSnapshot = Omit<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>
   & Partial<Pick<Rule, 'sectionId' | 'title' | 'enabled' | 'createdBy'>>
 // В снимках до миграции 0009 остаются исходные графики. Их тоже можно отменять.
 // Прежние снимки журнала сохраняют форму записи на момент изменения.
-type LaterEntryFields = 'pinned' | 'editedAt' | 'related' | 'tags' | 'dueDate' | 'shelvedAt' | 'color'
+type LaterEntryFields = 'pinned' | 'editedAt' | 'related' | 'tags' | 'important' | 'dueDate' | 'shelvedAt' | 'color'
 export type PlannerEntry = Omit<typeof entries.$inferSelect, LaterEntryFields>
   & Partial<Pick<typeof entries.$inferSelect, LaterEntryFields>> & { links?: EntryBinding[] }
 export type Tag = typeof tags.$inferSelect

@@ -32,7 +32,8 @@ it('для каждой таблицы и каждого столбца живо
     saved(app.widgets, 'widgets', ['archived', 'dismissed'])
     saved(app.widgetTemplates, 'widgetTemplates', ['archived'])
     saved(app.rules, 'memory', ['archived'])
-    saved(app.entries, 'entries', ['archived', 'cleared_at']) // related сохраняет порядок, до 0029 подставляется пустой массив.
+    // Связи и теги сохраняют порядок. Архивы 1–6 восстанавливают важность как false.
+    saved(app.entries, 'entries', ['archived', 'cleared_at'])
     saved(app.entryLinks, 'entryLinks')
     saved(app.entryReminders, 'reminders', ['reminder_version']) // Из записи.
     saved(app.chats, 'chats')

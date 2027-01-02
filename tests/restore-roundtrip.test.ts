@@ -9,7 +9,7 @@ import type { InsideField } from '../shared/commands'
 import { formulaNow, formulaRows, setupFormulas } from '../scripts/eval/formulas'
 import { createChat } from '../server/assistant/chat'
 import { db } from '../server/db'
-import { chats, messages, widgets } from '../server/db/schema'
+import { chats, entries, messages, tags, widgets } from '../server/db/schema'
 import { applyPlan, changeEntries, changeNote, changeWidgets, describeCatalog, readNotebookPage, readOverview, readReminders, respondToReminders, runQuery, undoGroup, upcoming } from '../server/engine'
 import { saveFile } from '../server/files'
 import { localFiles } from '../server/files/storage'
@@ -65,7 +65,7 @@ it('восстанавливает заметки и чат из обоих пр
       await replace(pool, await pack(legacy))
       const restored = await capture(pool)
       expect(restored.data.entries[0]).toMatchObject({
-        ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt, related: [], tags: [],
+        ...old.entries[0], pinned: false, editedAt: old.entries[0].updatedAt, related: [], tags: [], important: false,
         dueDate: null, shelvedAt: null, color: null,
       })
       expect(restored.data.tags).toEqual([])
@@ -79,6 +79,64 @@ it('восстанавливает заметки и чат из обоих пр
     }
   }
 }))
+
+it('переносит важность и общие теги через формат 7 и читает формат 6 с тегами досок', () =>
+  withTemporaryDatabase(async (source) => {
+    const database = db(source)
+    const shared = randomUUID()
+    const archived = randomUUID()
+    const later = randomUUID()
+    await database.insert(tags).values([
+      { id: shared, name: 'Эскиз', color: 'green' },
+      { id: archived, name: 'Старый', color: 'blue', archived: true },
+      { id: later, name: 'Пробный', color: 'gray' },
+    ])
+    const event = randomUUID()
+    const board = randomUUID()
+    const column = randomUUID()
+    const card = randomUUID()
+    const ordered = [later, archived, shared]
+    await database.insert(entries).values([
+      { id: event, title: 'Выставка', body: 'Схемы и эскизы', startDate: '2033-06-11', important: true, tags: ordered },
+      { id: board, area: 'boards', folder: true, title: 'Мастерская' },
+      { id: column, area: 'boards', folder: true, title: 'Работа', parentId: board },
+      { id: card, area: 'boards', title: 'Обложка', parentId: column, tags: [shared] },
+    ])
+
+    const { data, bytes, parts } = await capture(source)
+    const markdownPath = 'Ежедневник/Выставка.md'
+    expect(data.formatVersion).toBe(7)
+    expect(data.tags).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: shared, name: 'Эскиз', color: 'green' }),
+      expect.objectContaining({ id: archived, name: 'Старый', archived: true }),
+    ]))
+    expect(data.entries).toMatchObject([
+      { id: event, done: null, important: true, tags: ordered },
+      { id: board, important: false, tags: [] },
+      { id: column, important: false, tags: [] },
+      { id: card, important: false, tags: [shared] },
+    ])
+    expect(parts.get(markdownPath)?.toString())
+      .toBe('---\nstartDate: "2033-06-11"\nimportant: true\ntags: ["Пробный","Эскиз"]\n---\n\nСхемы и эскизы')
+
+    await withTemporaryDatabase(async (target) => {
+      await replace(target, bytes)
+      const restored = await capture(target)
+      expect(restored.data).toEqual({ ...data, exportedAt: expect.any(String) })
+      expect(restored.parts.get(markdownPath)).toEqual(parts.get(markdownPath))
+      const old = structuredClone(data)
+      old.formatVersion = 6
+      await expect(replace(target, await pack(old))).rejects.toThrow('с версии 7')
+      for (const entry of old.entries) delete entry.important
+      old.entries[0].tags = []
+      await replace(target, await pack(old))
+      expect((await capture(target)).data).toEqual({
+        ...data,
+        exportedAt: expect.any(String),
+        entries: [{ ...data.entries[0], important: false, tags: [] }, ...data.entries.slice(1)],
+      })
+    })
+  }))
 
 it('переносит отдельную ширину карточки на Главной и читает архив без этой настройки', () =>
   withTemporaryDatabase(async (source) => {

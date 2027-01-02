@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { EntryPreview } from './planner'
+import type { OverdueSelection } from './planner-tasks'
 
 const calendarDate = z.iso.date().refine(date => !date.startsWith('0000-'), 'Укажите дату нашей эры.')
 const oneYear = 365 * 24 * 60 * 60 * 1000
@@ -16,6 +17,7 @@ export type PlannerCalendarItem = PlannerCalendarEntry | PlannerCalendarBoardCar
 
 export type PlannerCalendar = {
   overdue: PlannerCalendarEntry[]
+  overdueSelection: OverdueSelection
   days: { date: string, items: PlannerCalendarItem[] }[]
   undatedTasks: EntryPreview[]
 }

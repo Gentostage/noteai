@@ -264,6 +264,9 @@ const sections = computed(() => {
                     <span v-if="item.status === 'overdue'" class="block text-xs">Просрочено</span>
                   </span>
                   <span class="col-start-3 min-w-0 wrap-anywhere">
+                    <span v-if="item.collectionId === null && item.entry.important" role="img" aria-label="Важное">
+                      <UIcon name="i-lucide-flag" class="me-1 size-4 align-text-bottom text-warning" aria-hidden="true" />
+                    </span>
                     <InlineText :text="item.label" class="task-title" :data-done="done" />
                     <InlineText v-if="context && context !== item.label" :text="context" class="block text-[13px] text-muted" />
                   </span>

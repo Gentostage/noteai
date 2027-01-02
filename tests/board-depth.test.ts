@@ -100,7 +100,7 @@ it('отменяет сообщение и убирает только его н
   await changeEntries([
     { op: 'update', id: other, expectedVersion: 1, addTags: ['Общий'] },
     { op: 'updateTag', id: id('Окрашенный'), expectedVersion: 1, color: 'purple' },
-    { op: 'deleteTag', id: id('Удалённый'), expectedVersion: 1, expectedCardCount: 1 },
+    { op: 'deleteTag', id: id('Удалённый'), expectedVersion: 1, expectedCardCount: 1, expectedTaskCount: 0 },
   ], context())
 
   const undo = { ...context(scopes.boards), onCommit: vi.fn() }
@@ -135,12 +135,12 @@ it('меняет тег во всех досках, сверяет число к
   }
   const renamed = await changeEntries(change, ctx)
   expect(await changeEntries(change, ctx)).toEqual(renamed)
-  expect(ctx.onCommit).toHaveBeenCalledExactlyOnceWith({ targets: ['boards'] })
+  expect(ctx.onCommit).toHaveBeenCalledExactlyOnceWith({ targets: ['boards', 'planner'] })
   expect((await readBoard(other.board, context())).tags[0]).toMatchObject({ id, name: 'Акцент', color: 'green' })
   await expect(changeEntries(change, context())).rejects.toMatchObject(conflict)
   await undoGroup(renamed.groupId, context())
   expect(await current()).toMatchObject({ id, version: 3, name: 'Цвет' })
-  const remove = { op: 'deleteTag', id, expectedVersion: 3, expectedCardCount: 2 }
+  const remove = { op: 'deleteTag', id, expectedVersion: 3, expectedCardCount: 2, expectedTaskCount: 0 }
   await expect(changeEntries([{ ...remove, expectedCardCount: 1 }], context())).rejects.toMatchObject(conflict)
   const deletion = context()
   const removed = await changeEntries([remove], deletion)
