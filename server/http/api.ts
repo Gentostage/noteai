@@ -18,6 +18,7 @@ import { HttpError } from './errors'
 import { eventStreams } from './events'
 import { exportRoutes } from './export'
 import { fileRoutes } from './files'
+import { formulaRoutes } from './formulas'
 import { noteRoutes } from './notes'
 import { plannerRoutes } from './planner'
 import { restoreRoutes } from './restore'
@@ -76,6 +77,7 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
     home = homeReader(pool, timeZone)
     streams.restored(id, windowId)
   })
+  const formulas = formulaRoutes(context, currency)
   const notes = noteRoutes(context)
   const planner = plannerRoutes(context)
   const workspace = workspaceRoutes(context)
@@ -132,7 +134,10 @@ export function createApi(pool: Pool, chat: Chat, timeZone: string, currency: st
       case 'PATCH /api/sidebar': return workspace.renameGroup(request)
       case 'GET /api/catalog': return workspace.catalog()
       case 'POST /api/fields/archive-check': return workspace.fieldArchive(event)
+      case 'POST /api/formulas/records': return formulas.records(event)
+      case 'POST /api/formulas/preview': return formulas.preview(event)
       case 'POST /api/query': return workspace.query(event)
+      case 'POST /api/columns/preview': return workspace.columnPreview(event)
       case 'POST /api/records/selection': return workspace.recordSelection(event)
       case 'POST /api/records/batch': return workspace.editRecords(request)
       case 'POST /api/record-parts': return workspace.recordParts(event)

@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm'
+import { isTableColumnField } from '../../shared/table-columns'
 import type { Tx } from '../db'
 import { collections, fields, relations, sections, type Field } from '../db/schema'
+import { retainedFields } from '../engine/formula-inputs'
 import { column, relationTable, table } from '../engine/names'
 import { prepareQuery } from '../engine/query'
 import { queryCalendar } from '../engine/query/filters'
@@ -77,9 +79,11 @@ async function* edges(tx: Tx, signal: AbortSignal, links: (typeof relations.$inf
 export async function* exportTables(tx: Tx, stage: Staging, now: Date, timeZone: string) {
   const groups = await tx.select().from(sections).orderBy(sections.position, sections.id)
   const tables = await tx.select().from(collections).orderBy(collections.position, collections.id)
-  const columns = await tx.select().from(fields).orderBy(fields.position, fields.id)
+  const columns = retainedFields(await tx.select().from(fields).orderBy(fields.position, fields.id))
   const links = await tx.select().from(relations).orderBy(relations.position, relations.id)
   const byTable = Map.groupBy(columns, field => field.collectionId)
+  const byCollectionId = new Map(tables.map(table => [table.id, table]))
+  const byFieldId = new Map(columns.map(field => [field.id, field]))
   const directories = new Map<string, string>()
   for (const group of groups) {
     if (!group.builtin && !group.archived) {
@@ -99,7 +103,14 @@ export async function* exportTables(tx: Tx, stage: Staging, now: Date, timeZone:
   yield ',"sections":' + JSON.stringify(groups.map(group => ({
     ...group, path: group.builtin ? documentDirectories[group.builtin] + '/' : directories.has(group.id) ? directories.get(group.id) + '/' : null,
   })))
-  yield ',"collections":' + JSON.stringify(tables.map(item => ({ ...item, path: paths.get(item.id) ?? null })))
+  yield ',"collections":' + JSON.stringify(tables.map(item => ({
+    ...item, path: paths.get(item.id) ?? null,
+    columns: item.columns && item.columns.filter(({ fieldId }) => {
+      const field = byFieldId.get(fieldId)
+      const source = field && byCollectionId.get(field.collectionId)
+      return field && source && isTableColumnField(item, field, source, true)
+    }),
+  })))
   yield ',"fields":' + JSON.stringify(columns)
   yield ',"relations":' + JSON.stringify(links)
   yield* array('records', records(tx, stage.signal, tables.map(t => t.id), byTable))

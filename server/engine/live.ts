@@ -59,6 +59,9 @@ export function describeChange(changes: Change[], { affectsChat = false, byMessa
         targets.add('records')
         break
       default:
+        if (kind === 'field' && before && 'computed' in before && 'computed' in after && before.type !== after.type) {
+          targets.add('records')
+        }
         targets.add('catalog')
     }
   }

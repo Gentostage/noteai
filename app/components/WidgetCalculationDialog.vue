@@ -22,7 +22,8 @@ const calculations = computed(() => {
       const block = blocks.find(block => (block.kind === 'pair' || block.kind === 'caption' || block.kind === 'title') && block.slot === slot)
       const label = block?.kind === 'pair' ? block.label : block && 'text' in block ? block.text : undefined
       const limit = blocks.some(block => 'limit' in block && block.limit === slot)
-      return { slot, label: label || (limit ? 'Лимит' : undefined), ...result }
+      const showTotal = result.rows.length !== 1 || !!result.expression
+      return { slot, label: label || (limit && showTotal ? 'Лимит' : undefined), showTotal, ...result }
     })
 })
 </script>
@@ -78,7 +79,7 @@ const calculations = computed(() => {
         <p v-if="calculation.expression" class="border-t border-default py-2 text-sm wrap-anywhere text-muted">
           {{ calculation.expression }}
         </p>
-        <div class="calculation-row border-t border-default font-semibold text-highlighted" aria-live="polite">
+        <div v-if="calculation.showTotal" class="calculation-row border-t border-default font-semibold text-highlighted" aria-live="polite">
           <span class="text-center">=</span>
           <span>Итого</span>
           <span class="min-w-0 text-end wrap-anywhere">

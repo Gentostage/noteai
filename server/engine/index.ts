@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { removeChartSchema, saveChartSchema } from '../../shared/charts'
-import { manualPlanSchema, messageSchema, planSchema, type Message } from '../../shared/commands'
+import { manualPlanSchema, messageSchema, planSchema, type Message, type Plan } from '../../shared/commands'
 import type { DataChange } from '../../shared/live'
 import { recordBatchSchema } from '../../shared/record-batch'
 import type { ExpectedParts } from '../../shared/record-parts'
@@ -64,7 +64,7 @@ async function apply(context: ChangeContext, operation: Operation): Promise<Appl
     }
     if (scope && 'commands' in operation) {
       for (const command of operation.commands) {
-        if (command.op === 'saveTableFilter' || command.op === 'archiveTableFilter'
+        if (command.op === 'convertField' || command.op === 'saveTableFilter' || command.op === 'archiveTableFilter'
           || (command.op === 'setColumns' && (!agent && !access?.sectionId || command.columns.some(column => column.width !== undefined)))
           || (command.op === 'setOptionColor' && !agent && !access?.sectionId)) scopeViolation()
       }
@@ -126,7 +126,7 @@ export async function applyPlan(commands: unknown, context: ChangeContext & {
   const { buildOverview, expectedParts } = context
   if (expectedParts && context.scope) scopeViolation()
   const schema = context.scope || context.messageId ? planSchema : manualPlanSchema
-  return apply(context, { commands: parse(schema, commands), buildOverview, expectedParts, verify })
+  return apply(context, { commands: parse<Plan>(schema, commands), buildOverview, expectedParts, verify })
 }
 
 export async function changeRecords(input: unknown, context: ChangeContext) {

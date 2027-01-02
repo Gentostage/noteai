@@ -1,12 +1,10 @@
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull } from 'drizzle-orm'
 import { z } from 'zod'
-import type { RollupField } from '../../shared/commands'
 import { eventSchema, type EventSpec } from '../../shared/events'
 import { hiddenPreviewFields } from '../../shared/record-labels'
-import { widgetInputs } from '../../shared/widgets'
 import type { Tx } from '../db'
-import { collections, fields, goals, widgets, type Field, type InferredEventRoles } from '../db/schema'
-import { dependency, getCollection, getField, listFields, type CatalogLookup } from './catalog'
+import { collections, type Field, type InferredEventRoles } from '../db/schema'
+import { getCollection, getField, listFields, type CatalogLookup } from './catalog'
 import { EngineError } from './errors'
 import type { EventTable } from './obligation-query'
 import type { ChatAccess } from './scope'
@@ -195,72 +193,5 @@ export async function validateEventSpec(tx: Tx, collectionId: string, spec: Even
   const rate = await field(estimate.rateFieldId, 'rateFieldId', owner)
   if (!['integer', 'decimal'].includes(rate.type) || rate.id === base.id) {
     invalid('Коэффициент задайте отдельным числовым столбцом.', 'parts.estimate.rateFieldId', 'нужен отдельный числовой столбец')
-  }
-}
-
-export async function checkEventField(tx: Tx, fieldId: string, conversion = false, archive?: {
-  detachLabelOf?: string, access?: ChatAccess,
-}) {
-  const rows = await tx.select({ id: collections.id, name: collections.name, sectionId: collections.sectionId, event: collections.event })
-    .from(collections)
-    .where(and(eq(collections.archived, false), isNotNull(collections.event)))
-  for (const { id, name, sectionId, event } of rows) {
-    if (!event) continue
-    // Базу оценки читаем через executeQuery, остальные роли требуют физической колонки.
-    const { dateFieldId, valueFieldId, labelFieldId, obligation, transfer, parts } = event
-    const estimate = parts?.estimate
-    const roles: [string, Array<string | undefined>][] = [
-      ['даты события', [dateFieldId]],
-      ['величины события', [valueFieldId]],
-      ['учёта перемещений', transfer ? Object.values(transfer) : []],
-      ['разбивки величины на части', [...(parts?.fieldIds ?? []), parts?.requiredWhenFieldId,
-        estimate?.flagFieldId, estimate?.linkFieldId, conversion ? undefined : estimate?.baseFieldId, estimate?.rateFieldId]],
-      ['учёта сроков и исполнений', [obligation?.linkFieldId, obligation?.objectFieldId, obligation?.sourceFieldId, obligation?.priorityFieldId]],
-      ['подписи события', [archive?.detachLabelOf !== id ? labelFieldId : undefined]],
-    ]
-    const [role] = roles.find(([, ids]) => ids.includes(fieldId)) ?? []
-    if (role) {
-      archive?.access?.section(sectionId)
-      const owner = archive ? ` в таблице «${name}»` : ''
-      dependency(`Столбец нужен для ${role}${owner}. Попросите в чате раздела выбрать для этого другой столбец.`, fieldId)
-    }
-  }
-}
-
-type QueryScope = Pick<RollupField, 'timeline' | 'movements' | 'sinceLast'>
-
-export async function checkEventRemoval(tx: Tx, id: string, before: EventSpec, after: EventSpec | null) {
-  const removingDate = before.dateFieldId && !after?.dateFieldId
-  const removingDirection = before.transfer && (before.transfer.fromFieldId !== after?.transfer?.fromFieldId
-    || before.valueFieldId !== after?.valueFieldId)
-  const changingBasis = before.dateFieldId !== after?.dateFieldId || before.valueFieldId !== after?.valueFieldId
-    || before.parts?.fieldIds.join('/') !== after?.parts?.fieldIds.join('/')
-  if (!removingDate && !removingDirection && !changingBasis) return
-  if (removingDate) {
-    const [goal] = await tx.select({ name: goals.name }).from(goals).where(and(eq(goals.archived, false),
-      sql`${goals.query}->>'collectionId' = ${id}`)).limit(1)
-    if (goal) dependency(`Дата действия нужна для цели «${goal.name}». Сначала уберите цель.`, id)
-  }
-  function depends(scope: QueryScope) {
-    return (removingDirection && scope.movements)
-      || (removingDate && scope.timeline && scope.timeline !== 'all' && !scope.sinceLast)
-  }
-  const active = await tx.select().from(fields).where(and(eq(fields.archived, false), isNotNull(fields.computed)))
-  for (const { computed, name } of active) {
-    if (!computed || !('sourceCollectionId' in computed) || computed.sourceCollectionId !== id) continue
-    const input = computed.fieldId
-    const changesBaseline = computed.baseline && (before.dateFieldId !== after?.dateFieldId
-      || (input === before.valueFieldId && before.valueFieldId !== after?.valueFieldId)
-      || (input && before.parts?.fieldIds.includes(input) && !after?.parts?.fieldIds.includes(input)))
-    if (depends(computed) || changesBaseline) {
-      dependency(`Сначала измените свод «${name}».`, id)
-    }
-  }
-  const views = await tx.select().from(widgets).where(eq(widgets.archived, false))
-  for (const { bindings, title } of views) {
-    if (Object.values(bindings).flatMap(widgetInputs)
-      .some(input => input.kind === 'query' && input.query.collectionId === id && depends(input.query))) {
-      dependency(`Сначала измените виджет «${title}».`, id)
-    }
   }
 }

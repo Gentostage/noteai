@@ -1,6 +1,7 @@
 import type { ComputedField, RollupField } from './commands'
 import { formatCell } from './format'
 import type { FormulaNode, FormulaTree, NamedInput } from './formula'
+import { renderFormulaTree } from './formula-text/tree'
 import type { Catalog } from './model'
 
 const operator = { add: '+', subtract: '−', multiply: '×', divide: '÷' }
@@ -60,28 +61,19 @@ export function describeWidgetFormula(tree: FormulaTree<NamedInput>, labels: Rea
 function describeTree<T extends Extract<FormulaNode, { op: 'field' }> | NamedInput>(
   tree: FormulaTree<T>, label: (node: T, grouped: boolean) => string,
 ) {
-  function formula(node: FormulaTree<T>, grouped = false): string {
-    switch (node.op) {
-      case 'field':
-      case 'input': return label(node, grouped)
-      case 'value': {
-        const value = formatCell(node.value, { type: 'decimal', unit: node.unit })
-        return grouped && value.startsWith('−') ? `(${value})` : value
-      }
-      case 'round': {
-        const precision = node.scale === 0 ? 'целого' : `${node.scale} ${node.scale === 1 ? 'знака' : 'знаков'} после запятой`
-        return `Округлить (${formula(node.value)}) до ${precision}`
-      }
-      case 'firstOf': {
-        const text = node.items.map(item => formula(item, item.op === 'firstOf')).join(', если пусто — ')
-        return grouped ? `(${text})` : text
-      }
-      default: {
-        const text = `${formula(node.left, true)} ${operator[node.op]} ${formula(node.right, true)}`
-        return grouped ? `(${text})` : text
-      }
-    }
-  }
-
-  return formula(tree)
+  return renderFormulaTree<T, string>(tree, {
+    explain: true,
+    leaf: label,
+    value(node, grouped) {
+      const value = formatCell(node.value, { type: 'decimal', unit: node.unit })
+      return grouped && value.startsWith('−') ? `(${value})` : value
+    },
+    round(value, scale) {
+      const precision = scale === 0 ? 'целого' : `${scale} ${scale === 1 ? 'знака' : 'знаков'} после запятой`
+      return `Округлить (${value}) до ${precision}`
+    },
+    firstOf: items => items.join(', если пусто — '),
+    arithmetic: (op, left, right) => `${left} ${operator[op]} ${right}`,
+    parentheses: value => `(${value})`,
+  })
 }

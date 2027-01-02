@@ -49,7 +49,7 @@ function checkSelection<T extends { id: string, version: number, deleted?: boole
   })
 }
 
-async function checkExternalReferences(tx: Tx, collectionId: string, selected: ReadonlyMap<string, Set<string>>) {
+export async function checkExternalReferences(tx: Tx, collectionId: string, selected: ReadonlyMap<string, Set<string>>) {
   const ids = selected.get(collectionId)!
   const keys = sql`${sql.param([...ids])}::uuid[]`
   await checkRecordQueryDependencies(tx, collectionId, ids)

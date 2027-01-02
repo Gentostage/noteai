@@ -13,18 +13,20 @@ import { scopeViolation, type ChatAccess } from './scope'
 
 type Row = Record<string, FieldValue> & { id: string, version: number, deleted: boolean, fileIds: string[] }
 
+export function recordFieldValue(field: Field) {
+  const c = column(field.id)
+  let value = c
+  if (field.type === 'decimal') value = sql`${c}::text`
+  if (field.type === 'date' || field.type === 'datetime') value = sql`to_json(${c})`
+  if (field.type === 'money') {
+    value = sql`case when ${c} is not null then
+      json_build_object('amount', ${c}::text, 'currency', ${currencyColumn(field.id)}) end`
+  }
+  return value
+}
+
 export function recordProjection(fields: Field[]) {
-  const columns = fields.filter(field => !field.computed).map((field) => {
-    const c = column(field.id)
-    let value = c
-    if (field.type === 'decimal') value = sql`${c}::text`
-    if (field.type === 'date' || field.type === 'datetime') value = sql`to_json(${c})`
-    if (field.type === 'money') {
-      value = sql`case when ${c} is not null then
-        json_build_object('amount', ${c}::text, 'currency', ${currencyColumn(field.id)}) end`
-    }
-    return sql`${value} as ${sql.identifier(field.id)}`
-  })
+  const columns = fields.filter(f => !f.computed).map(f => sql`${recordFieldValue(f)} as ${sql.identifier(f.id)}`)
   return sql.join([sql`id, version, deleted, file_ids AS "fileIds"`, ...columns], sql`, `)
 }
 
@@ -281,17 +283,21 @@ export async function checkRestoredReferences(tx: Tx, fields: Field[], changes: 
       const value = after.values[field.id]
       if (typeof value === 'string' && (before.deleted || before.values[field.id] !== value)) ids.add(value)
     }
-    if (!ids.size) continue
-    const chosen = sql`id = ANY(${sql.param([...ids])}::uuid[])`
-    const existing = field.type === 'link'
-      ? (await tx.execute<{ id: string }>(sql`SELECT id FROM ${table(field.targetCollectionId!)} WHERE NOT deleted AND ${chosen}`)).rows
-      : await tx.select({ id: options.id }).from(options).where(and(eq(options.fieldId, field.id), eq(options.archived, false), chosen))
-    for (const { id } of existing) ids.delete(id)
-    if (!ids.size) continue
-    const id = ids.values().next().value!
-    if (field.type === 'link') throw new EngineError('NOT_FOUND', 'Связанная запись не найдена или удалена.', { collectionId: field.targetCollectionId, id })
-    throw new EngineError('NOT_FOUND', 'В списке поля нет такого варианта.', { fieldId: field.id, value: id })
+    await checkReferenceSet(tx, field, ids)
   }
+}
+
+export async function checkReferenceSet(tx: Tx, field: Field, ids: Set<string>) {
+  if (!ids.size) return
+  const chosen = sql`id = ANY(${sql.param([...ids])}::uuid[])`
+  const existing = field.type === 'link'
+    ? (await tx.execute<{ id: string }>(sql`SELECT id FROM ${table(field.targetCollectionId!)} WHERE NOT deleted AND ${chosen}`)).rows
+    : await tx.select({ id: options.id }).from(options).where(and(eq(options.fieldId, field.id), eq(options.archived, false), chosen))
+  for (const { id } of existing) ids.delete(id)
+  if (!ids.size) return
+  const id = ids.values().next().value!
+  if (field.type === 'link') throw new EngineError('NOT_FOUND', 'Связанная запись не найдена или удалена.', { collectionId: field.targetCollectionId, id })
+  throw new EngineError('NOT_FOUND', 'В списке поля нет такого варианта.', { fieldId: field.id, value: id })
 }
 
 const edgeColumns = sql`id, version, deleted, source_id as "sourceId", target_id as "targetId"`

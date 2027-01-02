@@ -1,11 +1,12 @@
 import { z } from 'zod'
 import { aggregateSchema, decimalSchema, fieldTypeSchema, moneySchema, valueSchema } from './fields'
+import { convertFieldCommand } from './field-conversion'
 import { recordFileIdsSchema } from './record-files'
 import { formulaSchema, type FormulaNode } from './formula'
 import { queryFilter, sinceLastSchema, tableConditionsSchema } from './query'
 import { eventSchema, timelineSchema } from './events'
 import { ruleTextSchema, ruleTitleSchema } from './rules'
-import { goalDirection, goalQuery, goalTarget } from './goals'
+import { currentGoal, goalDirection, goalQuery, goalTarget } from './goals'
 import { goalPeriodSchema } from './goal-period'
 import { boardColors } from './boards'
 import { tableColumnSchema } from './table-columns'
@@ -37,6 +38,7 @@ export const rollupSchema = (id: z.ZodType<string>) => z.strictObject({
 export type RollupField = z.infer<ReturnType<typeof rollupSchema>> & {
   baseline?: { valueFieldId: string, atFieldId: string, operation: 'add' | 'subtract' }
   technicalFor?: string
+  technicalRole?: 'input'
 }
 export type ComputedField = RollupField | FormulaNode
 
@@ -45,9 +47,15 @@ export const insideSchema = (id: z.ZodType<string>) => z.strictObject({
 })
 export type InsideField = z.infer<ReturnType<typeof insideSchema>>
 
+const goalSettings = {
+  query: z.union([goalQuery(id), currentGoal]), period: goalPeriodSchema, direction: goalDirection,
+}
 const otherCommands = [
-  z.strictObject({ op: z.literal('createGoal'), ...create, query: goalQuery(id), period: goalPeriodSchema, direction: goalDirection, target: goalTarget }),
-  z.strictObject({ op: z.literal('setGoalTarget'), goalId: id, target: goalTarget, expectedVersion }),
+  z.strictObject({ op: z.literal('createGoal'), ...create, sectionId: id.optional(), ...goalSettings, target: goalTarget }),
+  z.strictObject({
+    op: z.literal('setGoalTarget'), goalId: id, target: goalTarget, expectedVersion,
+    settings: z.strictObject({ name, ...goalSettings }).optional(),
+  }),
   z.strictObject({ op: z.literal('removeGoal'), goalId: id, expectedVersion }),
   z.strictObject({ op: z.literal('createSection'), ...create }),
   z.strictObject({ op: z.literal('rememberRule'), sectionId: id.nullable(), title: ruleTitleSchema, text: ruleTextSchema, ref: ref.optional() }),
@@ -70,7 +78,7 @@ const otherCommands = [
   }),
   z.strictObject({ op: z.literal('archiveTableFilter'), filterId: z.uuid().toLowerCase(), expectedVersion: version }),
   z.strictObject({ op: z.literal('setExclusionField'), collectionId: id, fieldId: id.nullable() }),
-  z.strictObject({ op: z.literal('setEvent'), collectionId: id, event: eventSchema(id).nullable() }),
+  z.strictObject({ op: z.literal('setEvent'), collectionId: id, event: eventSchema(id).nullable(), inferRoles: z.literal(false).optional() }),
   z.strictObject({ op: z.literal('setRollupScope'), fieldId: id, timeline: timelineSchema, movements: z.boolean().optional() }),
   z.strictObject({ op: z.literal('archiveCollection'), collectionId: id, expectedVersion }),
   z.strictObject({
@@ -84,6 +92,8 @@ const otherCommands = [
   z.strictObject({
     op: z.literal('setFormula'), fieldId: id.optional(), collectionId: id.optional(), name: name.optional(),
     ref: ref.optional(), expectedVersion, formula: formulaSchema(id), seedMarkers: z.literal(true).optional(),
+    rollups: z.record(z.string().regex(/^rollup[1-9]\d?$/), rollupSchema(id))
+      .refine(value => Object.keys(value).length <= 16, 'Допускается до 16 источников.').optional(),
   }).refine(c => c.fieldId ? !c.collectionId && !c.name : c.collectionId && c.name && !c.seedMarkers && !c.expectedVersion,
     'Для замены задайте fieldId. Для создания нужны collectionId и name.'),
   z.strictObject({ op: z.literal('renameField'), fieldId: id, name, expectedVersion }),
@@ -136,14 +146,16 @@ const deleteRecord = z.strictObject({ op: z.literal('deleteRecord'), collectionI
 export const commandSchema = z.discriminatedUnion('op', [...otherCommands, createRecord, updateRecord, deleteRecord])
 export const planSchema = z.array(commandSchema).min(1)
 
-// Вложения записи меняет только ручная форма. Чат, планы по фото и MCP используют planSchema.
+// Вложения записи и вид столбца меняет только ручная форма. Чат, планы по фото и MCP используют planSchema.
 const fileIds = recordFileIdsSchema.optional()
 export const manualPlanSchema = z.array(z.discriminatedUnion('op', [
   ...otherCommands,
+  convertFieldCommand,
   createRecord.extend({ fileIds }),
   updateRecord.extend({ fileIds }).refine(c => !c.fileIds || c.expectedVersion, 'Для изменения вложений укажите версию записи.'),
   deleteRecord,
-])).min(1)
+])).min(1).refine(plan => plan.length === 1 || !plan.some(c => c.op === 'convertField'),
+  'Вид столбца меняется отдельным планом после просмотра.')
 export type Plan = z.infer<typeof manualPlanSchema>
 export type Command = Plan[number]
 

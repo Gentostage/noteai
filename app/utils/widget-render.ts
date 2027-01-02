@@ -9,7 +9,7 @@ export type WidgetSelection = {
   chart?: { label: string, toggle: () => void }
 }
 
-export type ManualWidgetCommand = Extract<WidgetCommand, { op: 'pin' | 'resize' | 'move' | 'remove' | 'configure' }>
+export type ManualWidgetCommand = Extract<WidgetCommand, { op: 'pin' | 'resize' | 'move' | 'remove' | 'configure' | 'edit' }>
 
 export function widgetValueParts(cell: WidgetCell | undefined, timeZone: string) {
   if (!cell) return ['—']

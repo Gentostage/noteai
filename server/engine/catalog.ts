@@ -12,7 +12,8 @@ import type { CatalogObject, Change, Field, Relation } from '../db/schema'
 import type { ToolScope } from './agent-access'
 import { checkQueryDependencies } from './query-dependencies'
 import { EngineError, parse } from './errors'
-import { checkEventField, checkEventRemoval, validateEventSpec } from './event-config'
+import { validateEventSpec } from './event-config'
+import { checkEventField, checkEventRemoval } from './event-dependencies'
 import { validateInside } from './inside'
 import { column, relationTable, table } from './names'
 import { chatAccess, isScopeViolation, type ChatAccess } from './scope'
@@ -80,7 +81,8 @@ export async function getRelation(tx: Tx, id: string, archived = false) {
 export async function getOption(tx: Tx, id: string, archived = false) {
   const [row] = await tx.select().from(options).where(eq(options.id, id))
   const option = active(row, 'Вариант выбора', id, archived)
-  await getField(tx, option.fieldId)
+  const field = await getField(tx, option.fieldId)
+  if (field.type !== 'choice') throw new EngineError('CONFLICT', 'Столбец изменился. Сначала верните прежний список.')
   return option
 }
 
@@ -265,8 +267,7 @@ async function updateCatalog(tx: Tx, kind: CatalogKind, before: CatalogObject, p
   return { kind, parentId: null, before, after: { ...before, ...update } }
 }
 
-export async function archiveField(tx: Tx, id: string, expectedVersion?: number, access?: ChatAccess): Promise<Change[]> {
-  const field = await getField(tx, id)
+export async function archiveField(tx: Tx, field: Field, expectedVersion?: number, access?: ChatAccess): Promise<Change[]> {
   checkVersion(field, expectedVersion)
   const { collection, patch } = await prepareFieldArchive(tx, field, access)
   const changes = []
@@ -307,7 +308,7 @@ export async function changeCatalog(
   const restoringCollection = kind === 'collection' && before.archived && patch.archived === false
   if ('event' in patch && 'event' in before) {
     if (patch.event && !before.archived) await validateEventSpec(tx, id, patch.event, access)
-    if (before.event) await checkEventRemoval(tx, id, before.event, patch.event ?? null)
+    if (before.event) await checkEventRemoval(tx, id, before.event, patch.event ?? null, access)
   }
   if (!restoringCollection) await checkCollectionFields(tx, kind === 'collection' ? id : '', patch)
   if (patch.archived) await checkArchive(tx, kind, before, control?.creation ?? false, access)

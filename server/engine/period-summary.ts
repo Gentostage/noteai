@@ -11,7 +11,8 @@ import { activeEntry } from './entry-read'
 import { EngineError, parse } from './errors'
 import { excludeMarkers } from './event-preview'
 import { goalPeriods, lastInstant, localDay } from './goal-period'
-import { actionSource, measureGoals } from './goal-query'
+import { isPeriodGoal } from './current-goals'
+import { actionSource, measurePeriodGoals } from './goal-query'
 import { goalSnapshots } from './goals'
 import { sortUpcoming } from './home'
 import { table } from './names'
@@ -140,7 +141,7 @@ export async function periodSummary(input: unknown, {
     const totals = await actionTotals(tx, catalog, calendar, windows)
     const goalCalendar = queryCalendar(timeZone, now)
     if (!windows.current.through) goalCalendar.now = lastInstant(windows.current.to, timeZone)
-    const goals = await measureGoals(tx, await goalSnapshots(tx, id ? [id] : undefined), goalCalendar, 1, catalog)
+    const goals = await measurePeriodGoals(tx, (await goalSnapshots(tx, id ? [id] : undefined)).filter(isPeriodGoal), goalCalendar, 1, catalog)
     const goalGroups = Map.groupBy(goals, row => row.sectionId)
     const groups = areas.filter(a => !a.builtin && (!id || id === a.sectionId)).map(({ sectionId, name }) => {
       const actions = totals.get(sectionId) ?? []

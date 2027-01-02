@@ -242,6 +242,8 @@ export async function journalPage(pool: Pool, input: unknown, timeZone: string, 
           where j.group_id = g.id and case
             when g.agent_key_id is not null then not (j.after ? 'setupStep')
               and not (j.kind = 'widget' and j.after @> '{"overviewMaterialization":true}')
+            when j.kind = 'section' then j.before is null and not (j.after ? 'setupStep')
+            when j.kind in ('collection', 'field', 'option') then not (j.after ? 'setupStep')
             else j.position = 0 and j.kind in ('rule', 'entry', 'tag', 'goal', 'record', 'widget') end
           order by j.position limit 1
         ) j on true

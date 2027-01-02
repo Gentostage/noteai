@@ -149,7 +149,7 @@ export const goalScenario: DialogueScenario = {
       'Месячный лимит должен учитывать только наступившие траты по эмали в GBP в текущем месяце')
       if (index === 0) {
         ok(change.before === null && 'targets' in change.after && change.after.id === limit.id
-          && change.after.query.fieldId === refs.amount && change.after.query.magnitude === true,
+          && !('kind' in change.after.query) && change.after.query.fieldId === refs.amount && change.after.query.magnitude === true,
         'Новая цель должна суммировать величины отрицательных расходов')
       }
       if (raised) {

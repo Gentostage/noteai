@@ -93,7 +93,7 @@ export type WidgetCalculation = {
   expression?: string
 }
 export type WidgetView = WidgetMeta & {
-  settings?: { color: boolean, number?: WidgetNumber }
+  settings?: { color: boolean, number?: WidgetNumber, formula?: { slot: string, limit?: string } }
   comparison?: { difference: string, label: string }
   calculations?: Record<string, WidgetCalculation>
   sparkline?: { date: string, value: string }[]
@@ -186,7 +186,7 @@ export function formulaInputIssue(input: WidgetInput) {
   }
 }
 
-const calculation = z.strictObject({
+export const widgetFormulaSchema = z.strictObject({
   kind: z.literal('formula'),
   inputs: z.record(inputName, directBinding),
   formula: formulaTreeSchema<NamedInput>(z.strictObject({ op: z.literal('input'), name: inputName })),
@@ -200,7 +200,7 @@ const calculation = z.strictObject({
     if (reason) ctx.addIssue({ code: 'custom', path: ['inputs', key], message: `Вход «${key}». ${reason}` })
   }
 })
-const binding = z.discriminatedUnion('kind', [directBinding, calculation])
+const binding = z.discriminatedUnion('kind', [directBinding, widgetFormulaSchema])
 const bindings = z.record(key, binding)
   .refine(obj => Object.keys(obj).length <= 16 && Object.values(obj).flatMap(widgetInputs).length <= 16,
     'Допускается до 16 источников в одном виджете.')

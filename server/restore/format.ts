@@ -41,10 +41,10 @@ const cardTags = id.array().max(maxCardTags).refine(ids => new Set(ids).size ===
 const dueDate = z.iso.date().refine(value => !value.startsWith('0000-')).nullable()
 const boardColor = z.enum(boardColors)
 
-export const latestFormatVersion = 5
+export const latestFormatVersion = 6
 
 export const header = z.strictObject({
-  formatVersion: z.literal([1, 2, 3, 4, latestFormatVersion]), exportedAt: instant,
+  formatVersion: z.literal([1, 2, 3, 4, 5, latestFormatVersion]), exportedAt: instant,
   timeZone: z.string().max(100), currency, schemaVersion: z.int32().nonnegative().lt(2147483647),
 })
 

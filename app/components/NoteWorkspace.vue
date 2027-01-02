@@ -26,6 +26,7 @@ const sectionView = useTemplateRef('sectionView')
 const journalOpen = ref(false)
 const journalRevision = ref(0)
 const journalOpener = shallowRef<HTMLElement>()
+const sectionCreateOpener = shallowRef<HTMLElement>()
 const selectedGoal = shallowRef<{ goal: GoalView, opener: HTMLElement }>()
 const sectionControls = useTemplateRef('sectionControls')
 const boardPage = useTemplateRef('boardPage')
@@ -300,8 +301,8 @@ const chatStore = useNoteChat((changes) => {
 const area = computed(() => chatStore.areaFor(sectionId.value))
 chatStore.keepHelpChat(() => !!help.value, area.value)
 const draft = computed({
-  get: () => area.value.selected?.draft ?? '',
-  set: (value: string) => { if (area.value.selected) chatStore.editDraft(area.value.selected, value) },
+  get: () => (area.value.selected ?? area.value).draft,
+  set: (value: string) => chatStore.editDraft(area.value.selected ?? area.value, value),
 })
 watch(area, chatStore.activate, { immediate: true, flush: 'sync' })
 // Если за время ответа человек ушёл и вернулся, старый запрос уже не должен его переносить.
@@ -446,13 +447,12 @@ function showGoal(goal: GoalView, opener: HTMLElement) {
 function editGoal(goal: GoalView) {
   const text = `Измени число цели «${goal.name}» на `
   if (goal.sectionId !== sectionId.value) openArea(goal.sectionId)
-  chatStore.prefillDraft(area.value, text)
-  void suggestOverview(text)
+  suggestOverview(text)
 }
 
-async function suggestOverview(text: string) {
-  await reveal()
-  await chat.value?.suggest(text)
+function suggestOverview(text: string) {
+  chatStore.prefillDraft(area.value, text)
+  focusExample()
 }
 
 async function reveal(focus = false) {
@@ -477,6 +477,10 @@ function tryExample(text: string) {
   const state = area.value.selected
   if (state) chatStore.editDraft(state, state.draft + (state.draft && !state.draft.endsWith('\n') ? '\n' : '') + text)
   else chatStore.prefillDraft(area.value, text)
+  focusExample()
+}
+
+function focusExample() {
   if (!wide.value) openChatFromIcon()
   else {
     void reveal()
@@ -528,11 +532,23 @@ async function openChatTarget(target: ChatTarget) {
   if (wide.value) void reveal()
 }
 
-function startSection(text = 'Создай раздел ') {
-  if (!isHome.value || help.value || memory.value || plannerPage.value || accountPageOpen.value) openArea(null)
-  if (!area.value.selected) chatStore.create(area.value)
-  void reveal()
-  void nextTick(() => chat.value?.suggest(text))
+async function createSection(opener: HTMLElement) {
+  const records = sectionView.value?.records
+  if (!catalog.value || (records && !await records.finishEdit())) return
+  if (opener.isConnected) sectionCreateOpener.value = opener
+}
+
+function closeSectionCreate(id?: string) {
+  const opener = sectionCreateOpener.value
+  sectionCreateOpener.value = undefined
+  if (id && catalog.value?.sections.some(section => section.id === id)) {
+    openArea(id)
+    if (sectionId.value === id) {
+      void nextTick(() => sectionView.value?.focusTab())
+      return
+    }
+  }
+  opener?.focus({ preventScroll: true })
 }
 
 function openJournal(opener?: HTMLElement) {
@@ -571,7 +587,7 @@ function searchJournal() {
 const sidebarEvents = {
   hide: togglePanel, search: openSearch, select: openArea, profile: () => openMemory('profile'),
   help: () => openHelp({ kind: 'help' }),
-  createSection: () => startSection(), openNote, openBoard: boardWorkspace.open,
+  createSection, openNote, openBoard: boardWorkspace.open,
   boardsChanged, boardDeleted: boardWorkspace.deleted,
   openDraft: (entry: EntryDraft) => {
     if (entry.board) boardWorkspace.open(entry.board.id, entry.id ?? entry.board.cardId)
@@ -748,6 +764,7 @@ const sidebarEvents = {
         />
       </Teleport>
     </div>
+    <LazySectionCreateDialog v-if="sectionCreateOpener && catalog" :catalog="catalog" :refresh="refresh" @closed="closeSectionCreate" />
     <ChatHistory
       v-model:open="historyOpen" :fullscreen="!wide" :time-zone="session.timeZone" :area="area"
       :opener="historyOpener" :reload="reloadChats" :save="chatStore.changeChat"
@@ -759,10 +776,11 @@ const sidebarEvents = {
       @close="requestCalculationClose()" @closed="afterCalculationClose" @source="showCalculationSource"
     />
     <LazyGoalDialog
-      v-if="selectedGoal" :initial="selectedGoal.goal" :opener="selectedGoal.opener" :back="sectionName ?? 'Главная'"
+      v-if="selectedGoal && catalog" :initial="selectedGoal.goal" :opener="selectedGoal.opener" :back="sectionName ?? 'Главная'"
       :revision="goalRevision" :time-zone="session.timeZone" :fullscreen="!wide"
-      @edit="editGoal(selectedGoal.goal)"
-      @record="id => openUpcoming({ ...selectedGoal!.goal, id })"
+      :catalog="catalog" :currency="session.currency" :refresh="refreshOverview" :reload="refresh"
+      @edit="editGoal"
+      @record="(goal, id) => openUpcoming({ sectionId: goal.sectionId, collectionId: goal.collectionId, id })"
       @removed="refreshOverview" @close="selectedGoal = undefined"
     />
   </div>

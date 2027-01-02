@@ -3,6 +3,7 @@ import { boardColorNames } from '../../shared/boards'
 import type { ChangeDetail } from '../../shared/chat'
 import type { RollupField } from '../../shared/commands'
 import type { EventSpec } from '../../shared/events'
+import { fieldTypeLabels } from '../../shared/fields'
 import { formatCell } from '../../shared/format'
 import type { ChartMeta } from '../../shared/model'
 import type { Field, FormulaChange, GoalSnapshot, Snapshot, Widget } from '../db/schema'
@@ -52,7 +53,10 @@ export function formulaSummary(entries: Entry[]) {
 function describeGoal(after: GoalSnapshot, before: Snapshot | null, action: Action): ChangeDetail[] {
   const value = goalAmount(after)
   if (action === 'edit' && before && 'targets' in before) {
-    return [{ label: `Изменил число цели «${after.name}»`, value: transition(goalAmount(before), value) }]
+    const source = before.direction !== after.direction || !isDeepStrictEqual(before.period, after.period)
+      || !isDeepStrictEqual(before.query, after.query)
+    const label = source || before.name !== after.name ? `Изменил цель «${after.name}»` : `Изменил число цели «${after.name}»`
+    return [{ label, value: goalAmount(before) === value ? value : transition(goalAmount(before), value) }]
   }
   return [{ label: `${verbs[action]} ${object.goal} «${after.name}»`, value }]
 }
@@ -147,6 +151,9 @@ function describeStructure(after: Extract<Snapshot, { name: string }>, before: S
     }
     if (kind === 'table_filter' && before.name === after.name) {
       return [{ label: `Обновил отбор «${after.name}»` }]
+    }
+    if ('computed' in before && 'computed' in after && before.type !== after.type) {
+      return [{ label: `Вид столбца «${after.name}»`, value: transition(fieldTypeLabels[before.type], fieldTypeLabels[after.type]) }]
     }
     if ('formulaChange' in after && after.formulaChange) {
       const { name, rows } = after.formulaChange

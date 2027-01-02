@@ -65,7 +65,7 @@ async function change(command: ManualWidgetCommand, clientId?: string) {
     await nextTick()
     if (!target) return
     const actions = {
-      configure: 'Карточка сохранена', pin: 'Закрепление обновлено', resize: 'Размер изменён',
+      configure: 'Карточка сохранена', edit: 'Карточка сохранена', pin: 'Закрепление обновлено', resize: 'Размер изменён',
       move: 'Виджет перемещён', remove: props.home ? 'Виджет убран с Главной' : 'Виджет убран',
     }
     notice.value = `${actions[command.op]} · ${target.title}`

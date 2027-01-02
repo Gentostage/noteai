@@ -138,7 +138,7 @@ export class ChatAccess {
 
   // Только положительные совпадения из своего каталога. Неизвестный ID
   // проверит обычный путь с указанием конкретного аргумента команды.
-  async preloadWidgetReferences(items: WidgetMeta[]) {
+  async preloadWidgetReferences(items: Pick<WidgetMeta, 'bindings'>[]) {
     const inputs = items.flatMap(item => Object.values(item.bindings)
       .filter(binding => binding.kind !== 'record').flatMap(widgetInputs))
     const records = new Map<string, Set<string>>()

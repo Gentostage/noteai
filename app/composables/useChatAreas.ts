@@ -33,6 +33,8 @@ export type ChatView = {
 export type ChatArea = {
   sectionId: string | null
   selected?: ChatView
+  // Пока /chats выбирает последнюю беседу, пример и ввод уже принадлежат этой области.
+  draft: string
   items: ChatItem[]
   drafts: ChatView[]
   loaded: boolean
@@ -47,13 +49,12 @@ export function hasChatDraft(state: ChatView) {
 export function useChatAreas(api: ReturnType<typeof useNoteApi>, lifetime: { alive: boolean }, refresh: (state: ChatView) => Promise<void>) {
   const chats = new Map<string, ChatView>()
   const areas = new Map<string | null, ChatArea>()
-  const pendingDrafts = new Map<ChatArea, string>()
-  const suggestedDrafts = new WeakSet<ChatView>()
+  const suggestedDrafts = new WeakSet<ChatView | ChatArea>()
 
   function areaFor(sectionId: string | null): ChatArea {
     let area = areas.get(sectionId)
     if (!area) {
-      area = reactive({ sectionId, items: [], drafts: [], loaded: false, error: '', request: 0 })
+      area = reactive({ sectionId, draft: '', items: [], drafts: [], loaded: false, error: '', request: 0 })
       areas.set(sectionId, area)
     }
     return area
@@ -77,19 +78,15 @@ export function useChatAreas(api: ReturnType<typeof useNoteApi>, lifetime: { ali
     return state
   }
 
-  function editDraft(state: ChatView, text: string) {
+  function editDraft(state: ChatView | ChatArea, text: string) {
     state.draft = text
     suggestedDrafts.delete(state)
   }
 
   function prefillDraft(area: ChatArea, text: string) {
     if (!text.trim()) return
-    const state = area.selected
-    if (!state) {
-      // Первый вход в область должен восстановить её последний чат по истории.
-      pendingDrafts.set(area, text)
-    }
-    else if (!state.draft) {
+    const state = area.selected ?? area
+    if (!state.draft) {
       state.draft = text
       suggestedDrafts.add(state)
     }
@@ -101,10 +98,10 @@ export function useChatAreas(api: ReturnType<typeof useNoteApi>, lifetime: { ali
       area.drafts = area.drafts.filter(draft => draft !== previous)
     }
     area.selected = state
-    const text = pendingDrafts.get(area)
-    if (text !== undefined) {
-      pendingDrafts.delete(area)
-      prefillDraft(area, text)
+    if (area.draft) {
+      if (suggestedDrafts.has(area)) prefillDraft(area, area.draft)
+      else editDraft(state, area.draft)
+      editDraft(area, '')
     }
     if (state.chatId) void refresh(state)
   }

@@ -50,12 +50,14 @@ it('через HTTP MCP меняет свои столбцы и цвета, за
       const advertised = JSON.stringify(result.tools.find((tool: { name: string }) => tool.name === 'applyPlan')?.inputSchema)
       expect(advertised).toContain('setColumns')
       expect(advertised).toContain('setOptionColor')
-      expect(advertised).not.toMatch(/saveTableFilter|archiveTableFilter/)
+      expect(advertised).not.toMatch(/saveTableFilter|archiveTableFilter|convertField/)
 
       const edit = { op: 'setColumns', collectionId: own.table, expectedVersion: 2, columns: [{ fieldId: own.format, hidden: true }] }
       const color = { op: 'setOptionColor', optionId: own.square, expectedVersion: 1, color: 'purple' }
       expect(await agent.call('applyPlan', { commands: [edit, color] })).toMatchObject({ status: 200, isError: false })
       const checks = [
+        { command: { op: 'convertField', sectionId: own.section, collectionId: own.table,
+          fieldId: own.format, expectedVersion: 1, revision: '0'.repeat(64), type: 'text' }, code: 'VALIDATION' },
         { command: { ...edit, expectedVersion: 3, columns: [{ fieldId: other.format }] }, code: 'VALIDATION' },
         { command: { ...color, optionId: other.square }, code: 'NOT_FOUND' },
         { command: { ...edit, expectedVersion: 3, columns: [{ fieldId: own.format, width: 300 }] }, code: 'SCOPE_VIOLATION' },

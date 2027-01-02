@@ -12,7 +12,7 @@ import { column, currencyColumn, table } from './names'
 import { executeQuery, validateComputedField } from './query'
 import { queryCalendar } from './query/filters'
 import { checkQueryDependencies } from './query-dependencies'
-import { checkEventField } from './event-config'
+import { checkEventField } from './event-dependencies'
 import { writeRecord } from './records'
 import type { ChatAccess } from './scope'
 

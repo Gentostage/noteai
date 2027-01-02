@@ -196,7 +196,10 @@ function applyPlanTool(withColumns: boolean) {
             const { color: _color, ...model } = shape
             return z.strictObject(model)
           }
-          if ('event' in shape) return z.strictObject({ ...shape, event: z.looseObject({}).nullable() })
+          if ('event' in shape) {
+            const { inferRoles: _inferRoles, ...model } = shape
+            return z.strictObject({ ...model, event: z.looseObject({}).nullable() })
+          }
           if ('targets' in shape) {
             const target = shape.targets.element.shape
             return z.strictObject({ ...shape, targets: z.array(z.strictObject({ ...target, values: compactValues })).min(1) })

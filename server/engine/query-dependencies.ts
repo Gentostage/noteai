@@ -1,28 +1,13 @@
 import { and, eq, isNotNull } from 'drizzle-orm'
 import { formulaFields } from '../../shared/formula'
-import { widgetInputs } from '../../shared/widgets'
+import { widgetInputs, type WidgetInput } from '../../shared/widgets'
 import type { Tx } from '../db'
-import { fields, goals, widgets, type Widget } from '../db/schema'
+import { fields, goals, options, widgets, type Widget } from '../db/schema'
 import type { CatalogKind } from './catalog'
 import { EngineError } from './errors'
 import { computedQuery, goalRows, queryFieldIds, type RowQuery } from './query/computed'
 import type { ChatAccess } from './scope'
 import { widgetLinkTargets, widgetRecordReferences, widgetRecordTable } from './widget-records'
-
-async function widgetUsingRecords(tx: Tx, active: Widget[], collectionId: string, ids: ReadonlySet<string>) {
-  const users = active.map(widget => ({
-    widget,
-    references: Object.values(widget.bindings)
-      .filter(binding => binding.kind === 'formula')
-      .flatMap(binding => widgetRecordReferences(widgetInputs(binding)))
-      .filter(ref => ids.has(ref.recordId)),
-  }))
-  const targets = await widgetLinkTargets(tx, users.flatMap(user => user.references))
-  for (const { widget, references } of users) {
-    const ref = references.find(item => widgetRecordTable(item, targets) === collectionId)
-    if (ref) return { widget, id: ref.recordId }
-  }
-}
 
 async function widgetDependency(widget: Widget, id: string, access?: ChatAccess, archivingField = false): Promise<never> {
   await access?.widget(widget)
@@ -32,6 +17,14 @@ async function widgetDependency(widget: Widget, id: string, access?: ChatAccess,
     : `Объект используется ${graph ? 'графиком' : 'виджетом'} «${widget.title}».`
   throw new EngineError('DEPENDENCY', reason,
     { id, widgetId: widget.id, ...(graph && { chartId: widget.id }) })
+}
+
+function goalDependency(goal: typeof goals.$inferSelect, id: string, access?: ChatAccess, archivingField = false): never {
+  access?.section(goal.sectionId)
+  const reason = archivingField
+    ? `Столбец используется для цели «${goal.name}». Попросите в чате раздела убрать эту цель.`
+    : `Сначала уберите цель «${goal.name}», которая использует эти данные.`
+  throw new EngineError('DEPENDENCY', reason, { id, goalId: goal.id })
 }
 
 function computedDefinitions(tx: Tx) {
@@ -47,8 +40,28 @@ export async function checkRecordQueryDependencies(tx: Tx, collectionId: string,
       if (typeof marker === 'string' && ids.has(marker)) await widgetDependency(widget, marker, access)
     }
   }
-  const used = await widgetUsingRecords(tx, active, collectionId, ids)
-  if (used) await widgetDependency(used.widget, used.id, access)
+  const activeGoals = await tx.select().from(goals).where(eq(goals.archived, false))
+  const users = [
+    ...active.map(widget => ({
+      widget,
+      references: Object.values(widget.bindings)
+        .filter(binding => binding.kind === 'formula')
+        .flatMap(binding => widgetRecordReferences(widgetInputs(binding))),
+    })),
+    ...activeGoals.map(goal => ({
+      goal,
+      references: widgetRecordReferences('kind' in goal.query
+        ? widgetInputs(goal.query.binding)
+        : [{ kind: 'query', query: goalRows(goal.query) }]),
+    })),
+  ].map(user => ({ ...user, references: user.references.filter(ref => ids.has(ref.recordId)) }))
+  const targets = await widgetLinkTargets(tx, users.flatMap(user => user.references))
+  for (const user of users) {
+    const ref = user.references.find(item => widgetRecordTable(item, targets) === collectionId)
+    if (!ref) continue
+    if ('widget' in user) await widgetDependency(user.widget, ref.recordId, access)
+    else goalDependency(user.goal, ref.recordId, access)
+  }
   for (const field of await computedDefinitions(tx)) {
     const definition = field.definition
     const marker = definition && !('op' in definition) && definition.sinceLast?.markerValue
@@ -84,7 +97,7 @@ export async function checkQueryDependencies(
         && (f.value === id || (Array.isArray(f.value) && f.value.some(value => value === id))))
     }
   }
-  const widget = active.find(w => w.sectionId !== archivedSection && Object.values(w.bindings).flatMap(widgetInputs).some(binding => {
+  function inputDependsOn(binding: WidgetInput) {
     if (binding.kind === 'query') {
       const { query } = binding
       // Прямые привязки и select остаются рабочими, сортировка по вычисляемому значению недоступна.
@@ -93,19 +106,22 @@ export async function checkQueryDependencies(
       return dependsOn(query)
     }
     return (kind === 'field' && binding.fieldId === id) || (kind === 'collection' && binding.collectionId === id)
-  }))
-  if (widget) await widgetDependency(widget, id, access, kind === 'field')
-  if (kind === 'relation') return
-  const activeGoals = await tx.select().from(goals).where(eq(goals.archived, false))
-  const goal = activeGoals.find(g => g.sectionId !== archivedSection && dependsOn(goalRows(g.query)))
-  if (goal) {
-    access?.section(goal.sectionId)
-    const reason = kind === 'field'
-      ? `Столбец используется для цели «${goal.name}». Попросите в чате раздела убрать эту цель.`
-      : `Сначала уберите цель «${goal.name}», которая использует эти данные.`
-    throw new EngineError('DEPENDENCY', reason,
-      { id, goalId: goal.id })
   }
+  const widget = active.find(w => w.sectionId !== archivedSection
+    && Object.values(w.bindings).flatMap(widgetInputs).some(inputDependsOn))
+  if (widget) await widgetDependency(widget, id, access, kind === 'field')
+  const activeGoals = await tx.select().from(goals).where(eq(goals.archived, false))
+  const [option] = kind === 'option' ? await tx.select({ fieldId: options.fieldId }).from(options).where(eq(options.id, id)) : []
+  const goal = activeGoals.find(g => {
+    if (g.sectionId === archivedSection) return false
+    if (!('kind' in g.query)) return kind !== 'relation' && dependsOn(goalRows(g.query))
+    const inputs = widgetInputs(g.query.binding)
+    return kind === 'option'
+      ? widgetRecordReferences(inputs).some(ref => ref.recordId === id && 'fieldId' in ref && ref.fieldId === option?.fieldId)
+      : inputs.some(inputDependsOn)
+  })
+  if (goal) goalDependency(goal, id, access, kind === 'field')
+  if (kind === 'relation') return
   const computed = await computedDefinitions(tx)
   const dependent = computed.find(({ collectionId, definition }) => {
     if (scope?.has(collectionId) || !definition) return false
@@ -120,13 +136,16 @@ export async function checkQueryDependencies(
   if (dependent) {
     await access?.collection(dependent.collectionId)
     await access?.computed(dependent.definition!)
-    let reason = `Объект нужен для вычисляемого столбца «${dependent.name}».`
+    const source = dependent.definition
+    const owner = source && 'technicalFor' in source && source.technicalFor
+    const visible = (owner && computed.find(field => field.id === owner)) || dependent
+    let reason = `Объект нужен для вычисляемого столбца «${visible.name}».`
     if (kind === 'field') {
-      const calculation = dependent.definition && 'op' in dependent.definition ? 'формулы' : 'свода'
-      reason = `Столбец нужен для ${calculation} «${dependent.name}». Попросите в чате раздела изменить расчёт или убрать вычисляемый столбец в архив.`
+      const calculation = visible.definition && 'op' in visible.definition ? 'формулы' : 'свода'
+      reason = `Столбец нужен для ${calculation} «${visible.name}». Попросите в чате раздела изменить расчёт или убрать вычисляемый столбец в архив.`
     }
     throw new EngineError('DEPENDENCY', reason, {
-      id, fieldId: dependent.id,
+      id, fieldId: visible.id,
     })
   }
 }

@@ -23,6 +23,7 @@ const records = useTemplateRef('records')
 const addRecordButton = useTemplateRef('addRecordButton')
 const sectionBody = useTemplateRef('sectionBody')
 const sectionTabs = useTemplateRef('sectionTabs')
+const creation = shallowRef<{ kind: 'table' | 'goal', sectionId: string, opener: HTMLElement }>()
 const tabs = computed(() => [
   { label: 'Обзор', value: overviewTab },
   ...collections.value.map(c => ({ label: c.name, value: c.id })),
@@ -44,6 +45,23 @@ function scrollToTab() {
 
 function focusTab() {
   selectedTab()?.focus({ preventScroll: true })
+}
+
+async function openCreate(opener: HTMLElement, kind: 'table' | 'goal' = 'table') {
+  const id = section.value?.id
+  if (!id || (records.value && !await records.value.finishEdit()) || section.value?.id !== id) return
+  creation.value = { kind, sectionId: id, opener }
+}
+
+function closeCreate(id?: string) {
+  const opener = creation.value?.opener
+  creation.value = undefined
+  if (id && collections.value.some(table => table.id === id)) {
+    selectTab(id)
+    void nextTick(focusTab)
+  }
+  else if (opener?.isConnected) opener.focus({ preventScroll: true })
+  else focusTab()
 }
 
 async function refreshAfterTableAction() {
@@ -75,7 +93,7 @@ defineExpose({ records, scrollToTab, focusTab })
           :model-value="tabId" :items="tabs" :unmount-on-hide="false" variant="link" size="lg"
           :ui="{
             list: collection ? 'self-start max-w-[calc(100%_-_8.5rem)] overflow-x-auto gap-4 p-0 border-none'
-              : 'overflow-x-auto gap-4 p-0 border-none',
+              : 'max-w-[calc(100%_-_3rem)] overflow-x-auto gap-4 p-0 border-none',
             trigger: 'min-h-11 flex-none px-1 first-of-type:justify-start first-of-type:ps-0',
             indicator: 'bottom-0 h-0.5', label: 'max-w-60 truncate',
           }"
@@ -88,7 +106,7 @@ defineExpose({ records, scrollToTab, focusTab })
               :section-name="section!.name" :has-collections="collections.length > 0" :editing="overviewEditing" :save="saveWidget"
               @start-editing="active.configureOverview(true)" @retry="refreshOverview" @open="(source, widget) => emit('open', source, widget)"
               @open-calculation="(widget, opener) => emit('openCalculation', widget, opener)"
-              @open-goal="(goal, opener) => emit('openGoal', goal, opener)" @suggest="emit('suggest', $event)"
+              @open-goal="(goal, opener) => emit('openGoal', goal, opener)" @suggest="emit('suggest', $event)" @create-table="openCreate"
             />
             <LazyCollectionRecords
               v-else-if="collection && collection.id === item.value" ref="records"
@@ -110,15 +128,27 @@ defineExpose({ records, scrollToTab, focusTab })
             :key="collection.id" :collection="collection" :schema-version="catalog.schemaVersion" :fields="fields"
             :sort="records?.sort" :group-by="records?.groupBy" :disabled="!records" :refresh="refreshAfterTableAction"
             @sort="(key, direction) => records?.changeSort(key, direction)" @group="records?.changeGroup($event)"
-            @columns="records?.openColumns($event)" @select="records?.selectRecords()"
+            @columns="records?.openColumns($event)" @select="records?.selectRecords()" @create-table="openCreate"
           />
           <UButton
             ref="addRecordButton" aria-label="Добавить запись" title="Добавить запись" icon="i-lucide-plus"
             color="neutral" variant="ghost" class="size-11 justify-center" :disabled="!records" @click="records?.openAdd($event)"
           />
         </div>
+        <OverviewActions
+          v-else-if="!overviewEditing" :section-id="section.id" :catalog="catalog" :session="session" :save="saveWidget"
+          @create-table="openCreate" @create-goal="openCreate($event, 'goal')"
+        />
       </div>
     </div>
+    <LazyTableCreateDialog
+      v-if="creation?.kind === 'table' && catalog" :section-id="creation.sectionId" :catalog="catalog" :refresh="refresh"
+      @closed="closeCreate"
+    />
+    <LazyGoalEditorDialog
+      v-if="creation?.kind === 'goal' && catalog" :section-id="creation.sectionId" :catalog="catalog" :currency="session.currency"
+      :revision="revision" :refresh="refreshOverview" :reload="refresh" @closed="closeCreate()"
+    />
   </main>
 </template>
 

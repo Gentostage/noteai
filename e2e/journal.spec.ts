@@ -101,7 +101,12 @@ test('Итоги ответа в чате и расходы в Журнале', 
   await expect(month).toHaveText(monthCost)
   await expect(month.locator('..')).toHaveText(monthName[0]!.toUpperCase() + monthName.slice(1) + ' ' + monthCost)
 
-  const todayEntry = todayGroup.getByTestId('journal-entry')
+  const todayEntries = todayGroup.getByTestId('journal-entry')
+  await expect(todayEntries).toHaveCount(2)
+  const setup = todayEntries.filter({ hasText: 'Добавлены' })
+  await expect(setup.getByTestId('journal-section')).toHaveText('Бюджет')
+  await expect(setup.getByTestId('outcome-usage')).toHaveCount(0)
+  const todayEntry = todayEntries.filter({ hasText: journalQuestion })
   const yesterdayEntry = yesterdayGroup.getByTestId('journal-entry')
   await expect(todayEntry.getByText(journalQuestion, { exact: true })).toBeVisible()
   await expect(yesterdayEntry.getByText(journalRecord, { exact: true })).toBeVisible()

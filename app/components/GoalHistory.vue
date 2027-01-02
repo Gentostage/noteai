@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { parseDate } from '@internationalized/date'
-import type { GoalPoint, GoalView } from '#shared/goals'
+import type { GoalPoint, PeriodGoalView } from '#shared/goals'
 
-const props = defineProps<{ goal: GoalView, history: GoalPoint[] }>()
+const props = defineProps<{ goal: PeriodGoalView, history: GoalPoint[] }>()
 const shortMonth = new Intl.DateTimeFormat('ru-RU', { month: 'short', timeZone: 'UTC' })
 const fullDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const reference = computed(() => props.goal.direction === 'atMost' ? 'предел' : 'цель')

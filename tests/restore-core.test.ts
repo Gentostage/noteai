@@ -14,14 +14,14 @@ import { withTemporaryDatabase } from './temp-db'
 
 const root = privateStore()
 
-it('восстанавливает запись из формата 4 с пустым списком вложений', () => withTemporaryDatabase(async (pool) => {
+it.each([4, 5])('восстанавливает запись из формата %i с пустым списком вложений', formatVersion => withTemporaryDatabase(async (pool) => {
   const { refs } = await applyPlan([
     { op: 'createSection', name: 'Пробный', ref: 'section' },
     { op: 'createCollection', sectionId: '$section', name: 'Листы', ref: 'collection' },
     { op: 'createRecord', collectionId: '$collection', values: {}, ref: 'record' },
   ], context(pool))
   const { data, parts } = await capture(pool)
-  await replace(pool, await pack({ ...data, formatVersion: 4 }, parts))
+  await replace(pool, await pack({ ...data, formatVersion }, parts))
   expect((await db(pool).execute(sql`select id, file_ids from ${table(refs.collection!)}`)).rows)
     .toEqual([{ id: refs.record, file_ids: [] }])
   expect((await capture(pool)).data).toEqual({ ...data, exportedAt: expect.any(String) })

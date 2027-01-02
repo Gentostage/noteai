@@ -21,6 +21,7 @@ const emit = defineEmits<{
   startEditing: []
   retry: []
   suggest: [text: string]
+  createTable: [opener: HTMLElement]
 }>()
 </script>
 
@@ -36,14 +37,20 @@ const emit = defineEmits<{
       @start-editing="emit('startEditing')" @open="(source, widget) => emit('open', source, widget)"
       @open-calculation="(widget, opener) => emit('openCalculation', widget, opener)"
     />
-    <div v-if="items && !items.length && !goals?.length" class="space-y-2 py-5 text-sm text-muted">
-      <p>Здесь появятся виджеты раздела.</p>
-      <UButton
-        color="neutral" variant="ghost" class="-ms-2 min-h-11 px-2 text-start font-normal text-highlighted"
-        icon="i-lucide-message-circle" @click="emit('suggest', hasCollections ? 'Добавь виджет на обзор раздела' : 'Создай таблицу записей')"
-      >
-        <span class="min-w-0 wrap-anywhere">{{ hasCollections ? 'Добавить виджет через чат' : `Создай таблицу записей в «${sectionName}»` }}</span>
-      </UButton>
+    <div v-if="!hasCollections || (items && !items.length && !goals?.length)" class="space-y-2 py-5 text-sm text-muted">
+      <p v-if="hasCollections">Здесь появятся виджеты раздела.</p>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <UButton
+          v-if="!hasCollections" label="Создать таблицу" icon="i-lucide-plus" class="min-h-11"
+          @click="emit('createTable', $event.currentTarget as HTMLElement)"
+        />
+        <UButton
+          color="neutral" variant="ghost" class="min-h-11 px-2 text-start font-normal text-highlighted" :class="{ '-ms-2': hasCollections }"
+          icon="i-lucide-message-circle" @click="emit('suggest', hasCollections ? 'Добавь виджет на обзор раздела' : 'Создай таблицу записей')"
+        >
+          <span class="min-w-0 wrap-anywhere">{{ hasCollections ? 'Добавить виджет через чат' : `Создай таблицу записей в «${sectionName}»` }}</span>
+        </UButton>
+      </div>
     </div>
     <p v-else-if="!error && !items" role="status" class="py-5 text-sm text-muted">Загружаем обзор…</p>
   </section>

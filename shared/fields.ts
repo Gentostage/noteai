@@ -6,6 +6,11 @@ export const fieldTypeNames = [
 export const fieldTypeSchema = z.enum(fieldTypeNames)
 export type FieldType = z.infer<typeof fieldTypeSchema>
 
+export const fieldTypeLabels: Record<FieldType, string> = {
+  text: 'Текст', decimal: 'Число', integer: 'Целое число', money: 'Деньги',
+  date: 'Дата', datetime: 'Дата и время', boolean: 'Да или нет', choice: 'Список', link: 'Связь с таблицей',
+}
+
 export const aggregateNames = ['count', 'sum', 'avg', 'min', 'max'] as const
 export const aggregateSchema = z.enum(aggregateNames)
 export type Aggregate = z.infer<typeof aggregateSchema>

@@ -31,7 +31,7 @@ const emit = defineEmits<{
   select: [id: string | null]
   profile: []
   help: []
-  createSection: []
+  createSection: [opener: HTMLElement]
   openNote: [id: string]
   openBoard: [id: string]
   openDraft: [draft: EntryDraft]
@@ -195,7 +195,8 @@ function openPage(page: PageTarget) {
           ><UIcon name="i-lucide-ellipsis" aria-hidden="true" /></button>
           <button
             v-if="group === 'tables'" type="button" class="sidebar-icon sidebar-group-action"
-            aria-label="Создать раздел" title="Создать раздел" @click="emit('createSection')"
+            aria-label="Создать раздел" title="Создать раздел" :disabled="schemaVersion === undefined"
+            @click="emit('createSection', $event.currentTarget as HTMLElement)"
           ><UIcon name="i-lucide-plus" aria-hidden="true" /></button>
           <button
             v-else-if="group === 'boards'" type="button" class="sidebar-icon sidebar-group-action"

@@ -1,5 +1,5 @@
 import type { ComputedRef } from 'vue'
-import type { Plan } from '#shared/commands'
+import type { Command, Plan } from '#shared/commands'
 import type { Catalog, CollectionMeta, FieldMeta } from '#shared/model'
 import { tableTitleFieldId, type TableColumn } from '#shared/table-columns'
 import { moveTableColumn, tableColumnLayout } from '~/utils/collectionColumns'
@@ -83,27 +83,36 @@ export function useTableColumns(
     opener = null
   }
 
+  async function apply(commands: Plan, schemaVersion: number, undoLabel?: string) {
+    if (busy.value) return
+    busy.value = true
+    clearError()
+    try { return await save(commands, schemaVersion, undoLabel) }
+    finally { busy.value = false }
+  }
+
+  function convert(command: Extract<Command, { op: 'convertField' }>, schemaVersion: number) {
+    return apply([command], schemaVersion, 'Вид столбца изменён')
+  }
+
   async function submit(
     commands: Plan, initial: LayoutSnapshot, next: TableColumn[] = initial.columns, undoLabel?: string,
   ) {
     if (busy.value) return
     const changed = next !== initial.columns
     if (!changed && !commands.length) return
-    const plan: Plan = changed || (!initial.configured && next.length)
+    const needsLayout = !commands.some(command => command.op === 'setColumns')
+      && (changed || (!initial.configured && next.length))
+    const plan: Plan = needsLayout
       ? [{ op: 'setColumns', collectionId: initial.collectionId, columns: next, expectedVersion: initial.collectionVersion }, ...commands]
       : commands
-    busy.value = true
-    error.value = ''
     try {
-      return await save(plan, initial.schemaVersion, undoLabel)
+      return await apply(plan, initial.schemaVersion, undoLabel)
     }
     catch (failure) {
       const message = failure instanceof RequestError ? failure.message : 'Не удалось сохранить изменения. Проверьте подключение.'
       if (page.value) error.value = message
       else toast.add({ title: message, color: 'error' })
-    }
-    finally {
-      busy.value = false
     }
   }
 
@@ -124,6 +133,6 @@ export function useTableColumns(
 
   return {
     catalog, collection, page, error, busy, configured, titleId, list, visible, ordered,
-    snapshot, width, setPreviewWidth, open, settings, restoreFocus, clearError, submit, setHidden, move, resize,
+    snapshot, width, setPreviewWidth, open, settings, restoreFocus, clearError, submit, convert, setHidden, move, resize,
   }
 }

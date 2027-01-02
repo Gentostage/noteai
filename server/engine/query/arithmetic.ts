@@ -140,11 +140,14 @@ function selection(source: QuerySource, replacing?: string, expand = true) {
     return added
   }
 
-  function compile(node: FormulaNode, from: RowSource) {
+  function compile(node: FormulaNode, from: RowSource, ownerId = replacing) {
     return compileFormula(node, async ref => {
       const owner = ref.via ? await source.follow(from, ref.via, true) : from
       const index = await project(owner, ref.fieldId)
       const { type, unit, computed } = columns[index]!.metadata
+      if (computed && 'technicalRole' in computed && computed.technicalRole === 'input' && (ref.via || ownerId !== computed.technicalFor)) {
+        throw new EngineError('VALIDATION', 'Служебный свод доступен только в своём расчёте.', {}, 'formula, чужой служебный свод')
+      }
       await visit(owner, index)
       const count = !!computed && 'aggregate' in computed && computed.aggregate === 'count'
       return { index, type, unit, count }
@@ -170,7 +173,7 @@ function selection(source: QuerySource, replacing?: string, expand = true) {
       }
     }
     else {
-      const { expression } = await compile(computed, from)
+      const { expression } = await compile(computed, from, id)
       steps.push({ target, type, expression })
     }
     active.delete(id)

@@ -138,3 +138,17 @@ it('карточка после сверки показывает отметку
     expect(view.sparkline).toBeUndefined()
   }
 })
+
+it('возвращает изменение цели и при одной отметке без других записей в плане', async () => {
+  const now = new Date()
+  const { r, mark } = await fixture('Сверка с ориентиром', 'date', now)
+  const input = { kind: 'record', collectionId: r.devices, recordId: r.machine, fieldId: r.left }
+  const { refs } = await applyPlan([{
+    op: 'createGoal', name: 'Порог', sectionId: r.section, ref: 'goal', direction: 'atLeast', period: 'all', target: '120',
+    query: { kind: 'current', binding: { kind: 'formula', inputs: { input }, formula: { op: 'input', name: 'input' } } },
+  }], request(now))
+  const ctx = request(now)
+  const result = await applyPlan([mark], ctx)
+  expect(result.goals).toMatchObject([{ id: refs.goal, current: '65', remaining: '55' }])
+  expect(await applyPlan([mark], ctx)).toEqual(result)
+})

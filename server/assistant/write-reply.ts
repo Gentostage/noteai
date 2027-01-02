@@ -48,5 +48,9 @@ export async function writeReplyText(
 }
 
 export function goalLine(goal: GoalView) {
+  if (goal.kind === 'current') {
+    if (goal.error || goal.current === null) return `${goal.name}: ${goalStatus(goal)}`
+    if (goal.direction === 'atMost') return `${goal.name}: ${goalValue(goal)} → ${goalValue(goal, goal.target)} · ${goalStatus(goal)}`
+  }
   return `${goal.name}: ${goalValue(goal)} из ${formatDecimal(goal.target)} · ${goalStatus(goal)}`
 }

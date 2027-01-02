@@ -1,55 +1,23 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, sql } from 'drizzle-orm'
-import type { Command, Plan, RollupField } from '../../shared/commands'
-import type { FormulaInput, FormulaNode } from '../../shared/formula'
+import type { Command, Plan } from '../../shared/commands'
 import { formulaFields } from '../../shared/formula'
 import type { CellValue } from '../../shared/model'
 import { querySchema } from '../../shared/query'
 import type { Tx } from '../db'
 import { fields, type Change, type Field, type FormulaChange } from '../db/schema'
-import { checkVersion, dependency, getCollection, getField, listFields } from './catalog'
+import { archiveField, changeCatalog, checkVersion, dependency, getCollection, getField, listFields } from './catalog'
+import { checkColumnType, columnCalculation } from './column-expression'
 import type { CommandContext } from './commands'
 import { checkIntegerResult, seedMarkers, setCalculation } from './convert-to-computed'
 import { EngineError } from './errors'
-import { checkEventField } from './event-config'
+import { checkEventField } from './event-dependencies'
 import { executeQuery, validateComputedField } from './query'
 import { checkQueryDependencies } from './query-dependencies'
 import { queryCalendar } from './query/filters'
+import { ChatAccess } from './scope'
 
 type SetFormula = Extract<Command, { op: 'setFormula' }>
-
-function resolveTree(node: FormulaInput, resolve: CommandContext['resolve'], previous?: string): FormulaNode {
-  switch (node.op) {
-    case 'previous':
-      if (!previous) {
-        throw new EngineError('VALIDATION', 'У этого столбца нет прежнего свода. Укажите другой вариант для firstOf.', {},
-          'commands[].formula, нет прежнего свода')
-      }
-      return { op: 'field', fieldId: previous }
-    case 'field': return { op: 'field', fieldId: resolve(node.fieldId), ...(node.via && { via: resolve(node.via) }) }
-    case 'value': return node
-    case 'round': return { ...node, value: resolveTree(node.value, resolve, previous) }
-    case 'firstOf': return { op: 'firstOf', items: node.items.map(item => resolveTree(item, resolve, previous)) }
-    default: return { op: node.op, left: resolveTree(node.left, resolve, previous), right: resolveTree(node.right, resolve, previous) }
-  }
-}
-
-async function preserveRollup(tx: Tx, original: Field, definition: RollupField, siblings: Field[]) {
-  const taken = new Set(siblings.map(f => f.name.toLowerCase()))
-  let name: string
-  let i = 1
-  do {
-    const suffix = i === 1 ? ', прежний свод' : ', прежний свод ' + i
-    name = original.name.slice(0, 200 - suffix.length).trimEnd() + suffix
-    i++
-  } while (taken.has(name.toLowerCase()))
-  // Только метаданные. Ссылки на существующие поля отметки и её момента не меняются.
-  const [field] = await tx.insert(fields).values({
-    collectionId: original.collectionId, name, type: original.type, unit: original.unit,
-    aggregates: [], computed: { ...definition, technicalFor: original.id },
-  }).returning()
-  return field!
-}
 
 async function values(tx: Tx, field: Field, calendar: ReturnType<typeof queryCalendar>) {
   const collection = await getCollection(tx, field.collectionId)
@@ -128,48 +96,63 @@ async function checkDependents(tx: Tx, id: string) {
   }
 }
 
+// При отмене прежние входы должны вернуться раньше их владельца.
+async function archiveFormulaInput(tx: Tx, input: Field, access?: ChatAccess) {
+  const change = await changeCatalog(tx, 'field', input.id, { archived: true }, { expectedVersion: input.version }, access)
+  Object.assign(change.after, { setupStep: true })
+  return change
+}
+
+export async function archiveColumn({ tx, resolve, access }: CommandContext, cmd: Extract<Command, { op: 'archiveField' }>) {
+  const field = await getField(tx, resolve(cmd.fieldId))
+  const changes = await archiveField(tx, field, cmd.expectedVersion, access)
+  if (field.computed && 'op' in field.computed) {
+    for (const input of await listFields(tx, field.collectionId)) {
+      const source = input.computed
+      if (source && 'technicalRole' in source && source.technicalRole === 'input' && source.technicalFor === field.id) {
+        changes.push(await archiveFormulaInput(tx, input, access))
+      }
+    }
+  }
+  return changes
+}
+
 export async function setFormula(ctx: CommandContext, cmd: SetFormula): Promise<Change[]> {
   const { tx, access, now, timeZone, resolve } = ctx
   const original = cmd.fieldId ? await getField(tx, resolve(cmd.fieldId)) : undefined
   if (original) checkVersion(original, cmd.expectedVersion)
   const collection = await getCollection(tx, original?.collectionId ?? resolve(cmd.collectionId!))
+  // Сохранённые межраздельные своды доступны ручной правке. Новый вход
+  // из строки формулы всегда проверяем в границах раздела, как при просмотре.
   const local = access?.publishedIn(collection.sectionId)
+    ?? (cmd.rollups ? new ChatAccess(tx, '', collection.sectionId) : undefined)
   const changes: Change[] = []
-  let previous: string | undefined
-  if (original?.computed) {
-    const siblings = await listFields(tx, original.collectionId)
-    if ('aggregate' in original.computed) {
-      if (original.computed.technicalFor) dependency('Служебный свод менять нельзя. Выберите основной столбец.', original.id)
-      const field = await preserveRollup(tx, original, original.computed, siblings)
-      previous = field.id
-      changes.push({ kind: 'field', before: null, parentId: null, after: Object.assign(field, { setupStep: true }) })
-    }
-    else {
-      previous = siblings.find(f => f.computed && 'technicalFor' in f.computed && f.computed.technicalFor === original.id)?.id
-    }
-  }
-  const formula = resolveTree(cmd.formula, id => {
+  const siblings = original?.computed || cmd.rollups ? await listFields(tx, collection.id) : []
+  const sources = { tx, access: local, resolve(id: string) {
     if (cmd.ref && id === '$' + cmd.ref) {
       throw new EngineError('VALIDATION', 'Циклическая зависимость. Столбец ссылается на себя.', {},
         'commands[].formula, ссылка на себя')
     }
     return resolve(id)
-  }, previous)
-  const { type, unit } = await validateComputedField(tx, collection.id, formula, local, original?.id)
+  } }
+  const { ownerId, computed: formula, extra, obsolete } = await columnCalculation(
+    sources, collection.id, cmd, original?.name ?? cmd.name!, siblings, original,
+  )
+  if (extra.length) {
+    const created = await tx.insert(fields).values(extra).returning()
+    for (const field of created) changes.push({ kind: 'field', before: null, parentId: null, after: Object.assign(field, { setupStep: true }) })
+  }
+  const { type, unit } = await validateComputedField(tx, collection.id, formula, local, ownerId)
+  checkColumnType(original, type, unit ?? null)
   const rows: FormulaChange['rows'] = []
   let field: Field
   if (original) {
-    if (original.unit !== unit || !['decimal', 'money', 'integer'].includes(original.type)
-      || (type === 'money') !== (original.type === 'money')) {
-      throw new EngineError('VALIDATION', 'Формула должна сохранить тип и единицу исходного столбца.', {},
-        'commands[].formula, изменились тип или единица')
-    }
     if (!original.computed && !cmd.seedMarkers) {
       if (collection.titleFieldId === original.id) dependency('Сначала выберите другой столбец для названия записи.', original.id)
       await checkEventField(tx, original.id, true)
       await checkQueryDependencies(tx, 'conversion', original.id, undefined, local)
     }
-    if (cmd.seedMarkers) {
+    if (cmd.seedMarkers && 'op' in formula) {
       const seeded = await seedMarkers(tx, original.id, formula, timeZone, access, now)
       field = seeded.field
       changes.push(...seeded.changes)
@@ -179,12 +162,13 @@ export async function setFormula(ctx: CommandContext, cmd: SetFormula): Promise<
   }
   else {
     const [created] = await tx.insert(fields).values({
-      collectionId: collection.id, name: cmd.name!, computed: formula, type, unit, aggregates: [],
+      id: ownerId, collectionId: collection.id, name: cmd.name!, computed: formula, type, unit, aggregates: [],
     }).returning()
     field = created!
   }
   if (cmd.ref) ctx.bind(cmd.ref, field.id)
   const formulaChange = { fieldId: field.id, name: field.name, created: !original, rows, ...(cmd.seedMarkers && { seedMarkers: true as const }) }
   changes.push({ kind: 'field', parentId: null, before: original ?? null, after: { ...field, formulaChange } })
+  for (const input of obsolete.values()) changes.push(await archiveFormulaInput(tx, input, local))
   return changes
 }

@@ -68,3 +68,13 @@ export function hiddenPreviewFields(catalog: Pick<Catalog, 'collections' | 'fiel
   }
   return hidden
 }
+
+export function recordChoiceSource(catalog: Pick<Catalog, 'collections' | 'fields'>, collectionId: string | null) {
+  const target = catalog.collections.find(collection => collection.id === collectionId && !collection.archived)
+  if (!target) return
+  const hidden = calculationFields(catalog)
+  const fields = catalog.fields.filter(field => field.collectionId === target.id && !field.archived && !field.computed && !hidden.has(field.id))
+  const configuredTitle = fields.find(field => field.id === target.titleFieldId)
+  const title = configuredTitle ?? fields.find(field => field.type === 'text' || field.type === 'date' || field.type === 'datetime') ?? fields[0]
+  return { collectionId: target.id, title, detail: fields.find(field => field.id !== title?.id), configuredTitle }
+}

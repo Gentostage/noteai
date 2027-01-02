@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Command } from '../../shared/commands'
-import type { QueryField, TableCondition } from '../../shared/query'
+import { tableConditionsSchema, type QueryField, type TableCondition } from '../../shared/query'
 import type { Tx } from '../db'
 import { collections, fields, options, tableFilters, type Change, type Field, type SavedTableFilter } from '../db/schema'
 import { checkVersion, getCollection } from './catalog'
 import type { CommandContext } from './commands'
-import { EngineError } from './errors'
+import { EngineError, parse } from './errors'
+import { assertUnconverted } from './field-conversion/history'
 import { table } from './names'
 import { validateTableCondition, validateTableGroup } from './query/table-filter'
 
@@ -50,6 +51,35 @@ function referenceIds(condition: TableCondition) {
   const values = condition.op === 'in' ? condition.values
     : condition.op === 'eq' && typeof condition.value === 'string' ? [condition.value] : []
   return new Set(values.map(id => id.toLowerCase()))
+}
+
+type FilterReference = { id: string, fieldId: string }
+
+export function historicalFilterReferences(
+  available: FilterColumns, view: Pick<SavedTableFilter, 'collectionId' | 'filter' | 'groupBy'>,
+) {
+  const collection = available.collections.get(view.collectionId)
+  if (!collection) throw new EngineError('VALIDATION', 'Таблица сохранённого отбора недоступна.')
+  const filter = parse(tableConditionsSchema, view.filter)
+  if (!isDeepStrictEqual(filter, view.filter)) {
+    throw new EngineError('VALIDATION', 'Сохранённое описание неполное или неверно оформлено.')
+  }
+  const choices: FilterReference[] = []
+  const links: (FilterReference & { target: string })[] = []
+  for (const { field, condition } of validateSavedFilter(available, collection, { filter, groupBy: view.groupBy }, true)) {
+    if (field.type !== 'link' && field.type !== 'choice') continue
+    for (const id of referenceIds(condition)) {
+      if (field.type === 'choice') choices.push({ id, fieldId: field.id })
+      else links.push({ id, fieldId: field.id, target: field.targetCollectionId! })
+    }
+  }
+  return { choices, links }
+}
+
+export function validateHistoricalFilterChoices(choices: FilterReference[], owners: ReadonlyMap<string, { fieldId: string }>) {
+  if (choices.some(({ id, fieldId }) => owners.get(id)?.fieldId !== fieldId)) {
+    throw new EngineError('VALIDATION', 'Вариант принадлежит другому столбцу.')
+  }
 }
 
 async function validateValues(tx: Tx, condition: TableCondition, field: Field, previous?: TableCondition) {
@@ -130,9 +160,29 @@ export async function archiveTableFilter({ tx }: CommandContext, cmd: Extract<Co
   return updateFilter(tx, before, { ...before, archived: true })
 }
 
-export async function restoreTableFilter(tx: Tx, { before, after }: Change, expectedVersion?: number) {
+export async function restoreTableFilter(tx: Tx, { before, after }: Change, expectedVersion: number | undefined, position: number) {
   if (!('filter' in after) || (before && !('filter' in before))) throw new EngineError('DATABASE', 'Повреждён отбор в журнале.')
   const current = await currentFilter(tx, after.id, expectedVersion, true)
-  await getCollection(tx, current.collectionId)
+  const collection = await getCollection(tx, current.collectionId)
+  if (before && !before.archived) {
+    const tables = await tx.select().from(collections).where(eq(collections.sectionId, collection.sectionId))
+    const columns = await tx.select().from(fields).where(inArray(fields.collectionId, tables.map(row => row.id)))
+    try {
+      const { choices, links } = historicalFilterReferences(filterColumns(tables, columns), before)
+      // ID ссылок уже проверили при сохранении или импорте. Они сохраняют
+      // смысл, пока не менялось назначение поля. Удалённая цель в ZIP отсутствует.
+      const referenceFields = new Set([...links, ...choices].map(({ fieldId }) => fieldId))
+      if (referenceFields.size) await assertUnconverted(tx, [...referenceFields], position)
+      if (choices.length) {
+        const rows = await tx.select({ id: options.id, fieldId: options.fieldId }).from(options)
+          .where(inArray(options.id, [...new Set(choices.map(({ id }) => id))]))
+        validateHistoricalFilterChoices(choices, new Map(rows.map(row => [row.id, row])))
+      }
+    }
+    catch (error) {
+      if (!(error instanceof EngineError) || error.code !== 'VALIDATION') throw error
+      throw new EngineError('CONFLICT', `Не удалось вернуть отбор «${before.name}». ${error.message}`, error.details)
+    }
+  }
   return updateFilter(tx, current, before ?? { ...current, archived: true })
 }

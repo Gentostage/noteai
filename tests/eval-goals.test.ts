@@ -86,7 +86,8 @@ it('чат ведёт цели двух разделов, сообщает ос�
               sectionId, collectionId: refs.operations, current: '79.65', target: '275', remaining: '195.35', currency: 'GBP',
             }])
             const [limit] = output.goals as GoalView[]
-            return { calls: [], reply: { kind: 'saved', text: `Записано. Осталось ${limit!.remaining.replace('.', ',')} £.` } }
+            if (!limit || limit.kind === 'current') throw new Error('Ожидалась цель за период')
+            return { calls: [], reply: { kind: 'saved', text: `Записано. Осталось ${limit.remaining.replace('.', ',')} £.` } }
           }
           return { calls: [], reply: { kind: 'saved', text: 'Готово.' } }
         },

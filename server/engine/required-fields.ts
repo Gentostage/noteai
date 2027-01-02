@@ -57,7 +57,7 @@ export async function finishRequiredFields(tx: Tx, changes: Change[], recordStep
     if (!touched.has(id)) touched.set(id, new Set())
     if (kind === 'record') touched.get(id)!.add(after.id)
     if (kind === 'field' && 'required' in after && after.required && !after.archived
-      && (!before || !('required' in before) || !before.required || before.archived)) full.add(id)
+      && (!before || !('required' in before) || !before.required || before.archived || before.type !== after.type)) full.add(id)
   }
   if (!touched.size) return
   const definitions = await tx.select({ collection: collections, field: fields })

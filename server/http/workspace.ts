@@ -10,6 +10,7 @@ import {
 } from '../engine'
 import { readFieldArchive } from '../engine/catalog'
 import { parse } from '../engine/errors'
+import { previewFieldConversion } from '../engine/field-conversion/preview'
 import { expectedPartsSchema } from '../engine/record-parts'
 import { search } from '../engine/search'
 import { readSidebar, renameSidebarGroup } from '../engine/sidebar'
@@ -100,6 +101,7 @@ export function workspaceRoutes({ pool, timeZone, checkQuota }: ApiContext) {
     },
     charts: () => listCharts({ pool }),
     query: async (event: H3Event) => runQuery(await readJson(event), { pool, timeZone }),
+    columnPreview: async (event: H3Event) => previewFieldConversion(await readJson(event), { pool, timeZone }),
     recordSelection: async (event: H3Event) => readRecordSelection(await readJson(event), { pool }),
     recordParts: async (event: H3Event) => readRecordParts(await readJson(event), { pool, timeZone }),
     search: async (event: H3Event) => search(await readJson(event), { pool, timeZone }),

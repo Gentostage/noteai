@@ -1,14 +1,17 @@
-import { formulaFields } from '../../../shared/formula'
+import type { Query } from '../../../shared/query'
 import { describeWidgetFormula } from '../../../shared/formula-label'
-import type { CellValue, QueryColumn, QueryResult } from '../../../shared/model'
+import type { CellValue, QueryResult } from '../../../shared/model'
 import {
-  formulaInputIssue, type WidgetCalculation, type WidgetCell, type WidgetFormulaBinding, type WidgetSource, type WidgetView,
+  widgetBlocks, type WidgetCalculation, type WidgetCell, type WidgetFormulaBinding, type WidgetSource, type WidgetView,
 } from '../../../shared/widgets'
 import type { Tx } from '../../db'
-import { EngineError } from '../errors'
-import { compileFormula, constantMeasure } from '../query/arithmetic'
+import type { EventTable } from '../obligation-query'
+import { formulaCalculation, type compileWidgetFormula } from '../formula-values'
+import { constantMeasure } from '../query/arithmetic'
 import { calculateExpressions } from '../query/number-batch'
 import { setCardHistory } from './history'
+
+export { compileWidgetFormula } from '../formula-values'
 
 export type FormulaSlot = {
   view: WidgetView
@@ -20,39 +23,17 @@ export type FormulaSlot = {
   labels: Map<string, { label: string, field: string }>
 }
 
-export async function compileWidgetFormula(
-  binding: WidgetFormulaBinding, data: Record<string, QueryResult>, counts?: ReadonlySet<string>,
-) {
-  // Порядок свойств JSONB не задаёт порядок слагаемых.
-  const names = [...new Set(formulaFields(binding.formula).map(ref => ref.name))]
-  const cells: WidgetCell[] = []
-  const measures = names.map((name, index) => {
-    const input = binding.inputs[name]
-    const result = data[name]
-    if (!input || !result) {
-      throw new EngineError('VALIDATION', `Не задан вход «${name}».`, {}, 'commands[].bindings, не задан вход формулы')
-    }
-    const issue = formulaInputIssue(input)
-    if (issue) throw new EngineError('VALIDATION', `Вход «${name}». ${issue}`, {}, 'commands[].bindings, недопустимый источник входа формулы')
-    const selected = input.kind === 'query' && input.key
-    const column = selected ? result.columns.find(col => col.key === selected) : result.columns[0]
-    if (!column || result.rows.length > 1) {
-      throw new EngineError('VALIDATION', `Вход «${name}» должен возвращать одно число.`,
-        {}, 'commands[].bindings, вход формулы должен возвращать одно число')
-    }
-    const value = result.rows[0]?.[column.key] ?? null
-    if (Array.isArray(value) || (value && typeof value === 'object' && 'error' in value && value.error === 'MIXED_CURRENCIES')) {
-      throw new EngineError('MIXED_CURRENCIES', `Вход «${name}» содержит разные валюты. Выберите одну валюту.`)
-    }
-    const currency = value && typeof value === 'object' && 'currency' in value ? value.currency : undefined
-    const count = input.kind === 'record' ? counts?.has(name)
-      : input.query.aggregates.some(agg => agg.key === column.key && (agg.op === 'count' || agg.op === 'relatedCount'))
-    cells.push({ column, value })
-    return { index, type: column.type, unit: column.unit ?? null, count, currency }
-  })
-  const { measure: { type, unit }, expression } = await compileFormula(binding.formula, ref => measures[names.indexOf(ref.name)]!)
-  const column: QueryColumn = { key: 'value', type, ...(unit && { unit }) }
-  return { names, cells, column, expression }
+export function labelFormulaQuery(slot: FormulaSlot, name: string, query: Query, table?: EventTable) {
+  // У ручной формулы входы именуются автоматически. В расшифровке нужны
+  // настоящие подписи даже после переименования таблицы или поля.
+  if (!table || !/^(?:value|input\d+)$/u.test(name)) return
+  const input = slot.binding.inputs[name]
+  const key = input?.kind === 'query' && input.key
+  const metric = key ? query.aggregates.find(item => item.key === key) : query.aggregates[0]
+  const field = metric && 'field' in metric && table.fields.get(metric.field.fieldId)
+  const methods = { sum: 'Сумма', min: 'Минимум', max: 'Максимум', avg: 'Среднее', count: 'Количество', relatedCount: 'Количество' }
+  const method = metric ? methods[metric.op] : 'Итог'
+  slot.labels.set(name, { label: table.meta.name, field: field ? `${method} · ${field.name}` : method })
 }
 
 export type WidgetFormulaPlan = FormulaSlot & Awaited<ReturnType<typeof compileWidgetFormula>> & {
@@ -68,7 +49,7 @@ function sumTerms(node: WidgetFormulaBinding['formula'], sign?: Signed['sign']):
   if (left && right) return [...left, ...right]
 }
 
-function calculation({ binding, labels, names, cells, sources }: WidgetFormulaPlan, total: WidgetCell): WidgetCalculation {
+function calculation({ view, slot, binding, labels, names, cells, sources }: WidgetFormulaPlan, total: WidgetCell): WidgetCalculation {
   function inputRow(input: string) {
     const label = labels.get(input)
     return { input, label: label?.label ?? input, field: label?.field, cell: cells[names.indexOf(input)]!, source: sources[input]! }
@@ -79,7 +60,9 @@ function calculation({ binding, labels, names, cells, sources }: WidgetFormulaPl
       if (node.op === 'input') return { ...inputRow(node.name), sign }
       const { type, unit } = constantMeasure(node)
       const cell = { column: { key: 'value', type, unit }, value: node.value }
-      return { sign, label: 'Постоянное значение', cell }
+      const goal = widgetBlocks(view.root).some(block => 'limit' in block && block.limit === slot)
+      const label = terms.length > 1 ? 'Заданное число' : goal ? 'Цель' : view.title
+      return { sign, label, cell }
     })
     return { rows, total }
   }
@@ -90,10 +73,9 @@ function calculation({ binding, labels, names, cells, sources }: WidgetFormulaPl
 
 export async function calculateWidgetFormulas(tx: Tx, plans: WidgetFormulaPlan[]) {
   if (!plans.length) return
-  const jobs = plans.flatMap(({ expression, column, cells, history }) => {
-    const current = cells.map(cell => cell.value ?? null)
-    const series = history?.rows.filter(row => row !== undefined) ?? []
-    return [current, ...series].map(inputs => ({ expression, type: column.type, inputs }))
+  const jobs = plans.flatMap(plan => {
+    const series = plan.history?.rows.filter(row => row !== undefined) ?? []
+    return [formulaCalculation(plan), ...series.map(inputs => formulaCalculation(plan, inputs))]
   })
   const values = await calculateExpressions(tx, jobs)
   let index = 0

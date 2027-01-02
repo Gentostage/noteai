@@ -7,7 +7,7 @@ import { aggregateNames, fieldTypeNames } from '../../shared/fields'
 import type { FieldValue } from '../../shared/fields'
 import type { ComputedField, InsideField, Plan } from '../../shared/commands'
 import type { GoalPeriod } from '../../shared/goal-period'
-import type { GoalQuery, GoalView } from '../../shared/goals'
+import type { StoredGoalQuery, GoalView } from '../../shared/goals'
 import type { EventSpec } from '../../shared/events'
 import type { CellValue, ChartMeta } from '../../shared/model'
 import { widgetSizes, type WidgetBinding, type WidgetBlock, type WidgetStyle } from '../../shared/widgets'
@@ -397,7 +397,7 @@ export const modelRequests = app.table('model_requests', {
 export const goals = app.table('goals', {
   ...namedObject(),
   sectionId: uuid('section_id').notNull().references(() => sections.id),
-  query: jsonb().$type<GoalQuery>().notNull(),
+  query: jsonb().$type<StoredGoalQuery>().notNull(),
   period: jsonb().$type<GoalPeriod>().notNull(),
   direction: text({ enum: ['atMost', 'atLeast'] }).notNull(),
   currency: text(),
@@ -484,6 +484,11 @@ export const noteEditRequests = app.table('note_edit_requests', {
 }, t => [index('note_requests_by_edit').on(t.editId)])
 
 export type Field = typeof fields.$inferSelect
+export type FieldConversion = {
+  rows: { id: string, version: number, deleted: boolean, value: FieldValue }[]
+  options?: { id: string, version: number }[]
+  created?: { id: string, name: string }[]
+}
 export type FormulaChange = {
   fieldId: string
   name: string
@@ -496,7 +501,7 @@ export type InferredEventRoles = Pick<EventSpec, 'dateFieldId' | 'valueFieldId' 
 type CollectionSnapshot = Omit<typeof collections.$inferSelect, 'columns'> & { columns?: TableColumn[] | null, inferredRoles?: InferredEventRoles }
 type OptionSnapshot = Omit<typeof options.$inferSelect, 'color'> & { color?: (typeof boardColors)[number] }
 export type CatalogObject = typeof sections.$inferSelect | CollectionSnapshot
-  | (Field & { formulaChange?: FormulaChange }) | OptionSnapshot | Relation
+  | (Field & { formulaChange?: FormulaChange, conversion?: FieldConversion }) | OptionSnapshot | Relation
 type Allocation = { sourceId: string, allocated: FieldValue, remaining: FieldValue }
 export type RecordSnapshot = {
   fileIds?: string[]

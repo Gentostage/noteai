@@ -1,15 +1,16 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Command, RollupField } from '../../shared/commands'
+import type { Command } from '../../shared/commands'
 import type { Tx } from '../db'
 import { collections, fields, relations, sections } from '../db/schema'
 import type { Change } from '../db/schema'
 import { allocate } from './allocate'
+import { convertField } from './field-conversion/change'
 import { fulfill } from './fulfill'
 import { createGoal, changeGoal } from './goals'
 import { asTransfer } from './as-transfer'
 import { markValue, trackValue } from './track-value'
-import { archiveField, changeCatalog, checkVersion, getCollection, getCustomSection, getField, getOption, moveSection } from './catalog'
-import { setFormula } from './set-formula'
+import { changeCatalog, checkVersion, getCollection, getCustomSection, getField, getOption, moveSection } from './catalog'
+import { archiveColumn, setFormula } from './set-formula'
 import { addColumn, createRelationTable, createTable } from './ddl'
 import { EngineError } from './errors'
 import { inferEventRoles, mapEventIds } from './event-config'
@@ -17,6 +18,7 @@ import { allowedAggregates } from './field-types'
 import { validateComputedField } from './query'
 import { createOption } from './record-options'
 import { writeEdge, writeRecord } from './records'
+import { resolveComputed } from './resolve-computed'
 import { createRule } from './rules'
 import { scopeViolation, setupRuleLimit, setupRuleTextLimit, type ChatAccess } from './scope'
 import { setColumns } from './table-column-settings'
@@ -35,59 +37,6 @@ export type CommandContext = {
 }
 type Context = CommandContext & { autoEventRoles?: boolean, createdSectionRefs?: Map<string, number> }
 type Registry = { [K in keyof Commands]: (context: Context, command: Commands[K]) => Promise<Change | Change[]> }
-
-async function resolveFilters({ tx, resolve, access }: Context, input: RollupField['filters']) {
-  const filters: RollupField['filters'] = []
-  for (const filter of input) {
-    const field = {
-      fieldId: resolve(filter.field.fieldId),
-      via: filter.field.via && resolve(filter.field.via),
-    }
-    // Знак $ в обычной текстовой строке не обозначает ссылку на команду.
-    if (filter.op === 'in' || filter.op === 'eq' || filter.op === 'ne') {
-      await access?.entity('field', field.fieldId)
-      const { type } = await getField(tx, field.fieldId)
-      if (type === 'link' || type === 'choice') {
-        const resolveValue = <T>(value: T) => typeof value === 'string' ? resolve(value) : value
-        filters.push(filter.op === 'in'
-          ? { ...filter, field, value: filter.value.map(resolveValue) }
-          : { ...filter, field, value: resolveValue(filter.value) })
-        continue
-      }
-    }
-    filters.push({ ...filter, field })
-  }
-  return filters
-}
-
-async function resolveComputed(context: Context, input: RollupField): Promise<RollupField> {
-  const { tx, resolve, access } = context
-  const { sinceLast } = input
-  const filters = await resolveFilters(context, input.filters)
-  const sourceCollectionId = resolve(input.sourceCollectionId)
-  await access?.collection(sourceCollectionId, 'sourceCollectionId')
-  const { event } = await getCollection(tx, sourceCollectionId)
-  const linkFieldId = resolve(input.linkFieldId)
-  const fieldId = input.fieldId && resolve(input.fieldId)
-  const both = event?.transfer?.fromFieldId === linkFieldId && event.valueFieldId === fieldId && input.aggregate === 'sum'
-  return {
-    sourceCollectionId, linkFieldId, fieldId,
-    timeline: input.timeline ?? (event?.dateFieldId ? 'current' : undefined),
-    movements: input.movements ?? (both || undefined),
-    aggregate: input.aggregate,
-    magnitude: input.magnitude,
-    zeroFieldId: input.zeroFieldId && resolve(input.zeroFieldId),
-    excludeMarked: input.excludeMarked,
-    filters,
-    sinceLast: sinceLast && {
-      ...sinceLast,
-      dateFieldId: resolve(sinceLast.dateFieldId),
-      partitionFieldId: resolve(sinceLast.partitionFieldId),
-      markerFieldId: resolve(sinceLast.markerFieldId),
-      markerValue: typeof sinceLast.markerValue === 'string' ? resolve(sinceLast.markerValue) : sinceLast.markerValue,
-    },
-  }
-}
 
 async function writeWithExclusion(ctx: CommandContext, cmd: Commands['createRecord' | 'updateRecord']) {
   const { tx, resolve, access } = ctx
@@ -122,14 +71,7 @@ async function writeWithExclusion(ctx: CommandContext, cmd: Commands['createReco
 }
 
 const registry: Registry = {
-  async createGoal(context, cmd) {
-    const { resolve } = context
-    const { collectionId, fieldId, filters } = cmd.query
-    return createGoal(context, { ...cmd, query: {
-      ...cmd.query, collectionId: resolve(collectionId), fieldId: fieldId && resolve(fieldId),
-      filters: await resolveFilters(context, filters),
-    } })
-  },
+  createGoal,
   setGoalTarget: changeGoal,
   removeGoal: changeGoal,
   trackValue, markValue, asTransfer,
@@ -198,7 +140,7 @@ const registry: Registry = {
         binding.start = (same && old.start) || { at: now.toISOString(), recordedAt: planStartedAt ?? now.toISOString() }
       }
     }
-    const inferredRoles = event && autoEventRoles ? await inferEventRoles(tx, collection, event) : undefined
+    const inferredRoles = event && autoEventRoles && cmd.inferRoles !== false ? await inferEventRoles(tx, collection, event) : undefined
     const change = await changeCatalog(tx, 'collection', collectionId, {
       event: inferredRoles ? { ...event, ...inferredRoles } : event,
     }, undefined, access)
@@ -207,6 +149,9 @@ const registry: Registry = {
   },
   async setRollupScope({ tx, resolve, access }, cmd) {
     const field = await getField(tx, resolve(cmd.fieldId))
+    if (field.computed && 'technicalRole' in field.computed && field.computed.technicalRole) {
+      throw new EngineError('VALIDATION', 'Служебный свод меняют в формуле основного столбца.')
+    }
     if (field.computed && 'baseline' in field.computed && field.computed.baseline) {
       throw new EngineError('VALIDATION', 'У свода после отметки граница всегда по текущий момент.', {}, 'commands[].fieldId, свод после отметки')
     }
@@ -248,6 +193,7 @@ const registry: Registry = {
     return { kind: 'field', parentId: null, before: null, after: field! }
   },
   setFormula,
+  convertField,
   renameField: ({ tx, resolve }, cmd) =>
     changeCatalog(tx, 'field', resolve(cmd.fieldId), { name: cmd.name }, { expectedVersion: cmd.expectedVersion }),
   async setFieldRequired({ tx, resolve }, cmd) {
@@ -271,8 +217,7 @@ const registry: Registry = {
     if (isDeepStrictEqual(field.inside, inside)) return []
     return changeCatalog(tx, 'field', field.id, { inside })
   },
-  archiveField: ({ tx, resolve, access }, cmd) =>
-    archiveField(tx, resolve(cmd.fieldId), cmd.expectedVersion, access),
+  archiveField: archiveColumn,
 
   addOption: async ({ tx, resolve }, cmd) =>
     createOption(tx, await getField(tx, resolve(cmd.fieldId)), cmd.name, cmd.color),
@@ -320,7 +265,8 @@ const registry: Registry = {
 async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: Command) {
   switch (cmd.op) {
     case 'createGoal':
-      await access.collection(resolve(cmd.query.collectionId))
+      if (cmd.sectionId) access.section(resolve(cmd.sectionId))
+      if (!('kind' in cmd.query)) await access.collection(resolve(cmd.query.collectionId))
       break
     case 'createSection':
       if (access.sectionId !== null) scopeViolation()
@@ -329,6 +275,7 @@ async function authorize(access: ChatAccess, resolve: Context['resolve'], cmd: C
     case 'moveSection':
       access.homeSettings()
       break
+    case 'convertField':
     case 'saveTableFilter':
     case 'archiveTableFilter':
       return scopeViolation()

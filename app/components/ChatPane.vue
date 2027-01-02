@@ -127,7 +127,7 @@ function focusOpen() {
 function revealFromComposer(event: FocusEvent) {
   if (compact.value && event.target instanceof HTMLTextAreaElement) emit('reveal')
 }
-defineExpose({ suggest, focusHeading, focusComposer, focusOpen })
+defineExpose({ focusHeading, focusComposer, focusOpen })
 
 function submit() {
   const state = props.state
@@ -376,7 +376,7 @@ function startVoice() {
         <UChatPrompt
           v-show="voiceStatus === 'idle'" ref="composer" v-model="draft"
           :placeholder="draftPhotos.length && !compact ? 'Можно добавить подпись' : placeholder" aria-label="Сообщение"
-          :rows="1" :maxrows="compact ? 1 : 5" autoresize :maxlength="16000" submit-on-enter :autofocus="false" :disabled="!state"
+          :rows="1" :maxrows="compact ? 1 : 5" autoresize :maxlength="16000" submit-on-enter :autofocus="false"
           variant="naked" class="p-0"
           :ui="{
             body: 'items-end',

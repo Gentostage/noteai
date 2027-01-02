@@ -2,7 +2,7 @@
 import type { DropdownMenuItem } from '@nuxt/ui'
 import type { Catalog } from '#shared/model'
 import { widgetPalette } from '#shared/widget-palette'
-import { canCompareNumber, widgetBackgrounds, type WidgetNumber, type WidgetView } from '#shared/widgets'
+import { widgetBackgrounds, type WidgetView } from '#shared/widgets'
 import { beforeLeavingRecord } from '~/composables/usePlannerPages'
 import { workspaceViewport } from '~/composables/useWorkspaceViewport'
 import type { ManualWidgetCommand, WidgetSelection } from '~/utils/widget-render'
@@ -19,9 +19,11 @@ const emit = defineEmits<{ closed: [] }>()
 const { wide, size } = inject(workspaceViewport)!
 const guard = inject(beforeLeavingRecord)!
 const {
-  original, target, title, background, number, fields, methods, selectField, command,
-  currentView, selectView, menuRetry, preview, loading, saving, error, previewError, submit, refresh,
+  original, target, title, background, number, fields, selectField, command, updateNumber, restoreCustomPeriod, formula, dirty, ready,
+  currentView, menuRetry, preview, loading, saving, error, previewError, submit, refresh,
 } = useWidgetSettings(props)
+const { document: formulaDocument, scope, limit, result, problem, normalize } = formula
+const formulaBusy = computed(() => formula.loading.value || (!previewError.value && !formula.active.value && !formula.ready.value))
 const open = ref(true)
 const confirming = ref(false)
 const decision = useTemplateRef('decision')
@@ -34,24 +36,14 @@ const colors = {
   surface: 'Нейтральный', blue: 'Синий', ink: 'Чернильный', green: 'Зелёный',
   plum: 'Сливовый', ocean: 'Океан', forest: 'Лес', sunset: 'Закат',
 }
-const labels = { last: 'последнее', max: 'наибольшее', min: 'наименьшее', avg: 'среднее', sum: 'сумма', count: 'количество' }
-const views = { number: 'Число', line: 'Линия', bar: 'Столбики' }
-const periods = computed(() => {
-  const values: { value: WidgetNumber['period'], text: string, label?: string }[] = [
-    { value: 'month', text: 'Месяц', label: 'Этот месяц' }, { value: '30', text: '30 дн.', label: '30 дней' },
-    { value: '90', text: '90 дн.', label: '90 дней' }, { value: 'all', text: 'Всё', label: 'Всё время' },
-  ]
-  if (number.value?.customPeriod) values.push({ value: 'custom', text: number.value.customPeriod })
-  return values
-})
-
 async function saveCard(action: ManualWidgetCommand | undefined = command.value) {
-  confirming.value = false
-  if (action?.op === 'configure' && !title.value.trim()) {
+  if ((!action || action.op === 'configure' || action.op === 'edit') && !title.value.trim()) {
     await nextTick()
     titleField.value?.focus()
     return
   }
+  if (!ready.value) return
+  confirming.value = false
   if (await submit(action)) open.value = false
 }
 
@@ -93,7 +85,7 @@ function close(show = false) {
     confirming.value = false
     void nextTick(() => previousFocus?.focus({ preventScroll: true }))
   }
-  else if (command.value) {
+  else if (dirty.value) {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     confirming.value = true
     void nextTick(() => decision.value?.$el.focus())
@@ -108,7 +100,7 @@ function canLeave() {
 }
 
 function warn(event: BeforeUnloadEvent) {
-  if (!open.value || !command.value) return
+  if (!open.value || !dirty.value) return
   event.preventDefault()
   event.returnValue = true
 }
@@ -149,7 +141,7 @@ onBeforeUnmount(() => {
       <UDropdownMenu :items="menu" :content="{ align: 'end' }" :ui="{ item: 'min-h-11' }">
         <UButton
           aria-label="Действия с карточкой" icon="i-lucide-ellipsis" color="neutral" variant="ghost"
-          class="size-11 shrink-0 justify-center" :disabled="saving || confirming || !!command || !!menuRetry"
+          class="size-11 shrink-0 justify-center" :disabled="saving || confirming || dirty || !!menuRetry"
         />
       </UDropdownMenu>
     </template>
@@ -173,55 +165,17 @@ onBeforeUnmount(() => {
           <span>Название</span>
           <input ref="titleField" v-model="title" type="text" maxlength="200" required class="min-w-0 text-base">
         </label>
-        <template v-if="number">
-          <div class="setting">
-            <span>Число</span>
-            <div class="flex min-w-0 gap-2">
-              <select
-                :value="number.fieldId ?? ''" aria-label="Число" class="min-w-0 flex-1 truncate"
-                @change="selectField(($event.target as HTMLSelectElement).value)"
-              >
-                <option v-for="field in fields" :key="field.id" :value="field.id">{{ field.name }}</option>
-                <option value="">Количество записей</option>
-              </select>
-              <select v-if="number.fieldId" v-model="number.method" aria-label="Способ расчёта" class="min-w-0 flex-1 truncate">
-                <option v-for="method in methods" :key="method" :value="method">{{ labels[method] }}</option>
-              </select>
-            </div>
-          </div>
-          <template v-if="number.dated">
-            <div class="setting">
-              <span>Период</span>
-              <div role="group" aria-label="Период" class="segments">
-                <button
-                  v-for="period in periods" :key="period.value" type="button" :aria-label="period.label"
-                  :aria-pressed="number.period === period.value" @click="number.period = period.value"
-                >{{ period.text }}</button>
-              </div>
-            </div>
-            <div class="setting">
-              <span>Вид</span>
-              <div role="group" aria-label="Вид" class="segments">
-                <button
-                  v-for="(label, view) in views" :key="view" type="button"
-                  :aria-pressed="currentView === view" @click="selectView(view)"
-                >{{ label }}</button>
-              </div>
-            </div>
-            <label class="setting">
-              <span>Сравнение</span>
-              <USwitch
-                aria-label="Сравнение с прошлым" :model-value="canCompareNumber(number) && number.comparison"
-                :disabled="!canCompareNumber(number)" size="lg"
-                :ui="{
-                  container: 'h-11',
-                  base: 'relative isolate size-11 border-4 bg-transparent! outline-primary before:absolute before:-inset-x-0.5 before:inset-y-1.5 before:-z-10 before:rounded-full before:bg-accented data-[state=checked]:before:bg-primary',
-                }"
-                @update:model-value="number.comparison = $event"
-              />
-            </label>
-          </template>
-        </template>
+        <WidgetFormulaFields
+          v-if="formula.supported.value" v-model:document="formulaDocument" v-model:limit="limit"
+          :scope="scope" :problem="problem" :result="result"
+          :loading="formulaBusy" :disabled="!formula.ready.value" @blur="normalize"
+        />
+        <fieldset v-if="number" class="min-w-0" :disabled="formula.active.value && !ready">
+          <WidgetNumberFields
+            :number="number" :fields="fields" :current-view="currentView"
+            @field="selectField" @change="updateNumber" @custom-period="restoreCustomPeriod"
+          />
+        </fieldset>
         <div v-if="original.settings?.color" class="setting">
           <span>Цвет</span>
           <div class="swatches" role="group" aria-label="Цвет">
@@ -239,10 +193,10 @@ onBeforeUnmount(() => {
       <div v-if="confirming" class="flex w-full flex-wrap items-center justify-end gap-1.5 text-[15px]">
         <span role="alert" class="basis-full">Изменения не сохранены</span>
         <UButton label="Не сохранять" color="error" variant="ghost" class="min-h-11 px-3 text-[15px]" @click="open = false" />
-        <UButton ref="decision" label="Сохранить" class="min-h-11 px-4.5 text-[15px]" @click="saveCard()" />
+        <UButton ref="decision" label="Сохранить" :disabled="!ready || !title.trim()" class="min-h-11 px-4.5 text-[15px]" @click="saveCard()" />
       </div>
       <UButton
-        v-else :label="menuRetry ? 'Повторить' : 'Сохранить'" :block="!wide" :loading="saving" :disabled="!title.trim()"
+        v-else :label="menuRetry ? 'Повторить' : 'Сохранить'" :block="!wide" :loading="saving" :disabled="!title.trim() || !ready"
         class="min-h-11 px-4.5 text-[15px]" @click="saveCard(menuRetry)"
       />
     </template>
@@ -250,21 +204,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.widget-settings { font-size: 15px; }
-.setting {
-  display: grid;
-  grid-template-columns: 102px minmax(0, 1fr);
-  align-items: center;
-  min-block-size: 46px;
-  column-gap: 8px;
-}
-.setting > span { color: var(--ui-text-muted); }
-.setting :is(input, select, button:not([role="switch"])) { min-block-size: 44px; border-radius: 8px; }
-.setting :is(input, select, button):focus-visible { outline: 2px solid var(--ui-primary); }
-.setting select { background-color: var(--ui-bg); }
-.segments { display: flex; flex-wrap: wrap; gap: 2px; }
-.segments button { padding: 0 9px; }
-.segments button[aria-pressed="true"] { background: var(--ui-bg-elevated); font-weight: 500; }
 .swatches { display: grid; grid-template-columns: repeat(4, 44px); }
 .swatches span {
   width: 24px;
@@ -273,9 +212,4 @@ onBeforeUnmount(() => {
   border: 1px solid var(--ui-border);
 }
 .swatches [aria-pressed="true"] span { outline: 2px solid var(--ui-primary); outline-offset: 3px; }
-@media (max-width: 820px) {
-  .setting { grid-template-columns: 88px minmax(0, 1fr); }
-  .segments { font-size: 14.5px; }
-  .segments button { min-width: 44px; padding: 0 7px; }
-}
 </style>

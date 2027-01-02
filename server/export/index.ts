@@ -6,7 +6,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { db, type Tx } from '../db'
 import {
-  catalogState, chats, files, goals, goalTargets, messageFiles, messages, options, photoPlans, proposalDeliveries, rules,
+  catalogState, chats, fields, files, goals, goalTargets, messageFiles, messages, options, photoPlans, proposalDeliveries, rules,
   ruleSuggestions, sidebarGroups, tableFilters, tags, widgets, widgetTemplates,
 } from '../db/schema'
 import { filesFor } from '../files/storage'
@@ -55,11 +55,13 @@ async function* attachments(tx: Tx, stage: Staging, pool: Pool, backup: boolean)
 async function* manifest(tx: Tx, stage: Staging, settings: ExportSettings, now: Date, schemaVersion: number, backup: boolean) {
   const { timeZone, currency } = settings
   const list = (name: string, query: SQL, size?: number) => array(name, pages(tx, stage.signal, query, size))
-  yield JSON.stringify({ formatVersion: 5, exportedAt: now, timeZone, currency, schemaVersion }).slice(0, -1)
+  yield JSON.stringify({ formatVersion: 6, exportedAt: now, timeZone, currency, schemaVersion }).slice(0, -1)
 
   yield* list('sidebarGroups', sql`${selectColumns(sidebarGroups, ['id', 'name', 'version'])} order by ${sidebarGroups.id}`)
   yield* exportTables(tx, stage, now, timeZone)
-  yield* list('options', sql`${selectColumns(options, ['id', 'fieldId', 'name', 'color', 'position', 'version', 'archived'])} order by ${options.position}, ${options.id}`)
+  yield* list('options', sql`${selectColumns(options, ['id', 'fieldId', 'name', 'color', 'position', 'version', 'archived'])}
+    where ${options.fieldId} in (select ${fields.id} from ${fields} where ${fields.type} = 'choice')
+    order by ${options.position}, ${options.id}`)
   yield* list('tableFilters', sql`${selectColumns(tableFilters, [
     'id', 'collectionId', 'name', 'filter', 'groupBy', 'position', 'version', 'archived',
   ])} where not archived order by ${tableFilters.position}, ${tableFilters.id}`)

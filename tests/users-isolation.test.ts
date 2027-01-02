@@ -26,8 +26,9 @@ const endpoints = [
   'POST /push', 'DELETE /push', 'POST /files', 'GET /files/', 'POST /files/resolve', 'POST /export', 'GET /export/',
   'POST /restore/preview', 'POST /restore/cancel', 'POST /restore/apply', 'POST /restore/undo',
   'POST /messages', 'POST /proposals/confirm', 'POST /photo-plans', 'POST /transcriptions', 'PATCH /chats', 'PATCH /sidebar',
+  'POST /formulas/records', 'POST /formulas/preview',
   'POST /widgets', 'POST /widgets/preview', 'POST /goals/detail', 'POST /query', 'POST /record-parts',
-  'POST /fields/archive-check', 'POST /records/selection', 'POST /records/batch', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
+  'POST /fields/archive-check', 'POST /columns/preview', 'POST /records/selection', 'POST /records/batch', 'POST /search', 'POST /undo', 'POST /plan', 'POST /upcoming',
   'POST /planner/entries', 'POST /planner/reminders', 'POST /notes', 'POST /notes/suggestion', 'POST /charts', 'DELETE /charts',
 ]
 
@@ -233,6 +234,7 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         await reject('POST /query', query)
         await reject('POST /query', { ...query, includeFiles: true })
         await reject('POST /fields/archive-check', { fieldId: f })
+        await reject('POST /columns/preview', { sectionId: s, collectionId: c, fieldId: f, type: 'text' })
         await reject('POST /records/selection', { collectionId: c, recordIds: [r] })
         await reject('POST /records/batch', { clientId: clientId(), batch: {
           op: 'update', collectionId: c, records: [{ id: r, expectedVersion: 1 }], fieldId: f, value: 'Подмена',
@@ -243,6 +245,8 @@ test('чужие ID не дают доступа к данным в HTTP, ком
         await reject('POST /charts', { ...spec, chartId: chart, expectedVersion: 1, clientId: clientId() })
         await reject('DELETE /charts', { chartId: chart, expectedVersion: 1, clientId: clientId() })
         const settings = { op: 'configure', sectionId: s, widgetId: chart, expectedVersion: 1, title: 'Пробный вид' }
+        await reject('POST /formulas/records', { sectionId: s, collectionId: c, term: '' })
+        await reject('POST /formulas/preview', { sectionId: s, document: { text: '1', refs: [] } })
         await reject('POST /widgets/preview', settings)
         await reject('POST /widgets', { commands: [settings], clientId: clientId() })
         await reject('POST /widgets', { commands: [{ op: 'remove', sectionId: s, widgetId: chart, expectedVersion: 1 }], clientId: clientId() })

@@ -3,10 +3,12 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import type { Plan } from '../../shared/commands'
 import type { GoalRange } from '../../shared/goal-period'
-import type { GoalDetail, GoalPoint, GoalView } from '../../shared/goals'
+import type { GoalDetail, GoalPoint, GoalView, PeriodGoalView } from '../../shared/goals'
 import { withTransaction, type Tx } from '../db'
-import { collections, type Change, type GoalSnapshot } from '../db/schema'
+import { collections, fields, type Change, type GoalSnapshot } from '../db/schema'
 import type { ToolScope } from './agent-access'
+import { isCurrentGoal, isPeriodGoal, measureCurrentGoals, type PeriodGoal } from './current-goals'
+import { formulaCatalog } from './formula-records'
 import { EngineError, parse } from './errors'
 import { excludeMarkers, previewColumns, previewLabels, type PreviewRow } from './event-preview'
 import { goalPeriods, lastInstant } from './goal-period'
@@ -42,7 +44,7 @@ export async function actionSource(
   return { source, filters, date }
 }
 
-async function measure(goal: GoalSnapshot, range: GoalRange, source: QuerySource, calendar: QueryCalendar) {
+async function measure(goal: PeriodGoal, range: GoalRange, source: QuerySource, calendar: QueryCalendar) {
   const query = goalRows(goal.query)
   const aggregate = await prepareAggregate(query.aggregates[0]!, source, 0, query.magnitude)
   const filters: SQL[] = []
@@ -57,15 +59,15 @@ async function measure(goal: GoalSnapshot, range: GoalRange, source: QuerySource
   return { aggregate, filters }
 }
 
-type Reading = { index: number, goal: GoalSnapshot, range: GoalRange, target: string }
+type Reading = { index: number, goal: PeriodGoal, range: GoalRange, target: string }
 type Value = Pick<GoalPoint, 'current' | 'remaining' | 'over' | 'percent' | 'met'> & { index: number }
 
-function readings(goals: GoalSnapshot[], calendar: QueryCalendar, periods: number) {
+function readings(goals: PeriodGoal[], calendar: QueryCalendar, periods: number) {
   const result: Reading[] = []
   const now = new Date(calendar.now)
   for (const goal of goals) {
     for (const range of goalPeriods(goal.period, calendar.timeZone, now, periods)) {
-      const target = goal.targets.findLast(t => !range.from || t.from <= range.from)!.amount
+      const target = goal.targets.findLast(t => !range.to || t.from <= range.to)!.amount
       result.push({ index: result.length, goal, range, target })
     }
   }
@@ -102,7 +104,7 @@ async function measureTable(
     ) AS amounts(actual, indices, target, upper_limit)`
 }
 
-export async function measureGoals(tx: Tx, goals: GoalSnapshot[], calendar: QueryCalendar, periods = 1, tables?: Tables): Promise<GoalView[]> {
+export async function measurePeriodGoals(tx: Tx, goals: PeriodGoal[], calendar: QueryCalendar, periods = 1, tables?: Tables): Promise<PeriodGoalView[]> {
   if (!goals.length) return []
   const catalog = tables ?? calendar.page?.tables ?? await eventCatalog(tx, [...new Set(goals.map(g => g.sectionId))])
   const ordinary = excludeMarkers(catalog)
@@ -121,8 +123,25 @@ export async function measureGoals(tx: Tx, goals: GoalSnapshot[], calendar: Quer
   })
 }
 
+async function measureGoals(tx: Tx, goals: GoalSnapshot[], calendar: QueryCalendar): Promise<GoalView[]> {
+  const formulas = goals.filter(isCurrentGoal)
+  if (!formulas.length) return measurePeriodGoals(tx, goals.filter(isPeriodGoal), calendar)
+  const tables = calendar.page?.tables ?? await eventCatalog(tx, [...new Set(goals.map(g => g.sectionId))])
+  // Не оставляем на календаре планы каталога после записи. Снимки до и после
+  // одного плана могут включать разные таблицы и определения столбцов.
+  const page = { ...calendar, page: calendar.page ?? { tables, catalog: formulaCatalog(tables) } }
+  const current = await measureCurrentGoals(tx, formulas, page)
+  const periods = await measurePeriodGoals(tx, goals.filter(isPeriodGoal), page)
+  const views = new Map([...periods, ...current].map(goal => [goal.id, goal]))
+  return goals.map(goal => views.get(goal.id)!)
+}
+
 export async function pageGoals(tx: Tx, sectionIds: string[], calendar: QueryCalendar) {
   return measureGoals(tx, await goalSnapshots(tx, sectionIds), calendar)
+}
+
+function isSameError(previous: GoalView | undefined, error: string) {
+  return previous?.kind === 'current' && previous.error === error
 }
 
 // Сравниваем итог, а не только новую строку. Так учитывается и удаление,
@@ -130,6 +149,12 @@ export async function pageGoals(tx: Tx, sectionIds: string[], calendar: QueryCal
 export async function planGoalFeedback(tx: Tx, commands: Plan, timeZone: string, now: Date, scope?: ToolScope) {
   const sourceIds = commands.flatMap(c => 'collectionId' in c && c.collectionId && !c.collectionId.startsWith('$')
     && ['createRecord', 'updateRecord', 'deleteRecord', 'asTransfer', 'fulfill', 'allocate'].includes(c.op) ? [c.collectionId] : [])
+  // Отметка меняет строку владельца. В команде есть только ID его вычисляемого столбца.
+  const marked = commands.flatMap(c => c.op === 'markValue' && !c.fieldId.startsWith('$') ? [c.fieldId] : [])
+  if (marked.length) {
+    const owners = await tx.selectDistinct({ id: fields.collectionId }).from(fields).where(inArray(fields.id, marked))
+    sourceIds.push(...owners.map(row => row.id))
+  }
   const settings = commands.some(c => c.op === 'createGoal' || c.op === 'setGoalTarget')
   return goalFeedback(tx, sourceIds, timeZone, now, scope, settings)
 }
@@ -153,7 +178,8 @@ export async function goalFeedback(tx: Tx, sourceIds: string[], timeZone: string
     }
     const active = await goalSnapshots(tx, [...new Set(sections)])
     const goals = await measureGoals(tx, active.filter(g => before.has(g.id) || configured.has(g.id)), calendar)
-    const changed = goals.filter(g => configured.has(g.id) || before.get(g.id)?.current !== g.current)
+    const changed = goals.filter(g => configured.has(g.id) || before.get(g.id)?.current !== g.current
+      || (g.kind === 'current' && g.error && !isSameError(before.get(g.id), g.error)))
     // Как у formulaChange, повтор clientId получает те же числа даже после новых изменений.
     if (changed.length) receipt.after.goalResults = changed
   }
@@ -176,12 +202,17 @@ export function readGoal(input: unknown, { pool, timeZone = 'UTC', now = new Dat
   return withTransaction(pool, async tx => {
     const calendar = queryCalendar(timeZone, now)
     const goal = await getGoal(tx, request.goalId, await chatAccess(tx, scope))
+    if ('kind' in goal.query) {
+      const [current] = await measureCurrentGoals(tx, [{ ...goal, query: goal.query }], calendar)
+      return { goal: current!, records: [], history: [], ...await refreshBoundary(tx, calendar) }
+    }
     const catalog = await eventCatalog(tx, goal.sectionId)
-    const history = await measureGoals(tx, [goal], calendar, 5, catalog)
+    const periodGoal = { ...goal, query: goal.query }
+    const history = await measurePeriodGoals(tx, [periodGoal], calendar, 5, catalog)
     const current = history[0]!
     const item = catalog.get(current.collectionId)!
     const { date, source, filters } = await actionSource(tx, catalog, item, calendar, excludeMarkers(catalog).get(item.meta.id))
-    const metric = await measure(goal, current.range, source, calendar)
+    const metric = await measure(periodGoal, current.range, source, calendar)
     filters.push(...metric.filters, ...await compileTableFilter(current.range, item, source, calendar.timeZone))
     const preview = previewColumns(item, catalog)
     const instant = date ? formatDate(date.value, date.metadata.type === 'date' ? 'date' : 'datetime') : sql`NULL`

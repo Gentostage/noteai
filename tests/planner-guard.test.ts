@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { beforeAll, expect, it } from 'vitest'
 import type { ChatScope } from '../shared/chat'
-import { commandSchema, type Command } from '../shared/commands'
+import { manualPlanSchema, type Command } from '../shared/commands'
 import { querySchema } from '../shared/query'
 import { widgetCommandSchema, type WidgetCommand } from '../shared/widgets'
 import { listChats } from '../server/assistant/threads'
@@ -154,8 +154,9 @@ it('защищает встроенный раздел во всём реест�
     createRecord: { op: 'createRecord', collectionId, values: {} },
     updateRecord: { op: 'updateRecord', collectionId, recordId, values: { [fieldId]: refs.option! } },
     deleteRecord: { op: 'deleteRecord', collectionId, recordId },
+    convertField: { op: 'convertField', sectionId, collectionId, fieldId, type: 'text', expectedVersion: 1, revision: '0'.repeat(64) },
   } satisfies Cases<Exclude<Command, { op: 'createSection' | 'rememberRule' }>>
-  for (const { shape } of commandSchema.options) {
+  for (const { shape } of manualPlanSchema.element.options) {
     const op = shape.op.value
     if (op === 'createSection' || op === 'rememberRule') continue
     await expect(applyPlan([cases[op]], context()), op).rejects.toMatchObject(plannerDenied)

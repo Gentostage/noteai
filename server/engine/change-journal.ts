@@ -35,6 +35,7 @@ export async function previousOperationResult(tx: Tx, operation: Operation, { cl
     !== ('recordBatch' in operation)) {
     throw new EngineError('CONFLICT', 'Этот clientId уже использован для другой операции.')
   }
+  if (access && entries.some(e => e.before && 'conversion' in e.before)) scopeViolation()
   if (access) await authorizePreviousChanges(tx, operation, previous, entries, access)
   return { groupId: entries.length ? previous.id : '', schemaVersion: previous.schemaVersion, refs: previous.refs, ...operationResult(entries, operation) }
 }

@@ -1,20 +1,12 @@
 import { formatCell } from '#shared/format'
 import type { Catalog, FieldMeta, QueryResult } from '#shared/model'
-import { calculationFields } from '#shared/record-labels'
+import { recordChoiceSource } from '#shared/record-labels'
 import { hasRecordValue } from '~/utils/recordPreview'
 
 type ChoiceSource = { collectionId: string, title?: FieldMeta, detail?: FieldMeta, configuredTitle?: FieldMeta }
 export type RecordChoice = { value: string, label: string, description?: string }
 
-export function recordChoiceSource(catalog: Catalog, collectionId: string | null) {
-  const target = catalog.collections.find(collection => collection.id === collectionId && !collection.archived)
-  if (!target) return
-  const hidden = calculationFields(catalog)
-  const fields = catalog.fields.filter(field => field.collectionId === target.id && !field.archived && !field.computed && !hidden.has(field.id))
-  const configuredTitle = fields.find(field => field.id === target.titleFieldId)
-  const title = configuredTitle ?? fields.find(field => field.type === 'text' || field.type === 'date' || field.type === 'datetime') ?? fields[0]
-  return { collectionId: target.id, title, detail: fields.find(field => field.id !== title?.id), configuredTitle }
-}
+export { recordChoiceSource }
 
 export function recordChoiceSelect({ title, detail }: ChoiceSource) {
   return [

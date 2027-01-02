@@ -6,10 +6,14 @@ import type { CatalogLookup } from './catalog'
 import { EngineError } from './errors'
 import { fieldTypes } from './field-types'
 import { table } from './names'
+import type { RowQuery } from './query/computed'
 
 type RecordReference = { recordId: string } & ({ collectionId: string } | { fieldId: string })
 
-export function widgetRecordReferences(inputs: WidgetInput[]): RecordReference[] {
+type ReferenceInput = Extract<WidgetInput, { kind: 'record' }>
+  | { kind: 'query', query: Pick<RowQuery, 'collectionId' | 'recordIds' | 'filters' | 'sinceLast'> }
+
+export function widgetRecordReferences(inputs: ReferenceInput[]): RecordReference[] {
   const references: RecordReference[] = []
   for (const input of inputs) {
     if (input.kind === 'record') {

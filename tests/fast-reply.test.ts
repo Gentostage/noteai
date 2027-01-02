@@ -346,3 +346,27 @@ it('после остановки между COMMIT и ответом retry: р�
   expect(reply).toMatchObject({ status: 'done', resultKind: 'answer', text: expect.stringContaining('Уже применено') })
   expect(await data.rows()).toHaveLength(1)
 })
+
+it('ставит цель к дате по готовому остатку из рецепта. Запись меняет остаток цели в быстром ответе', async () => {
+  const { sectionId, collectionId, refs } = await totals()
+  const values = { [refs.link!]: refs.empty, [refs.cost!]: { amount: '7.25', currency: 'EUR' } }
+  await applyPlan([{ op: 'createRecord', collectionId, values }], context())
+  const command = {
+    op: 'createGoal', name: 'Рубеж', sectionId, direction: 'atLeast', period: 'all', target: { amount: '30', currency: 'EUR' },
+    query: { kind: 'current', due: '2032-03-26', binding: {
+      kind: 'formula', inputs: { x: { kind: 'record', collectionId: refs.owner, recordId: refs.empty, fieldId: refs.total } },
+      formula: { op: 'input', name: 'x' },
+    } },
+  }
+  const attempts = start(
+    { calls: [call('readRecipe', { mechanics: 'goals' })] },
+    { calls: [plan([command], { text: 'Поставил цель к 26 марта.' })] },
+    { calls: [plan([{ op: 'createRecord', collectionId, values }], { text: 'Добавил 7,25 €.' })] },
+  )
+  const created = await send(sectionId, { text: 'Накопить 30 евро к 26 марта по текущему остатку.' })
+  expect(JSON.parse(attempts[1]!.results[0]!.output).guide).toContain('не предлагай таблицу')
+  expect(created.reply).toMatchObject({ resultKind: 'saved', text: expect.stringMatching(/Рубеж: 7,25\s*€ из 30 .*осталось 22,75/) })
+  const next = await send(sectionId, { text: 'Ещё 7,25 евро.' })
+  expect(next.reply.text).toMatch(/Рубеж: 14,5\s*€ из 30 .*осталось 15,5/)
+  expect(attempts).toHaveLength(3)
+})
