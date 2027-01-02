@@ -28,6 +28,6 @@ test('С клавиатуры можно открыть ячейку, удали
   await expect.poll(targets).toEqual([refs.b])
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(targets).toEqual([refs.a, refs.b])
-  await page.keyboard.press('ControlOrMeta+Shift+z')
+  await page.keyboard.press('ControlOrMeta+Shift+KeyZ')
   await expect.poll(targets).toEqual([refs.b])
 })

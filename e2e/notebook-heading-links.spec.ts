@@ -49,7 +49,7 @@ test('Ссылка на раздел после выбора сохраняет 
   await expect.poll(saved).toMatchObject({
     entry: { body: `[[${name}]]` }, links: [{ targetId: refs.book, area: 'notes' }],
   })
-  await text.press('ControlOrMeta+Shift+z')
+  await text.press('ControlOrMeta+Shift+KeyZ')
   await expect.poll(saved).toMatchObject(withSection)
   await button(editor(page), 'Просмотр').click()
   await text.getByRole('link', { name: name + ' › ' + section }).click()
